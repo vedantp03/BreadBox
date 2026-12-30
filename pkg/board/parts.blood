@@ -1,0 +1,78 @@
+/// The light, its resistor, and the wires between them.
+namespace board
+
+/// Half as wide as the light's body.
+priv const BULB: f32 = 3.9
+priv const BULB_LOW: f32 = 14.0
+
+/// A round light with its longer leg at the left. The lamp is where its light comes from.
+priv fn light(mut m: solid.Mesh, legs: (Hole, Hole)) -> solid.Lamp {
+    let (x0, y) = legs.0.middle()
+    let x = x0 + PITCH / 2.0
+    let glass = m.surface(solid.Surface { color: solid.paint(0xF0503F), rough: 0.12, glass: true, shine: 1.5 })
+    let steel = m.surface(solid.Surface { color: solid.paint(0xC6C8CC), metal: 1.0, rough: 0.3 })
+    let inner = m.surface(solid.Surface { color: solid.paint(0xE4E4E6), metal: 0.1, rough: 0.4, shine: 1.2 })
+    let chip = m.surface(solid.Surface { color: solid.paint(0xF2C14E), rough: 0.5, shine: 14.0 })
+    let base = solid.Place.at(x, y, BULB_LOW)
+    m.turned(base, [(0.0, 0.0), (BULB + 0.7, 0.0), (BULB + 0.7, 1.1), (BULB, 1.1)], 48, glass, false)
+    let outline: Vec<(f32, f32)> = [(BULB, 1.1), (BULB, 6.4)]
+    for i in 1..=10u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() / 10.0 * 1.570_796_3)
+        outline.push((BULB * c, 6.4 + BULB * s))
+    }
+    m.turned(base, outline, 48, glass)
+    let half = PITCH / 2.0
+    for side in [-1.0f32, 1.0f32] {
+        m.slab(solid.Place.at(x + side * half, y, TOP - 2.0), solid.Slab { half: (0.28, 0.28), height: BULB_LOW - TOP + 3.0, round: 0.06, bevel: 0.03, side: steel, top: steel })
+        m.slab(solid.Place.at(x + side * half, y, BULB_LOW + 0.8), solid.Slab { half: (if side < 0.0 { 0.4 } else { 0.7 }, 0.3), height: if side < 0.0 { 5.0 } else { 3.8 }, round: 0.1, bevel: 0.05, side: inner, top: inner })
+    }
+    // The cup, with the part that makes the light in it.
+    m.turned(solid.Place.at(x + 0.5, y, BULB_LOW + 4.4), [(0.5, 0.0), (1.35, 1.3), (1.2, 1.3), (0.6, 0.5), (0.0, 0.5)], 20, inner, false)
+    m.slab(solid.Place.at(x + 0.5, y, BULB_LOW + 4.9), solid.Slab { half: (0.42, 0.42), height: 0.3, round: 0.05, bevel: 0.03, side: chip, top: chip })
+    solid.Lamp { at: solid.v3(x, y, BULB_LOW + 6.4), color: solid.v3(1.0, 0.022, 0.012), power: 1700.0 }
+}
+
+/// 330 ohms: orange, orange, brown, and gold for 5% either way.
+priv fn resistor(mut m: solid.Mesh, ends: (Hole, Hole)) {
+    let (x0, y) = ends.0.middle()
+    let (x1, _) = ends.1.middle()
+    let steel = m.surface(solid.Surface { color: solid.paint(0xC6C8CC), metal: 1.0, rough: 0.3 })
+    let body = m.surface(solid.Surface { color: solid.paint(0xD9B98A), rough: 0.42 })
+    let z = TOP + 2.0
+    let path: Vec<simd<f32, 4>> = [solid.v3(x0, y, TOP - 2.0)]
+    for p in solid.curve(solid.v3(x0, y, z - 0.9), solid.v3(x0, y, z - 0.35), solid.v3(x0 + 0.35, y, z), solid.v3(x0 + 0.9, y, z), 6) { path.push(p) }
+    for p in solid.curve(solid.v3(x1 - 0.9, y, z), solid.v3(x1 - 0.35, y, z), solid.v3(x1, y, z - 0.35), solid.v3(x1, y, z - 0.9), 6) { path.push(p) }
+    path.push(solid.v3(x1, y, TOP - 2.0))
+    m.wire(path, 0.29, 10, steel)
+    let start = (x0 + x1) / 2.0 - 3.3
+    let lying = solid.Place.along_x(start, y, z, 1.0)
+    m.turned(lying, [(0.29, 0.0), (0.85, 0.12), (1.22, 0.5), (1.3, 1.0), (1.22, 1.6), (1.05, 2.0), (1.05, 4.6), (1.22, 5.0), (1.3, 5.6), (1.22, 6.1), (0.85, 6.48), (0.29, 6.6)], 24, body)
+    for (at, rgb, r) in [(0.72f32, 0xE8751Au32, 1.31f32), (2.2f32, 0xE8751Au32, 1.07f32), (3.2f32, 0x6B3A1Bu32, 1.07f32)] {
+        let band = m.surface(solid.Surface { color: solid.paint(rgb), rough: 0.42 })
+        m.turned(solid.Place.along_x(start + at, y, z, 1.0), [(r, 0.0), (r, 0.6)], 24, band)
+    }
+    let gold = m.surface(solid.Surface { color: solid.paint(0xC9A24B), metal: 0.6, rough: 0.35 })
+    m.turned(solid.Place.along_x(start + 5.3, y, z, 1.0), [(1.31, 0.0), (1.31, 0.6)], 24, gold)
+}
+
+priv fn wires(mut m: solid.Mesh, w: Wiring) {
+    let yellow = m.surface(solid.Surface { color: solid.paint(0xF2B51D), rough: 0.38 })
+    let black = m.surface(solid.Surface { color: solid.paint(0x1E1F23), rough: 0.38 })
+    jumper(mut m, w.signal, 14.5, 8.0, yellow)
+    jumper(mut m, w.to_rail, 9.0, 1.0, black)
+    jumper(mut m, w.from_rail, 9.0, 1.0, black)
+}
+
+/// A wire that rises `high` out of one hole and drops into another, leaning `lean` towards the front.
+priv fn jumper(mut m: solid.Mesh, ends: (Hole, Hole), high: f32, lean: f32, surface: u32) {
+    let (a, b) = (ends.0.middle(), ends.1.middle())
+    let steel = m.surface(solid.Surface { color: solid.paint(0xC6C8CC), metal: 1.0, rough: 0.3 })
+    let foot = TOP + 1.2
+    for (x, y) in [a, b] { m.turned(solid.Place.at(x, y, TOP - 2.0), [(0.3, 0.0), (0.3, 3.4)], 10, steel) }
+    let path: Vec<simd<f32, 4>> = [solid.v3(a.0, a.1, foot)]
+    for p in solid.curve(solid.v3(a.0, a.1, foot + 1.2), solid.v3(a.0, a.1 - lean, TOP + high), solid.v3(b.0, b.1 - lean, TOP + high), solid.v3(b.0, b.1, foot + 1.2), 40) { path.push(p) }
+    path.push(solid.v3(b.0, b.1, foot))
+    m.wire(path, 0.75, 14, surface)
+    // The ends of the plastic, where the metal comes out.
+    for (x, y) in [a, b] { m.turned(solid.Place.at(x, y, foot), [(0.3, 0.0), (0.75, 0.0)], 14, surface, false) }
+}

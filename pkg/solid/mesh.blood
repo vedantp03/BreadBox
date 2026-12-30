@@ -1,0 +1,231 @@
+/// Shapes made of triangles. Lengths are millimetres, and z points up.
+namespace solid
+
+/// What a surface is made of.
+@derive(Copy)
+pub struct Surface {
+    pub color: simd<f32, 4>
+    /// 1 for bare metal.
+    pub metal: f32 = 0.0
+    /// 0 for a mirror, 1 for chalk.
+    pub rough: f32 = 0.5
+    /// A picture, seen from above, that replaces `color` and `metal`: its place in the mesh's list, plus 1.
+    pub picture: u32 = 0
+    /// Coloured glass: what is behind it shows through.
+    pub glass: bool = false
+    /// How strongly it shines with the lamp's colour when the lamp is on.
+    pub shine: f32 = 0.0
+}
+
+/// The last number of `at` is how much light reaches this corner, for places a soft shadow can't get right.
+@derive(Copy)
+struct Corner { at: simd<f32, 4>, normal: simd<f32, 4> }
+
+/// Triangles with the same `patch` are parts of one surface, so there is nothing to see where they meet.
+@derive(Copy)
+struct Tri { a: u32, b: u32, c: u32, surface: u32, patch: u32 }
+
+pub struct Mesh {
+    corners: Vec<Corner> = []
+    tris: Vec<Tri> = []
+    surfaces: Vec<Surface> = []
+    pictures: Vec<Picture> = []
+    priv patches: u32 = 0
+}
+
+pub fn Mesh.new() -> Mesh { Mesh {} }
+
+/// Where a shape stands, and which way it faces.
+@derive(Copy)
+pub struct Place { at: simd<f32, 4>, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4> }
+
+/// Upright, with its middle at the bottom.
+pub fn Place.at(x: f32, y: f32, z: f32) -> Place { Place { at: v3(x, y, z), x: v3(1.0, 0.0, 0.0), y: v3(0.0, 1.0, 0.0), z: v3(0.0, 0.0, 1.0) } }
+
+/// Lying down, with its top pointing along `way`: 1 for right and -1 for left.
+pub fn Place.along_x(x: f32, y: f32, z: f32, way: f32) -> Place { Place { at: v3(x, y, z), x: v3(0.0, way, 0.0), y: v3(0.0, 0.0, 1.0), z: v3(way, 0.0, 0.0) } }
+
+fn Place.point(p: Place, x: f32, y: f32, z: f32) -> simd<f32, 4> { p.at + p.way(x, y, z) }
+
+fn Place.way(p: Place, x: f32, y: f32, z: f32) -> simd<f32, 4> { p.x * all(x) + p.y * all(y) + p.z * all(z) }
+
+pub fn Mesh.surface(mut m: Mesh, s: Surface) -> u32 {
+    m.surfaces.push(s)
+    m.surfaces.len().to_u32() - 1u32
+}
+
+/// Keeps a picture, and gives the number `Surface.picture` needs.
+pub fn Mesh.picture(mut m: Mesh, move p: Picture) -> u32 {
+    m.pictures.push(move p)
+    m.pictures.len().to_u32()
+}
+
+pub fn Mesh.triangle_count(m: Mesh) -> u64 { m.tris.len() }
+
+fn Mesh.corner(mut m: Mesh, at: simd<f32, 4>, normal: simd<f32, 4>, lit: f32) -> u32 {
+    m.corners.push(Corner { at: at + std.simd.f32x4.from_array([0.0, 0.0, 0.0, lit]), normal })
+    m.corners.len().to_u32() - 1u32
+}
+
+/// Starts a surface that nothing else is part of.
+fn Mesh.patch(mut m: Mesh) -> u32 {
+    m.patches += 1u32
+    m.patches
+}
+
+/// Four corners, anticlockwise as seen from outside.
+fn Mesh.four(mut m: Mesh, a: u32, b: u32, c: u32, d: u32, surface: u32, patch: u32) {
+    m.tris.push(Tri { a, b, c, surface, patch })
+    m.tris.push(Tri { a, b: c, c: d, surface, patch })
+}
+
+/// A flat piece with four corners, anticlockwise as seen from outside.
+pub fn Mesh.quad(mut m: Mesh, p: [simd<f32, 4>; 4], surface: u32) { m.shaded(p, surface, 1.0, 1.0) }
+
+/// A flat piece of something larger. Every tile with the same surface must lie in the same plane.
+pub fn Mesh.tile(mut m: Mesh, p: [simd<f32, 4>; 4], surface: u32) { m.piece(p, surface, 1.0, 1.0, TILES + surface) }
+
+/// Patches from here on are for tiles.
+priv const TILES: u32 = 1_000_000_000
+
+/// The same, for a place a soft shadow can't get right. How much light reaches it: 1 for all, first for the
+/// first two corners and then for the last two.
+pub fn Mesh.shaded(mut m: Mesh, p: [simd<f32, 4>; 4], surface: u32, first: f32, last: f32) {
+    let patch = m.patch()
+    m.piece(p, surface, first, last, patch)
+}
+
+priv fn Mesh.piece(mut m: Mesh, p: [simd<f32, 4>; 4], surface: u32, first: f32, last: f32, patch: u32) {
+    let n = unit(cross(p[1] - p[0], p[2] - p[0]))
+    let a = m.corner(p[0], n, first)
+    let b = m.corner(p[1], n, first)
+    let c = m.corner(p[2], n, last)
+    let d = m.corner(p[3], n, last)
+    m.four(a, b, c, d, surface, patch)
+}
+
+/// A block with rounded corners and a softened top edge.
+@derive(Copy)
+pub struct Slab {
+    /// Half its size along x and y.
+    pub half: (f32, f32)
+    pub height: f32
+    /// How round its four upright edges are.
+    pub round: f32 = 0.2
+    /// How much of the top edge is cut away.
+    pub bevel: f32 = 0.1
+    pub side: u32
+    pub top: u32
+    /// Leaves the top off, for a shape that has its own.
+    pub open: bool = false
+}
+
+/// A whole turn, in radians.
+priv const TURN: f32 = 6.283_185_3
+priv const CORNER_STEPS: u64 = 4
+
+pub fn Mesh.slab(mut m: Mesh, p: Place, s: Slab) {
+    let (hx, hy) = s.half
+    let round = std.f32.max(s.round, s.bevel + 0.01)
+    let ring = (CORNER_STEPS + 1u64) * 4u64
+    let first = m.corners.len().to_u32()
+    let slope = std.f32.sqrt(0.5)
+    let (side, edge, top) = (m.patch(), m.patch(), m.patch())
+    for i in 0..ring {
+        let quarter = i / (CORNER_STEPS + 1u64)
+        let step = i % (CORNER_STEPS + 1u64)
+        let turn = (quarter.to_f32() + step.to_f32() / CORNER_STEPS.to_f32()) * TURN / 4.0
+        let (dy, dx) = std.f32.sin_cos(turn)
+        let mx = (hx - round) * (if quarter == 0u64 || quarter == 3u64 { 1.0f32 } else { -1.0f32 })
+        let my = (hy - round) * (if quarter < 2u64 { 1.0f32 } else { -1.0f32 })
+        let (x, y) = (mx + dx * round, my + dy * round)
+        let (ix, iy) = (mx + dx * (round - s.bevel), my + dy * (round - s.bevel))
+        let out = p.way(dx, dy, 0.0)
+        let _ = m.corner(p.point(x, y, 0.0), out, 1.0)
+        let _ = m.corner(p.point(x, y, s.height - s.bevel), out, 1.0)
+        let tilt = p.way(dx * slope, dy * slope, slope)
+        let _ = m.corner(p.point(x, y, s.height - s.bevel), tilt, 1.0)
+        let _ = m.corner(p.point(ix, iy, s.height), tilt, 1.0)
+        let _ = m.corner(p.point(ix, iy, s.height), p.z, 1.0)
+    }
+    for i in 0..ring.to_u32() {
+        let a = first + i * 5u32
+        let b = first + ((i + 1u32) % ring.to_u32()) * 5u32
+        m.four(a, b, b + 1u32, a + 1u32, s.side, side)
+        m.four(a + 2u32, b + 2u32, b + 3u32, a + 3u32, s.top, edge)
+        if !s.open && i > 1u32 { m.tris.push(Tri { a: first + 4u32, b: a - 1u32, c: a + 4u32, surface: s.top, patch: top }) }
+    }
+}
+
+/// A shape turned on a lathe: `outline` is its distance from the middle and its height, from bottom to top.
+pub fn Mesh.turned(mut m: Mesh, p: Place, outline: [(f32, f32)], sides: u64, surface: u32, smooth: bool = true) {
+    let n = outline.len()
+    let patch = m.patch()
+    for k in 0..n - 1u64 {
+        if !smooth { patch = m.patch() }
+        let (r0, z0) = outline[k]
+        let (r1, z1) = outline[k + 1u64]
+        let mine = steepness(outline, k)
+        let low = if smooth && k > 0u64 { between(steepness(outline, k - 1u64), mine) } else { mine }
+        let high = if smooth && k + 2u64 < n { between(mine, steepness(outline, k + 1u64)) } else { mine }
+        let first = m.corners.len().to_u32()
+        for i in 0..sides + 1u64 {
+            let (dy, dx) = std.f32.sin_cos(TURN * i.to_f32() / sides.to_f32())
+            let _ = m.corner(p.point(dx * r0, dy * r0, z0), p.way(dx * low.0, dy * low.0, low.1), 1.0)
+            let _ = m.corner(p.point(dx * r1, dy * r1, z1), p.way(dx * high.0, dy * high.0, high.1), 1.0)
+        }
+        for i in 0..sides.to_u32() {
+            let a = first + i * 2u32
+            m.four(a, a + 2u32, a + 3u32, a + 1u32, surface, patch)
+        }
+    }
+}
+
+/// Which way one step of an outline faces: outwards, and up.
+priv fn steepness(outline: [(f32, f32)], k: u64) -> (f32, f32) {
+    let (r0, z0) = outline[k]
+    let (r1, z1) = outline[k + 1u64]
+    let long = std.f32.max(std.f32.hypot(r1 - r0, z1 - z0), 1e-6)
+    ((z1 - z0) / long, (r0 - r1) / long)
+}
+
+priv fn between(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+    let long = std.f32.max(std.f32.hypot(a.0 + b.0, a.1 + b.1), 1e-6)
+    ((a.0 + b.0) / long, (a.1 + b.1) / long)
+}
+
+/// A round wire along `path`.
+pub fn Mesh.wire(mut m: Mesh, path: [simd<f32, 4>], radius: f32, sides: u64, surface: u32) {
+    let n = path.len()
+    let first = m.corners.len().to_u32()
+    let ahead = unit(path[1] - path[0])
+    let side = unit(cross(ahead, if std.f32.abs(z_of(ahead)) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 0.0, 1.0) }))
+    for k in 0..n {
+        let next = unit(path[std.num.min(k + 1u64, n - 1u64)] - path[k.saturating_sub(1)])
+        // The same side is carried along, so the wire never twists.
+        side = unit(side - next * all(dot(side, next)))
+        let up = cross(next, side)
+        for i in 0..sides + 1u64 {
+            let (s, c) = std.f32.sin_cos(TURN * i.to_f32() / sides.to_f32())
+            let out = side * all(c) + up * all(s)
+            let _ = m.corner(path[k] + out * all(radius), out, 1.0)
+        }
+    }
+    let ring = sides.to_u32() + 1u32
+    let patch = m.patch()
+    for k in 0..n.to_u32() - 1u32 {
+        for i in 0..sides.to_u32() {
+            let a = first + k * ring + i
+            m.four(a, a + 1u32, a + ring + 1u32, a + ring, surface, patch)
+        }
+    }
+}
+
+/// Points on a smooth curve from `a` to `d` that sets off towards `b` and arrives from `c`.
+pub fn curve(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>, steps: u64) -> Vec<simd<f32, 4>> {
+    std.Vec.from_fn(steps + 1u64) { i =>
+        let t = i.to_f32() / steps.to_f32()
+        let u = 1.0 - t
+        a * all(u * u * u) + b * all(3.0 * u * u * t) + c * all(3.0 * u * t * t) + d * all(t * t * t)
+    }
+}

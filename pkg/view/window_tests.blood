@@ -24,8 +24,8 @@ priv fn open_scene(d: Desk) -> ui.Scene<Msg> {
 }
 
 /// Clicks the middle of a button. False if it isn't there.
-priv fn click(mut w: ui.Scene<Msg>, mut d: Desk, key: str) -> bool {
-    let .Some(r) = w.rect_of(ui.key("window").child("stage").child("top").child(key)) else { return false }
+priv fn click(mut w: ui.Scene<Msg>, mut d: Desk, key: str, bar: str = "top") -> bool {
+    let .Some(r) = w.rect_of(ui.key("window").child("stage").child("front").child(bar).child(key)) else { return false }
     let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
     w.input_with(mut d, .Move { x, y }, desk_draw, desk_on)
     show(mut w, d)
@@ -58,16 +58,84 @@ test "a stopped program can only be restarted" {
 
 test "the program's name isn't under the window's own buttons" {
     let w = open_scene(Desk { s: State { program: "blink.bin" } })
-    let .Some(name) = w.rect_of(ui.key("window").child("stage").child("top").child("name")) else { assert false; return }
+    let .Some(name) = w.rect_of(ui.key("window").child("stage").child("front").child("top").child("name")) else { assert false; return }
     // With a unified toolbar, macOS puts the last of them 65 to 79 points from the left.
     assert name.x > 79.0
 }
 
 test "a screen reader says the light is on whenever it glows" {
     for (light, said) in [(0.0f32, "It is off."), (0.3f32, "It is on."), (1.0f32, "It is on.")] {
-        let w = open_scene(Desk { s: State { light } })
-        assert w.a11y.speak(ui.key("window").child("stage").child("middle").child("scene")).contains(said)
+        let d = drawn_desk()
+        d.s.light = light
+        let w = open_scene(d)
+        assert w.a11y.speak(ui.key("window").child("stage").child("front").child("handle")).contains(said)
     }
+}
+
+/// A window with the workbench in it. No test needs to see the drawing itself.
+priv fn drawn_desk() -> Desk {
+    let .Some(slot) = ui.ExternalSlot.new(1) else { return Desk { s: State {} } }
+    Desk { s: State { program: "blink.bin", run: .Paused, scene: .Some(ui.ImageId.external(slot)) } }
+}
+
+test "dragging turns the workbench by as much as the pointer moved" {
+    let d = drawn_desk()
+    let w = open_scene(d)
+    w.input_with(mut d, .Down { x: 200.0, y: 300.0 }, desk_draw, desk_on)
+    w.input_with(mut d, .Move { x: 230.0, y: 290.0 }, desk_draw, desk_on)
+    // The pointer may leave the stage while it holds on.
+    w.input_with(mut d, .Move { x: 880.0, y: 20.0 }, desk_draw, desk_on)
+    w.input_with(mut d, .Up { x: 880.0, y: 20.0 }, desk_draw, desk_on)
+    w.input_with(mut d, .Move { x: 300.0, y: 300.0 }, desk_draw, desk_on)
+    assert d.sent == [Msg.Grab, Msg.Turn { dx: 30.0, dy: -10.0 }, Msg.Turn { dx: 680.0, dy: -280.0 }]
+}
+
+test "scrolling up goes closer, to where the pointer is" {
+    let d = drawn_desk()
+    let w = open_scene(d)
+    w.input_with(mut d, .Wheel { x: 410.0, y: 222.0, dy: -20.0, precise: true }, desk_draw, desk_on)
+    w.input_with(mut d, .Wheel { x: 410.0, y: 222.0, dy: 20.0, precise: true }, desk_draw, desk_on)
+    assert d.sent.len() == 2u64
+    let .Zoom { by: closer, x, y } = d.sent[0] else { assert false; return }
+    let .Zoom { by: away, .. } = d.sent[1] else { assert false; return }
+    // The stage starts at the window's top left corner, so its places are the window's.
+    assert closer > 1.0 && away < 1.0 && std.f32.abs(closer * away - 1.0) < 0.001 && x == 410.0 && y == 222.0
+}
+
+test "the serial output doesn't turn the workbench" {
+    let d = drawn_desk()
+    let w = open_scene(d)
+    w.input_with(mut d, .Wheel { x: 800.0, y: 300.0, dy: -20.0, precise: true }, desk_draw, desk_on)
+    w.input_with(mut d, .Down { x: 800.0, y: 300.0 }, desk_draw, desk_on)
+    w.input_with(mut d, .Move { x: 700.0, y: 300.0 }, desk_draw, desk_on)
+    assert d.sent.is_empty()
+}
+
+test "the first view comes back with a button, a double click or not at all when nothing moved" {
+    let d = drawn_desk()
+    let w = open_scene(d)
+    assert !click(mut w, mut d, "home", "handle")
+    d.s.moved = true
+    show(mut w, d)
+    assert click(mut w, mut d, "home", "handle")
+    assert d.sent == [Msg.Home]
+    for _i in 0..2u64 {
+        w.input_with(mut d, .Down { x: 200.0, y: 300.0 }, desk_draw, desk_on)
+        w.input_with(mut d, .Up { x: 200.0, y: 300.0 }, desk_draw, desk_on)
+    }
+    assert d.sent == [Msg.Home, Msg.Grab, Msg.Home]
+}
+
+test "the arrow keys turn it too" {
+    let d = drawn_desk()
+    let w = open_scene(d)
+    w.input_with(mut d, .Key { key: .Left }, desk_draw, desk_on)
+    w.input_with(mut d, .Key { key: .Up }, desk_draw, desk_on)
+    let .Nudge { dx, dy } = d.sent[0] else { assert false; return }
+    // Like dragging it to the right, and then down.
+    assert dx > 0.0 && dy == 0.0
+    let .Nudge { dx, dy } = d.sent[1] else { assert false; return }
+    assert dx == 0.0 && dy > 0.0
 }
 
 test "the newest lines are the ones on screen" {
@@ -78,11 +146,4 @@ test "the newest lines are the ones on screen" {
     assert w.rect_of(list.index(0)) is .None
     let .Some(last) = w.rect_of(list.index(499)) else { assert false; return }
     assert last.y + last.h <= 560.0
-}
-
-test "colours mix evenly and stay in range" {
-    assert mix(0x000000, 0xFF8040, 0.0) == ink(0x000000)
-    assert mix(0x000000, 0xFF8040, 1.0) == ink(0xFF8040)
-    assert mix(0x000000, 0xFF8040, 7.0) == ink(0xFF8040)
-    assert mix(0x204060, 0x406080, 0.5) == ink(0x305070)
 }

@@ -1,0 +1,56 @@
+/// Follows the electricity, and looks for light where there should be none.
+namespace board
+
+/// The strip of metal under a hole. Five holes in a column share one, and so does a whole rail.
+priv fn strip(h: Hole) -> u64 {
+    if h.row < 2u64 || h.row > 11u64 { 1000u64 + h.row } else { h.col * 2u64 + (if h.row > 6u64 { 1u64 } else { 0u64 }) }
+}
+
+priv fn pin_hole(front: bool, i: u64) -> Hole { Hole { row: if front { ROW_B } else { ROW_I }, col: FIRST_PIN - i } }
+
+test "the light is wired from pin 4, through the resistor, to ground" {
+    let w = wiring()
+    assert FRONT_PINS[LIGHT_PIN] == "4" && FRONT_PINS[GROUND_PIN] == "GND"
+    // Each step has to begin on the strip where the one before ended.
+    let path = [(pin_hole(true, LIGHT_PIN), pin_hole(true, LIGHT_PIN)), w.signal, w.resistor, w.light, (w.from_rail.1, w.from_rail.0), (w.to_rail.1, w.to_rail.0), (pin_hole(true, GROUND_PIN), pin_hole(true, GROUND_PIN))]
+    for i in 1..7u64 { assert strip(path[i - 1u64].1) == strip(path[i].0) }
+    // No part is bridged by a strip, which would leave the current a way around it.
+    for i in 1..6u64 { assert strip(path[i].0) != strip(path[i].1) }
+}
+
+test "every leg has a real hole of its own" {
+    let w = wiring()
+    let used: Vec<Hole> = []
+    for i in 0..15u64 { used.push(pin_hole(true, i)); used.push(pin_hole(false, i)) }
+    for ends in [w.signal, w.resistor, w.light, w.to_rail, w.from_rail] { used.push(ends.0); used.push(ends.1) }
+    for i in 0..used.len() {
+        assert used[i].col < COLUMNS && has_hole(used[i].row, used[i].col)
+        for j in 0..i { assert used[i] != used[j] }
+    }
+}
+
+test "no two pins of the board share a strip" {
+    for i in 0..15u64 {
+        assert strip(pin_hole(true, i)) != strip(pin_hole(false, i))
+        for j in 0..i { assert strip(pin_hole(true, i)) != strip(pin_hole(true, j)) }
+    }
+}
+
+test "the breadboard lets no light through" {
+    provide { std.tasks.PoolTasks } {
+        let s = scene(0x15161A)
+        // The desk just right of the breadboard lies in its shadow, from one end to the other.
+        for i in 0..100u64 { assert solid.sunlit(s.shade, s.sun, solid.v3(HALF_LONG + 1.2, -HALF_DEEP + i.to_f32() * 0.4, 0.0)) < 0.05 }
+    }
+}
+
+test "the first view shows the whole breadboard" {
+    for (w, h) in [(630.0f32, 452.0f32), (930.0f32, 652.0f32), (570.0f32, 412.0f32)] {
+        let e = first_view().eye(w, h)
+        for (x, y, z) in [(-HALF_LONG, -HALF_DEEP, 0.0f32), (HALF_LONG, -HALF_DEEP, 0.0f32), (HALF_LONG, HALF_DEEP, TOP), (-HALF_LONG, HALF_DEEP, TOP)] {
+            let p = e.see(solid.v3(x, y, z))
+            assert solid.x_of(p) > w * 0.04 && solid.x_of(p) < w * 0.96
+            assert solid.y_of(p) > h * 0.12 && solid.y_of(p) < h * 0.9
+        }
+    }
+}

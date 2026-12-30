@@ -1,0 +1,4 @@
+/// The parts on the desk: a breadboard, an ESP32-C3 board, a light, a resistor and wires. No I/O.
+Package { name: "board", caps: [], deps: [Dep { name: "solid", source: .Path { path: "../solid" } }]
+    test_caps: [.Scheduler]
+}

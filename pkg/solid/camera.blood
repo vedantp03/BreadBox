@@ -1,0 +1,71 @@
+/// Where the scene is seen from.
+namespace solid
+
+/// Circles around `target`: `yaw` turns to the right, and `pitch` climbs. Both are in radians.
+@derive(Copy)
+pub struct Camera {
+    pub target: simd<f32, 4>
+    pub yaw: f32
+    pub pitch: f32
+    pub distance: f32
+    /// How far above the middle of the picture the target is, as a share of its height. What is near looks
+    /// larger, so a scene with its target in the middle seems to sit too low.
+    pub raise: f32 = 0.0
+}
+
+/// Where a place in a picture of `w` by `h` meets the level `z`, unless it is above the horizon.
+pub fn Camera.touch(c: Camera, w: f32, h: f32, x: f32, y: f32, z: f32) -> Option<simd<f32, 4>> {
+    let e = c.eye(w, h)
+    let way = e.towards(x, y)
+    if z_of(way) > -0.05 { return .None }
+    .Some(e.at + way * all((z - z_of(e.at)) / z_of(way)))
+}
+
+/// How long the lens is, against half the height of the picture. Longer lenses bend straight lines less.
+priv const LENS: f32 = 3.4
+
+/// A view of the scene, ready to work out where points land in a picture.
+struct Eye {
+    at: simd<f32, 4>
+    right: simd<f32, 4>
+    up: simd<f32, 4>
+    ahead: simd<f32, 4>
+    /// Dots for each millimetre: at a distance of one millimetre, or at any distance for a flat view.
+    zoom: f32
+    middle: (f32, f32)
+    /// Without perspective: used to look along the sun's rays, and straight down.
+    flat: bool
+}
+
+/// In a flat view, this less the distance from the middle of the scene is how near something is.
+priv const FLAT_FAR: f32 = 100.0
+
+fn Camera.eye(c: Camera, w: f32, h: f32) -> Eye {
+    let (sin_yaw, cos_yaw) = std.f32.sin_cos(c.yaw)
+    let (sin_pitch, cos_pitch) = std.f32.sin_cos(c.pitch)
+    let ahead = v3(-sin_yaw * cos_pitch, cos_yaw * cos_pitch, -sin_pitch)
+    let right = v3(cos_yaw, sin_yaw, 0.0)
+    // The picture is about 4 by 3 at its narrowest, so a tall one is measured by its width.
+    let half = std.f32.min(h, w * 0.75) / 2.0
+    Eye { at: c.target - ahead * all(c.distance), right, up: cross(right, ahead), ahead, zoom: LENS * half, middle: (w / 2.0, h * (0.5 - c.raise)), flat: false }
+}
+
+/// Looks along `ahead` at a square `wide` millimetres across, in the middle of the scene.
+fn Eye.along(ahead: simd<f32, 4>, wide: f32, side: u64) -> Eye {
+    let right = unit(cross(ahead, if std.f32.abs(z_of(ahead)) > 0.99 { v3(0.0, 1.0, 0.0) } else { v3(0.0, 0.0, 1.0) }))
+    let half = side.to_f32() / 2.0
+    Eye { at: v3(0.0, 0.0, 0.0), right, up: cross(right, ahead), ahead, zoom: side.to_f32() / wide, middle: (half, half), flat: true }
+}
+
+/// Where a point lands, in dots, and how near it is. Nearer is larger, and nothing is at 0 or less.
+@inline(always)
+fn Eye.see(e: Eye, p: simd<f32, 4>) -> simd<f32, 4> {
+    let d = p - e.at
+    let deep = dot(d, e.ahead)
+    let near = if e.flat { FLAT_FAR - deep } else if deep > 1.0 { 1.0 / deep } else { 0.0 }
+    let size = if e.flat { e.zoom } else { e.zoom * near }
+    v3(e.middle.0 + dot(d, e.right) * size, e.middle.1 - dot(d, e.up) * size, near)
+}
+
+/// From the eye towards a place in the picture. Its length is 1 along the line of sight.
+fn Eye.towards(e: Eye, x: f32, y: f32) -> simd<f32, 4> { e.ahead + e.right * all((x - e.middle.0) / e.zoom) + e.up * all((e.middle.1 - y) / e.zoom) }

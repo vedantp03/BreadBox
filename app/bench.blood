@@ -35,12 +35,12 @@ fn start(mut b: Bench, program: [u8], now_ns: u64) {
     b.at_ns = now_ns
 }
 
-/// Empties the bench: no chip, nothing printed, the light off.
+/// Empties the bench: no chip, nothing printed, the light off. It stays turned the way it is.
 fn clear(mut b: Bench) {
     b.chip = .None
     b.unfinished.clear()
     b.pace = 1.0
-    b.ui = view.State { program: b.ui.program.clone(), run: .Stopped }
+    b.ui = view.State { program: b.ui.program.clone(), run: .Stopped, scene: b.ui.scene, moved: b.ui.moved }
 }
 
 fn pause(mut b: Bench) { if b.ui.run is .Running { .. } { b.ui.run = .Paused } }

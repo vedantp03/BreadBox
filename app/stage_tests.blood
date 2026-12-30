@@ -1,0 +1,66 @@
+namespace app
+
+priv const SMALL: ui.Size = ui.Size { w: 160.0, h: 120.0 }
+priv const FRAME_NS: u64 = 16_000_000
+
+/// Draws until there is nothing left to do, and says how many frames that took.
+priv fn settle(mut s: Stage, size: ui.Size, light: f32, mut now: u64) -> u64 needs { std.tasks.Tasks } {
+    let frames: u64 = 0
+    while frames < 500u64 {
+        now += FRAME_NS
+        let _ = s.update(size, 1.0, light, now)
+        if !s.busy { return frames }
+        frames += 1u64
+    }
+    frames
+}
+
+test "the picture comes to rest, and then only the light changes it" {
+    provide { std.tasks.PoolTasks } {
+        let s = Stage.new()
+        let now: u64 = 0
+        assert s.busy && !s.fits(SMALL, 0.0)
+        assert settle(mut s, SMALL, 0.0, mut now) < 30u64
+        assert s.fits(SMALL, 0.0) && s.width() == 160u64 && s.height() == 120u64
+        assert s.pixels.len() == 160u64 * 120u64 * 4u64
+        let dark = s.pixels.clone()
+        assert !s.update(SMALL, 1.0, 0.0, now + FRAME_NS)
+        assert !s.fits(SMALL, 1.0) && s.update(SMALL, 1.0, 1.0, now + 2u64 * FRAME_NS)
+        assert s.pixels != dark && !s.busy
+        assert s.update(SMALL, 1.0, 0.0, now + 3u64 * FRAME_NS)
+        assert s.pixels == dark
+    }
+}
+
+test "turning it all the way back gives the first picture again" {
+    provide { std.tasks.PoolTasks } {
+        let s = Stage.new()
+        let now: u64 = 0
+        let _ = settle(mut s, SMALL, 0.0, mut now)
+        let first = s.pixels.clone()
+        // The pointer reports how far it is from where it took hold, so going back to 0 undoes it.
+        s.grab()
+        s.turn(50.0, 20.0)
+        assert s.busy
+        let _ = settle(mut s, SMALL, 0.0, mut now)
+        assert s.pixels != first
+        s.turn(90.0, 30.0)
+        s.go_home()
+        let _ = settle(mut s, SMALL, 0.0, mut now)
+        assert s.pixels == first
+        s.zoom(1.5, 80.0, 60.0)
+        let _ = settle(mut s, SMALL, 0.0, mut now)
+        assert s.pixels != first
+    }
+}
+
+test "a large window is drawn with fewer dots while it moves, and never with too many" {
+    let (w, h) = dots(ui.Size { w: 630.0, h: 560.0 }, 2.0, STILL_DOTS)
+    assert w == 1260u64 && h == 1120u64
+    let (w, h) = dots(ui.Size { w: 630.0, h: 560.0 }, 2.0, MOVING_DOTS)
+    assert w * h <= 501_000u64 && w * h > 490_000u64
+    // The shape stays the same.
+    assert std.f32.abs(w.to_f32() / h.to_f32() - 1.125) < 0.003
+    let (w, h) = dots(ui.Size { w: 3000.0, h: 1600.0 }, 2.0, STILL_DOTS)
+    assert w * h <= 3_004_000u64
+}

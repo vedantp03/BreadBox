@@ -9,7 +9,9 @@ The name is a placeholder.
 
 - The processor: every RV32IMC instruction, the basic control registers and traps.
 - Pins as outputs, the first serial port (sending only), the system timer's first counter, and all of the chip's memory except its ROM.
-- A window with the board, a light on pin 4, and what the program prints.
+- A window with the board on a breadboard in 3D, wired to a light on pin 4, and what the program prints.
+  Drag to turn it, scroll to zoom, and double-click to go back.
+  The arrow keys turn it too.
 
 ## What doesn't work yet
 
@@ -75,6 +77,8 @@ The expected answers don't come from the emulator:
 - `firmware/selftest` runs 43 operations on 625 pairs of numbers each, and compares them with what the Mac's own processor gets.
 - All 65,536 two-byte values are compared with LLVM's reading of them, through `tools/compressed_table.py`.
 - `firmware/blink` has to switch the light within 5 microseconds of every half second.
+- The drawing is checked against geometry: areas, volumes, and where a shadow has to fall.
+- The wires are followed from pin 4 through the resistor and the light to ground, strip by strip.
 
 ## Where things are
 
@@ -82,7 +86,9 @@ The expected answers don't come from the emulator:
 |---|---|
 | `pkg/rv32` | The processor. It knows nothing about the chip around it. |
 | `pkg/c3` | The chip: memory, pins, serial port and timer. |
-| `pkg/view` | What the window shows. |
+| `pkg/solid` | Draws solid shapes: camera, light and soft shadows. It uses the processor, not the graphics card. |
+| `pkg/board` | The parts on the desk, their sizes, and how they are wired. |
+| `pkg/view` | What the window shows around the drawing. |
 | `pkg/gallery` | Draws the window to pictures, to check how it looks. |
 | `app` | The window's loop, and `headless`. |
 | `firmware` | Programs for the chip, in C. |

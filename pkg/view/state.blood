@@ -25,6 +25,10 @@ pub struct State {
     pub lines: Vec<Line> = []
     /// Why the program isn't running, or "".
     pub problem: str = ""
+    /// The drawing of the workbench, once there is one. It fills the stage.
+    pub scene: Option<ui.ImageId> = .None
+    /// Whether the workbench was turned or zoomed, so there is a first view to go back to.
+    pub moved: bool = false
 }
 
 @derive(Copy, Eq)
@@ -34,4 +38,13 @@ pub enum Msg {
     Pause
     Resume
     Restart
+    /// The pointer took hold of the workbench, and has moved this far since.
+    Grab
+    Turn { dx: f32, dy: f32 }
+    /// A turn all of its own, for the arrow keys.
+    Nudge { dx: f32, dy: f32 }
+    /// Closer when `by` is above 1, with the pointer at `(x, y)` on the stage.
+    Zoom { by: f32, x: f32, y: f32 }
+    /// Back to the first view.
+    Home
 }

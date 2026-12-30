@@ -1,0 +1,83 @@
+/// The drawing of the workbench: where the camera is, and when it has to be drawn again.
+namespace app
+
+/// How many dots are drawn at most: few enough while it moves to keep up with the screen, and more once it is
+/// still. Beyond that a large window would need a lot of memory for little gain.
+priv const MOVING_DOTS: f32 = 500_000.0
+priv const STILL_DOTS: f32 = 3_000_000.0
+
+struct Stage {
+    priv scene: solid.Scene
+    priv camera: solid.Orbit
+    priv shot: solid.Shot
+    /// The finished picture, four bytes for each dot.
+    pixels: Vec<u8> = []
+    /// What the picture was last made for.
+    priv size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    priv light: f32 = 0.0
+    priv at_ns: u64 = 0
+    /// How far the pointer had moved when the camera last followed it.
+    priv followed_x: f32 = 0.0
+    priv followed_y: f32 = 0.0
+    /// Whether there is more to draw, even if nothing else happens.
+    busy: bool = true
+}
+
+fn Stage.new() -> Stage needs { std.tasks.Tasks } { Stage { scene: board.scene(view.C_STAGE), camera: solid.Orbit.new(board.first_view()), shot: solid.Shot.new() } }
+
+fn Stage.grab(mut s: Stage) {
+    s.followed_x = 0.0
+    s.followed_y = 0.0
+}
+
+/// Turns the camera to where the pointer is, `dx` and `dy` points from where it took hold.
+fn Stage.turn(mut s: Stage, dx: f32, dy: f32) {
+    s.camera.turn(dx - s.followed_x, dy - s.followed_y)
+    s.followed_x = dx
+    s.followed_y = dy
+    s.busy = true
+}
+
+fn Stage.zoom(mut s: Stage, by: f32, x: f32, y: f32) {
+    s.camera.zoom(by, s.size.w, s.size.h, x, y)
+    s.busy = true
+}
+
+fn Stage.go_home(mut s: Stage) {
+    s.camera.go_home()
+    s.busy = true
+}
+
+/// Whether the picture is still the right one for this size and this much light.
+fn Stage.fits(s: Stage, size: ui.Size, light: f32) -> bool { s.size == size && s.light == light }
+
+/// Draws what is needed for a picture of `size` points. True if it changed.
+fn Stage.update(mut s: Stage, size: ui.Size, scale: f32, light: f32, now_ns: u64) -> bool needs { std.tasks.Tasks } {
+    let seconds = std.f32.min((now_ns - s.at_ns).to_f64().to_f32() / 1e9, 0.05)
+    s.at_ns = now_ns
+    let moving = s.camera.glide(seconds) || s.size != size
+    s.size = size
+    let (w, h) = dots(size, scale, if moving { MOVING_DOTS } else { STILL_DOTS })
+    let changed = if moving || w != s.shot.w || h != s.shot.h {
+        s.scene.draw(s.camera.now, w, h, mut s.shot)
+        true
+    } else {
+        s.scene.refine(s.camera.now, mut s.shot)
+    }
+    s.busy = changed
+    if !changed && light == s.light { return false }
+    s.light = light
+    s.shot.develop(light, mut s.pixels)
+    true
+}
+
+fn Stage.width(s: Stage) -> u64 { s.shot.w }
+
+fn Stage.height(s: Stage) -> u64 { s.shot.h }
+
+/// How many dots a picture of `size` points gets on a screen with `scale` dots for each point.
+priv fn dots(size: ui.Size, scale: f32, most: f32) -> (u64, u64) {
+    let (w, h) = (size.w * scale, size.h * scale)
+    let part = std.f32.min(1.0, std.f32.sqrt(most / (w * h)))
+    (std.num.max((w * part).round().to_u64(), 1u64), std.num.max((h * part).round().to_u64(), 1u64))
+}

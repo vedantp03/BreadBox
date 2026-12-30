@@ -1,0 +1,58 @@
+/// Points, directions and colours are the first three numbers of a `simd<f32, 4>`.
+namespace solid
+
+@inline(always)
+pub fn v3(x: f32, y: f32, z: f32) -> simd<f32, 4> { std.simd.f32x4.from_array([x, y, z, 0.0]) }
+
+@inline(always)
+pub fn all(x: f32) -> simd<f32, 4> { std.simd.f32x4.splat(x) }
+
+@inline(always)
+pub fn x_of(v: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(v, 0u64) }
+
+@inline(always)
+pub fn y_of(v: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(v, 1u64) }
+
+@inline(always)
+pub fn z_of(v: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(v, 2u64) }
+
+@inline(always)
+priv fn w_of(v: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(v, 3u64) }
+
+@inline(always)
+pub fn dot(a: simd<f32, 4>, b: simd<f32, 4>) -> f32 {
+    let m = a * b
+    (std.simd.f32x4.lane(m, 0u64) + std.simd.f32x4.lane(m, 1u64)) + (std.simd.f32x4.lane(m, 2u64) + std.simd.f32x4.lane(m, 3u64))
+}
+
+pub fn cross(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> {
+    v3(
+        y_of(a) * z_of(b) - z_of(a) * y_of(b),
+        z_of(a) * x_of(b) - x_of(a) * z_of(b),
+        x_of(a) * y_of(b) - y_of(a) * x_of(b),
+    )
+}
+
+@inline(always)
+pub fn unit(v: simd<f32, 4>) -> simd<f32, 4> { v * all(1.0 / std.f32.sqrt(std.f32.max(dot(v, v), 1e-12))) }
+
+@inline(always)
+priv fn blend(a: simd<f32, 4>, b: simd<f32, 4>, part: f32) -> simd<f32, 4> { a + (b - a) * all(part) }
+
+@inline(always)
+priv fn clamp01(x: f32) -> f32 { std.f32.min(1.0, std.f32.max(0.0, x)) }
+
+/// 0 below `from`, 1 above `to`, and a smooth step between them.
+@inline(always)
+priv fn ease(from: f32, to: f32, x: f32) -> f32 {
+    let t = clamp01((x - from) / (to - from))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A colour as it is written for the web, turned into amounts of light.
+pub fn paint(rgb: u32) -> simd<f32, 4> { v3(light_of(rgb >> 16u32), light_of(rgb >> 8u32), light_of(rgb)) }
+
+priv fn light_of(byte: u32) -> f32 {
+    let s = (byte & 255u32).to_f32() / 255.0
+    if s <= 0.04045 { s / 12.92 } else { std.f32.pow((s + 0.055) / 1.055, 2.4) }
+}

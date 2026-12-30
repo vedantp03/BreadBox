@@ -1,0 +1,109 @@
+/// Fills triangles: which one is nearest, at four places inside every dot.
+namespace solid
+
+/// A triangle in the picture.
+struct Flat {
+    /// How much each of its corners counts at the middle of dot `(x0, y0)`, and how near it is there.
+    start: simd<f32, 4>
+    /// How those change one dot to the right, and one dot down.
+    across: simd<f32, 4>
+    down: simd<f32, 4>
+    /// How near the three corners are.
+    near: simd<f32, 4>
+    x0: u32
+    y0: u32
+    x1: u32
+    y1: u32
+    tri: u32
+    patch: u32
+}
+
+/// The triangles that face the eye: solid ones, or glass ones.
+fn flatten(m: Mesh, e: Eye, w: u64, h: u64, glass: bool) -> Vec<Flat> {
+    let seen = m.corners.map { c => e.see(c.at) }
+    let out: Vec<Flat> = Vec.with_capacity<Flat>(m.tris.len() / 2u64)
+    let (right, bottom) = (w.to_f32(), h.to_f32())
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        if m.surfaces[t.surface.to_u64()].glass != glass { continue }
+        let (a, b, c) = (seen[t.a.to_u64()], seen[t.b.to_u64()], seen[t.c.to_u64()])
+        if std.f32.min(z_of(a), std.f32.min(z_of(b), z_of(c))) <= 0.0 { continue }
+        let (ax, ay, bx, by, cx, cy) = (x_of(a), y_of(a), x_of(b), y_of(b), x_of(c), y_of(c))
+        // Down is positive in a picture, so a triangle that faces the eye turns the other way round.
+        let area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
+        if area > -1e-6 { continue }
+        let x0 = std.f32.max(0.0, std.f32.min(ax, std.f32.min(bx, cx)))
+        let y0 = std.f32.max(0.0, std.f32.min(ay, std.f32.min(by, cy)))
+        let x1 = std.f32.min(right, std.f32.max(ax, std.f32.max(bx, cx)).ceil())
+        let y1 = std.f32.min(bottom, std.f32.max(ay, std.f32.max(by, cy)).ceil())
+        if x1 <= x0 || y1 <= y0 { continue }
+        let (left, top) = (x0.floor(), y0.floor())
+        let (px, py) = (left + 0.5, top + 0.5)
+        let one = 1.0 / area
+        let near = v3(z_of(a), z_of(b), z_of(c))
+        let across = v3((by - cy) * one, (cy - ay) * one, (ay - by) * one)
+        let down = v3((cx - bx) * one, (ax - cx) * one, (bx - ax) * one)
+        let start = v3(
+            ((bx - px) * (cy - py) - (cx - px) * (by - py)) * one,
+            ((cx - px) * (ay - py) - (ax - px) * (cy - py)) * one,
+            ((ax - px) * (by - py) - (bx - px) * (ay - py)) * one,
+        )
+        out.push(Flat {
+            start: with_near(start, near), across: with_near(across, near), down: with_near(down, near), near
+            x0: left.to_u32(), y0: top.to_u32(), x1: x1.to_u32(), y1: y1.to_u32(), tri: i.to_u32(), patch: t.patch
+        })
+    }
+    out
+}
+
+@inline(always)
+priv fn with_near(v: simd<f32, 4>, near: simd<f32, 4>) -> simd<f32, 4> { v + std.simd.f32x4.from_array([0.0, 0.0, 0.0, dot(v, near)]) }
+
+/// Reaches a hair past the edges, so that rounding never leaves a gap between two triangles.
+priv const EDGE: f32 = -2e-5
+
+/// The four places inside a dot that are looked at, from its middle. No two are in line, which smooths every edge.
+priv const SAMPLE_X: [f32; 4] = [-0.125, 0.375, -0.375, 0.125]
+priv const SAMPLE_Y: [f32; 4] = [-0.375, -0.125, 0.125, 0.375]
+
+/// The nearest triangle at each of a dot's four places: how near it is, and its number plus 1.
+struct Cover { near: Vec<simd<f32, 4>>, who: Vec<simd<u32, 4>> }
+
+fn Cover.empty(n: u64) -> Cover { Cover { near: Vec.filled(n, all(0.0)), who: Vec.filled(n, std.simd.u32x4.splat(0u32)) } }
+
+/// Fills the rows from `top` on. `c` holds `w` dots for each row.
+fn Cover.fill(mut c: Cover, flats: [Flat], w: u64, top: u64) {
+    let rows = c.near.len() / w
+    let (near, who) = (std.mem.take(mut c.near), std.mem.take(mut c.who))
+    let sx = std.simd.f32x4.from_array(SAMPLE_X)
+    let sy = std.simd.f32x4.from_array(SAMPLE_Y)
+    for k in 0..flats.len() {
+        let f = flats[k]
+        let y0 = std.num.max(f.y0.to_u64(), top)
+        let y1 = std.num.min(f.y1.to_u64(), top + rows)
+        if y0 >= y1 { continue }
+        let id = std.simd.u32x4.splat(k.to_u32() + 1u32)
+        let (sa, sb, sc, sn) = (all(x_of(f.across)), all(y_of(f.across)), all(z_of(f.across)), all(w_of(f.across)))
+        let oa = sa * sx + all(x_of(f.down)) * sy
+        let ob = sb * sx + all(y_of(f.down)) * sy
+        let oc = sc * sx + all(z_of(f.down)) * sy
+        let on = sn * sx + all(w_of(f.down)) * sy
+        let edge = all(EDGE)
+        for y in y0..y1 {
+            let row = f.start + f.down * all((y - f.y0.to_u64()).to_f32())
+            let (ra, rb, rc, rn) = (all(x_of(row)) + oa, all(y_of(row)) + ob, all(z_of(row)) + oc, all(w_of(row)) + on)
+            let at = (y - top) * w + f.x0.to_u64()
+            for i in 0..(f.x1 - f.x0).to_u64() {
+                let step = all(i.to_f32())
+                let n = rn + sn * step
+                let inside = (ra + sa * step >= edge) & (rb + sb * step >= edge) & (rc + sc * step >= edge) & (n > near[at + i])
+                if std.simd.boolx4.any(inside) {
+                    near[at + i] = std.simd.f32x4.select(inside, n, near[at + i])
+                    who[at + i] = std.simd.u32x4.select(inside, id, who[at + i])
+                }
+            }
+        }
+    }
+    c.near = move near
+    c.who = move who
+}

@@ -1,0 +1,121 @@
+/// The breadboard. Every hole is a real one, so it looks right from any side.
+namespace board
+
+priv const HALF_LONG: f32 = 41.6
+priv const HALF_DEEP: f32 = 26.8
+/// The groove along the middle.
+priv const GROOVE: f32 = 1.5
+
+priv fn breadboard(mut m: solid.Mesh) {
+    let white = solid.paint(0xE9E6DD)
+    let body = m.surface(solid.Surface { color: white, rough: 0.55 })
+    let picture = m.picture(printing(white))
+    let top = m.surface(solid.Surface { color: white, rough: 0.55, picture })
+    let pit = m.surface(solid.Surface { color: solid.paint(0x9C998F), rough: 0.7 })
+    let slab = solid.Slab { half: (HALF_LONG, HALF_DEEP), height: TOP, round: 1.2, bevel: 0.45, side: body, top: body, open: true }
+    m.slab(solid.Place.at(0.0, 0.0, 0.0), slab)
+    // The top is cut into strips at every row and column, so that no edge runs past another piece's corner.
+    let xs: Vec<f32> = [-HALF_LONG + 1.2]
+    for i in 0..COLUMNS { xs.push(column(i) - PITCH / 2.0) }
+    xs.push(column(COLUMNS - 1u64) + PITCH / 2.0)
+    xs.push(HALF_LONG - 1.2)
+    let ys: Vec<f32> = [-HALF_DEEP + 1.2]
+    for r in ROWS {
+        if r == 3.81f32 { ys.push(-GROOVE); ys.push(GROOVE) }
+        let front = r - PITCH / 2.0
+        if front - ys[ys.len() - 1u64] > 0.01 { ys.push(front) }
+        ys.push(r + PITCH / 2.0)
+    }
+    ys.push(HALF_DEEP - 1.2)
+    for j in 0..ys.len() - 1u64 {
+        for i in 0..xs.len() - 1u64 {
+            let (x0, x1, y0, y1) = (xs[i], xs[i + 1u64], ys[j], ys[j + 1u64])
+            if y0 == -GROOVE { groove(mut m, x0, x1, body, pit); continue }
+            let hole = i > 0u64 && i <= COLUMNS && is_row((y0 + y1) / 2.0, i - 1u64)
+            if hole { socket(mut m, (x0 + x1) / 2.0, (y0 + y1) / 2.0, top, pit) } else { m.tile([solid.v3(x0, y0, TOP), solid.v3(x1, y0, TOP), solid.v3(x1, y1, TOP), solid.v3(x0, y1, TOP)], top) }
+        }
+    }
+    // The ends of the groove, so that no light gets inside.
+    for way in [-1.0f32, 1.0f32] {
+        let x = way * (HALF_LONG - 1.2)
+        m.shaded([solid.v3(x, -way * GROOVE, TOP), solid.v3(x, way * GROOVE, TOP), solid.v3(x, way * GROOVE, TOP - 3.0), solid.v3(x, -way * GROOVE, TOP - 3.0)], body, 0.9, 0.35)
+    }
+    frame(mut m, body, xs, ys)
+}
+
+priv fn is_row(y: f32, col: u64) -> bool {
+    for r in 0..ROWS.len() { if std.f32.abs(ROWS[r] - y) < 0.1 { return has_hole(r, col) } }
+    false
+}
+
+priv fn on_top(x: f32, y: f32) -> simd<f32, 4> { solid.v3(x, y, TOP) }
+
+/// Fills in between the top's straight pieces and the body's rounded edge.
+priv fn frame(mut m: solid.Mesh, body: u32, xs: Vec<f32>, ys: Vec<f32>) {
+    let (hx, hy, r) = (HALF_LONG - 0.45, HALF_DEEP - 0.45, 0.75f32)
+    let (ix, iy) = (HALF_LONG - 1.2, HALF_DEEP - 1.2)
+    for i in 0..xs.len() - 1u64 {
+        m.tile([on_top(xs[i], -hy), on_top(xs[i + 1u64], -hy), on_top(xs[i + 1u64], -iy), on_top(xs[i], -iy)], body)
+        m.tile([on_top(xs[i], iy), on_top(xs[i + 1u64], iy), on_top(xs[i + 1u64], hy), on_top(xs[i], hy)], body)
+    }
+    for j in 0..ys.len() - 1u64 {
+        m.tile([on_top(-hx, ys[j]), on_top(-ix, ys[j]), on_top(-ix, ys[j + 1u64]), on_top(-hx, ys[j + 1u64])], body)
+        m.tile([on_top(ix, ys[j]), on_top(hx, ys[j]), on_top(hx, ys[j + 1u64]), on_top(ix, ys[j + 1u64])], body)
+    }
+    for q in 0..4u64 {
+        let (sx, sy) = (if q == 0u64 || q == 3u64 { 1.0f32 } else { -1.0f32 }, if q < 2u64 { 1.0f32 } else { -1.0f32 })
+        for k in 0..2u64 {
+            let (s0, c0) = std.f32.sin_cos((q.to_f32() + k.to_f32() / 2.0) * 1.570_796_3)
+            let (sm, cm) = std.f32.sin_cos((q.to_f32() + k.to_f32() / 2.0 + 0.25) * 1.570_796_3)
+            let (s1, c1) = std.f32.sin_cos((q.to_f32() + (k + 1u64).to_f32() / 2.0) * 1.570_796_3)
+            m.tile([on_top(ix * sx, iy * sy), on_top(ix * sx + c0 * r, iy * sy + s0 * r), on_top(ix * sx + cm * r, iy * sy + sm * r), on_top(ix * sx + c1 * r, iy * sy + s1 * r)], body)
+        }
+    }
+}
+
+/// One cell of the top: a square hole with sloping edges, going down into the dark.
+priv fn socket(mut m: solid.Mesh, x: f32, y: f32, top: u32, pit: u32) {
+    let turn = [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (-1.0f32, 1.0f32)]
+    let half = PITCH / 2.0
+    for k in 0..4u64 {
+        let (ax, ay) = turn[k]
+        let (bx, by) = turn[(k + 1u64) % 4u64]
+        let ring: Vec<(f32, f32)> = [(half, TOP), (0.68, TOP), (0.44, TOP - 0.35), (0.44, TOP - 3.0)]
+        let a = ring.map { p => solid.v3(x + ax * p.0, y + ay * p.0, p.1) }
+        let b = ring.map { p => solid.v3(x + bx * p.0, y + by * p.0, p.1) }
+        m.tile([a[0], b[0], b[1], a[1]], top)
+        m.shaded([a[1], b[1], b[2], a[2]], pit, 0.8, 0.45)
+        m.shaded([a[2], b[2], b[3], a[3]], pit, 0.3, 0.0)
+    }
+    let (r, low) = (0.44f32, TOP - 3.0)
+    m.shaded([solid.v3(x - r, y - r, low), solid.v3(x + r, y - r, low), solid.v3(x + r, y + r, low), solid.v3(x - r, y + r, low)], pit, 0.0, 0.0)
+}
+
+priv fn groove(mut m: solid.Mesh, x0: f32, x1: f32, body: u32, pit: u32) {
+    let low = TOP - 3.0
+    m.shaded([solid.v3(x1, GROOVE, TOP), solid.v3(x0, GROOVE, TOP), solid.v3(x0, GROOVE, low), solid.v3(x1, GROOVE, low)], body, 0.9, 0.35)
+    m.shaded([solid.v3(x0, -GROOVE, TOP), solid.v3(x1, -GROOVE, TOP), solid.v3(x1, -GROOVE, low), solid.v3(x0, -GROOVE, low)], body, 0.9, 0.35)
+    m.shaded([solid.v3(x0, -GROOVE, low), solid.v3(x1, -GROOVE, low), solid.v3(x1, GROOVE, low), solid.v3(x0, GROOVE, low)], pit, 0.5, 0.5)
+}
+
+/// The lines along the rails, and the names of the rows and columns.
+priv fn printing(white: simd<f32, 4>) -> solid.Picture {
+    let p = solid.Picture.blank(-HALF_LONG, -HALF_DEEP, HALF_LONG, HALF_DEEP, 18.0, solid.Ink { color: white })
+    let red = solid.Ink { color: solid.paint(0xD0342C) }
+    let blue = solid.Ink { color: solid.paint(0x2B5FC4) }
+    let grey = solid.Ink { color: solid.paint(0x77756E) }
+    let (left, right) = (column(0) - 1.6, column(COLUMNS - 1u64) + 1.6)
+    for y in [-24.6f32, 18.6f32] { p.line((left, y), (right, y), 0.4, blue) }
+    for y in [-18.6f32, 24.6f32] { p.line((left, y), (right, y), 0.4, red) }
+    for x in [column(0) - 2.7, column(COLUMNS - 1u64) + 2.7] {
+        for y in [ROWS[0], ROWS[12]] { p.text("-", x, y, 1.3, 0.24, blue) }
+        for y in [ROWS[1], ROWS[13]] { p.text("+", x, y, 1.3, 0.24, red) }
+        for i in 0..10u64 { p.text("ABCDEFGHIJ"[i..i + 1u64], x, ROWS[i + 2u64], 1.25, 0.18, grey) }
+    }
+    for i in 0..COLUMNS {
+        if i != 0u64 && (i + 1u64) % 5u64 != 0u64 { continue }
+        for y in [-16.4f32, 16.4f32] { p.text("${i + 1u64}", column(i), y, 1.2, 0.18, grey) }
+    }
+    p.finish()
+    p
+}
