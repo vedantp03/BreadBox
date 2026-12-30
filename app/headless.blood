@@ -42,12 +42,15 @@ priv fn usage() -> u8 needs { std.sys.Stdio } {
 /// Runs the program and prints each line it sends and each pin it changes, with the time on the chip.
 priv fn follow(mut chip: c3.Chip, until: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let unfinished = std.bytes.Bytes.new()
+    // When the line that isn't finished yet began.
+    let began: u64 = 0
     let stopped = false
     while !stopped {
         let pause = chip.run(std.num.min(until, chip.hardware.now + LOOK_EVERY))
         for byte in chip.hardware.serial.take().view_of() {
+            if unfinished.is_empty() { began = chip.hardware.now }
             if byte == '\n' {
-                say("${stamp(chip.hardware.now)}  serial  ${std.text.from_utf8_lossy(unfinished.view_of())}")?
+                say("${stamp(began)}  serial  ${std.text.from_utf8_lossy(unfinished.view_of())}")?
                 unfinished.clear()
             } else if byte != '\r' { unfinished.push_byte(byte) }
         }
@@ -57,7 +60,7 @@ priv fn follow(mut chip: c3.Chip, until: u64) needs { std.sys.Stdio } fails { st
             .Stopped => stopped = true
         }
     }
-    if !unfinished.is_empty() { say("${stamp(chip.hardware.now)}  serial  ${std.text.from_utf8_lossy(unfinished.view_of())}")? }
+    if !unfinished.is_empty() { say("${stamp(began)}  serial  ${std.text.from_utf8_lossy(unfinished.view_of())}")? }
     if stopped { say("${stamp(chip.hardware.now)}  stopped")? }
 }
 
