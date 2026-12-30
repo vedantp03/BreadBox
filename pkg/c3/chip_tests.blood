@@ -10,6 +10,7 @@ priv const GPIO_ENABLE_CLEAR: u32 = 0x6000_4028
 priv const GPIO_IN: u32 = 0x6000_403C
 priv const UART_FIFO: u32 = 0x6000_0000
 priv const UART_STATUS: u32 = 0x6000_001C
+priv const USB_CONF0: u32 = 0x6004_3018
 
 priv fn io_mux(pin: u32) -> u32 { 0x6000_9004u32 + 4u32 * pin }
 
@@ -50,6 +51,27 @@ test "a debugger pin only follows the program once it is a plain pin" {
     assert !h.pins.is_high(4)
     poke(mut h, io_mux(4u32), 1u32 << 12u32)
     assert h.pins.is_high(4)
+}
+
+test "pins 18 and 19 are the USB port's until the program takes them" {
+    let h = Hardware {}
+    poke(mut h, GPIO_OUT_SET, 3u32 << 18u32)
+    poke(mut h, GPIO_ENABLE_SET, 3u32 << 18u32)
+    // Making it a plain pin isn't enough while the USB port has it.
+    poke(mut h, io_mux(18u32), 1u32 << 12u32)
+    assert !h.pins.is_high(18)
+    assert !h.pins.is_high(19)
+    // Bit 14 gives the pins to the USB port. It and a pull-up, bit 9, are on when the chip starts.
+    assert peek(mut h, USB_CONF0) == 0x4200u32
+    poke(mut h, USB_CONF0, 0x200u32)
+    assert h.pins.is_high(18)
+    assert h.pins.is_high(19)
+    assert peek(mut h, USB_CONF0) == 0x200u32
+    // The USB port can have them back.
+    poke(mut h, USB_CONF0, 0x4200u32)
+    assert !h.pins.is_high(18)
+    assert !h.pins.is_high(19)
+    assert h.not_modelled().is_empty()
 }
 
 test "a pin given to a peripheral doesn't follow the program" {

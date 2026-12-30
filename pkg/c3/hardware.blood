@@ -160,6 +160,7 @@ priv fn held(h: Hardware, address: u32) -> Option<u32> {
         0x6000_4000 => read_pins(h.pins, offset)
         0x6000_9000 => read_function(h.pins, offset)
         0x6002_3000 => read_timer(h.timer, offset)
+        0x6004_3000 => read_usb(h.pins, offset)
         _ => .None
     }
     if known is .Some(_) { known } else { h.others.get_cloned(address) }
@@ -181,6 +182,7 @@ priv fn write_register(mut h: Hardware, address: u32, value: u32, written: u32) 
         0x6000_4000 => write_pins(mut h.pins, offset, whole, h.now)
         0x6000_9000 => write_function(mut h.pins, offset, whole, h.now)
         0x6002_3000 => write_timer(mut h.timer, offset, whole, h.now)
+        0x6004_3000 => write_usb(mut h.pins, offset, whole, h.now)
         _ => false
     }
     if done { return }

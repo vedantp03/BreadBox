@@ -80,6 +80,8 @@ priv fn move_on(mut s: view.State, mut unfinished: std.bytes.Bytes, mut chip: c3
     if chip.crash is .Some(trap) {
         s.run = .Stopped
         s.problem = crash_sentence(trap)
+        // From here on the pin stays as it is.
+        s.light = if chip.hardware.pins.is_high(LIGHT_PIN) { 1.0 } else { 0.0 }
     }
 }
 

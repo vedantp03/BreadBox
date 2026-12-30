@@ -42,7 +42,8 @@ priv fn usage() -> u8 needs { std.sys.Stdio } {
 /// Runs the program and prints each line it sends and each pin it changes, with the time on the chip.
 priv fn follow(mut chip: c3.Chip, until: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let unfinished = std.bytes.Bytes.new()
-    while true {
+    let stopped = false
+    while !stopped {
         let pause = chip.run(std.num.min(until, chip.hardware.now + LOOK_EVERY))
         for byte in chip.hardware.serial.take().view_of() {
             if byte == '\n' {
@@ -53,13 +54,11 @@ priv fn follow(mut chip: c3.Chip, until: u64) needs { std.sys.Stdio } fails { st
         match pause {
             .PinChanged { change } => say("${stamp(change.at)}  pin ${change.pin}   ${if change.high { "high" } else { "low" }}")?
             .OnTime => if chip.hardware.now >= until { break }
-            .Stopped => {
-                say("${stamp(chip.hardware.now)}  stopped")?
-                break
-            }
+            .Stopped => stopped = true
         }
     }
     if !unfinished.is_empty() { say("${stamp(chip.hardware.now)}  serial  ${std.text.from_utf8_lossy(unfinished.view_of())}")? }
+    if stopped { say("${stamp(chip.hardware.now)}  stopped")? }
 }
 
 priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }

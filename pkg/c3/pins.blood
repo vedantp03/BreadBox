@@ -11,6 +11,9 @@ priv const ROUTE_GPIO: u32 = 128
 priv const ROUTE_INVERT_LEVEL: u32 = 0x100
 priv const ROUTE_INVERT_ENABLE: u32 = 0x400
 
+/// Set in the USB port's register while pins 18 and 19 are its own.
+priv const USB_HAS_PINS: u32 = 0x4000
+
 /// A pin that went high or low, and when.
 @derive(Copy, Eq, Show)
 pub struct Change { pub pin: u64, pub high: bool, pub at: u64 }
@@ -24,6 +27,9 @@ pub struct Pins {
     priv route: [u32; 22] = [ROUTE_GPIO; 22]
     /// What each pin is connected to inside the chip.
     priv function: [u32; 22] = [0u32; 22]
+    /// The USB port's register for its pins. `USB_HAS_PINS` is set when the chip starts, and the other bits do
+    /// nothing here.
+    priv usb: u32 = 0x4200
     /// The level on each pin now, one bit each.
     priv levels: u32 = 0
     /// Since when each pin has had its level, and how long it was high before that.
@@ -43,9 +49,10 @@ pub fn Pins.high_time(p: Pins, pin: u64, now: u64) -> u64 {
 }
 
 /// Some pins start out as something else, such as the debugger's or the flash chip's, and only follow the
-/// program once it picks function 1 for them.
-priv fn follows_program(pin: u64, function: u32) -> bool {
-    let choice = function >> 12u32 & 7u32
+/// program once it picks function 1 for them. Pins 18 and 19 are the USB port's until the program takes them.
+priv fn follows_program(p: Pins, pin: u64) -> bool {
+    if (pin == 18u64 || pin == 19u64) && p.usb & USB_HAS_PINS != 0u32 { return false }
+    let choice = p.function[pin] >> 12u32 & 7u32
     choice == 1u32 || choice == 0u32 && (pin <= 3u64 || pin >= 8u64 && pin <= 11u64 || pin == 18u64 || pin == 19u64)
 }
 
@@ -53,7 +60,7 @@ priv fn follows_program(pin: u64, function: u32) -> bool {
 /// that is given to one stays low.
 priv fn wants_high(p: Pins, pin: u64) -> bool {
     let route = p.route[pin]
-    if route & ROUTE_SOURCE != ROUTE_GPIO || !follows_program(pin, p.function[pin]) { return false }
+    if route & ROUTE_SOURCE != ROUTE_GPIO || !follows_program(p, pin) { return false }
     let enabled = (p.enabled >> pin.to_u32() & 1u32 == 1u32) != (route & ROUTE_INVERT_ENABLE != 0u32)
     let high = (p.out >> pin.to_u32() & 1u32 == 1u32) != (route & ROUTE_INVERT_LEVEL != 0u32)
     enabled && high
@@ -131,4 +138,14 @@ priv fn write_function(mut p: Pins, offset: u32, value: u32, now: u64) -> bool {
 
 priv fn function_index(offset: u32) -> Option<u64> {
     if offset < 4u32 || offset >= 4u32 + 4u32 * PIN_COUNT.to_u32() { .None } else { .Some(((offset - 4u32) >> 2u32).to_u64()) }
+}
+
+/// The USB port: only the register that says whether it has its pins.
+priv fn read_usb(p: Pins, offset: u32) -> Option<u32> { if offset == 0x18u32 { .Some(p.usb) } else { .None } }
+
+priv fn write_usb(mut p: Pins, offset: u32, value: u32, now: u64) -> bool {
+    if offset != 0x18u32 { return false }
+    p.usb = value
+    settle(mut p, now)
+    true
 }

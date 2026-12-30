@@ -27,6 +27,12 @@ priv fn bench_running(code: [u32]) -> Bench {
     b
 }
 
+/// Instructions that make pin 4 a plain output and switch it on.
+priv fn light_on() -> Vec<u32> {
+    // lui a0, 0x60004 / lui a2, 1 / lui a3, 0x60009 / sw a2, 20(a3) / li a1, 0x10 / sw a1, 36(a0) / sw a1, 8(a0)
+    [0x6000_4537u32, 0x0000_1637u32, 0x6000_96B7u32, 0x00C6_AA23u32, 0x0100_0593u32, 0x02B5_2223u32, 0x00B5_2423u32]
+}
+
 /// Moves the clock from `from` to `to` milliseconds in frames of 16.
 priv fn play(mut b: Bench, from: u64, to: u64) {
     let at = from
@@ -123,6 +129,27 @@ test "a crash stops the program and says what it did" {
         assert b.ui.run == .Stopped
         assert b.ui.problem == "The program crashed: $did."
     }
+}
+
+test "a light that is on when the program crashes stays on" {
+    let code = light_on()
+    // ebreak
+    code.push(0x0010_0073u32)
+    let b = bench_running(code)
+    play(mut b, 0, 50)
+    assert b.ui.run == .Stopped
+    assert b.ui.light == 1.0f32
+}
+
+test "a light that is off when the program crashes stays off" {
+    let code = light_on()
+    // sw a1, 12(a0) / ebreak
+    code.push(0x00B5_2623u32)
+    code.push(0x0010_0073u32)
+    let b = bench_running(code)
+    play(mut b, 0, 50)
+    assert b.ui.run == .Stopped
+    assert b.ui.light == 0.0f32
 }
 
 test "text shows before the program ends its line" {
