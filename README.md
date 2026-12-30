@@ -8,7 +8,7 @@ The name is a placeholder.
 ## What works
 
 - The processor: every RV32IMC instruction, the basic control registers and traps.
-- Pins as outputs, the first serial port (sending only), the system timer, and all of the chip's memory except its ROM.
+- Pins as outputs, the first serial port (sending only), the system timer's first counter, and all of the chip's memory except its ROM.
 - A window with the board, a light on pin 4, and what the program prints.
 
 ## What doesn't work yet
@@ -73,7 +73,7 @@ blood check && blood lint && blood test
 The expected answers don't come from the emulator:
 
 - `firmware/selftest` runs 43 operations on 625 pairs of numbers each, and compares them with what the Mac's own processor gets.
-- All 65,536 two-byte instructions are compared with LLVM's reading of them, through `tools/compressed_table.py`.
+- All 65,536 two-byte values are compared with LLVM's reading of them, through `tools/compressed_table.py`.
 - `firmware/blink` has to switch the light within 5 microseconds of every half second.
 
 ## Where things are
@@ -86,3 +86,4 @@ The expected answers don't come from the emulator:
 | `pkg/gallery` | Draws the window to pictures, to check how it looks. |
 | `app` | The window's loop, and `headless`. |
 | `firmware` | Programs for the chip, in C. |
+| `tools` | Scripts: one makes the Mac app, and one asks LLVM for a test's answers. |

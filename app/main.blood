@@ -31,7 +31,6 @@ priv fn run(path: str) -> u8 needs { std.sys.Fs, ui.WindowHost } {
     let r = ui.app.Runner.open<ui.app.Main, view.Msg>()
     let open = true
     while open {
-        let restart = false
         let running = b.ui.run is .Running { .. }
         open = r.next(
             mut b,
@@ -45,11 +44,10 @@ priv fn run(path: str) -> u8 needs { std.sys.Fs, ui.WindowHost } {
                     .Tick => app.advance(mut b, std.perf.now_ns())
                     .Pause => app.pause(mut b)
                     .Resume => app.resume(mut b, std.perf.now_ns())
-                    .Restart => restart = true
+                    .Restart => load(mut b, path)
                 }
             },
         )
-        if restart { load(mut b, path) }
     }
     r.close()
     0u8
