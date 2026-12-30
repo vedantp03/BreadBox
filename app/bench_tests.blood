@@ -11,14 +11,19 @@ priv fn bench_with(name: str) -> Bench needs { std.sys.Fs } fails { std.sys.IoEr
     b
 }
 
-/// A bench running `code`, the instructions of a direct boot program, at time 0.
-priv fn bench_running(code: [u32]) -> Bench {
+/// A direct boot file with `code` as its instructions.
+fn direct_boot(code: [u32]) -> Vec<u8> {
     let program: Vec<u8> = []
     program.push_u32_le(0xAEDB_041Du32)
     program.push_u32_le(0xAEDB_041Du32)
     for word in code { program.push_u32_le(word) }
+    program
+}
+
+/// A bench running `code` at time 0.
+priv fn bench_running(code: [u32]) -> Bench {
     let b = Bench {}
-    start(mut b, program, 0u64)
+    start(mut b, direct_boot(code), 0u64)
     b
 }
 

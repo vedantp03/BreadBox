@@ -79,7 +79,7 @@ priv fn move_on(mut s: view.State, mut unfinished: std.bytes.Bytes, mut chip: c3
     if now > from { s.light = ((chip.hardware.pins.high_time(LIGHT_PIN, now) - bright).to_f64() / (now - from).to_f64()).to_f32() }
     if chip.crash is .Some(trap) {
         s.run = .Stopped
-        s.problem = "The program crashed: ${blame(trap)}."
+        s.problem = crash_sentence(trap)
     }
 }
 
@@ -103,8 +103,8 @@ priv fn listen(mut s: view.State, mut unfinished: std.bytes.Bytes, sent: [u8]) {
 }
 
 /// A crash in words. What the chip has and this emulator doesn't isn't the program's fault.
-priv fn blame(t: rv32.Trap) -> str {
-    match t.cause {
+fn crash_sentence(t: rv32.Trap) -> str {
+    let did = match t.cause {
         .FetchFault if c3.is_rom(t.value) => "it called ${hex(t.value)} in the chip's ROM, which isn't supported yet"
         .LoadFault if c3.is_rom(t.value) => "it read from ${hex(t.value)} in the chip's ROM, which isn't supported yet"
         .FetchFault => "it jumped to ${hex(t.value)}, where there is no code"
@@ -114,6 +114,7 @@ priv fn blame(t: rv32.Trap) -> str {
         .StoreFault => "it wrote to ${hex(t.value)}, where nothing can be written"
         .EnvironmentCall => "it asked for an operating system at ${hex(t.at)}"
     }
+    "The program crashed: $did."
 }
 
 fn hex(x: u32) -> str {

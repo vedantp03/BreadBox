@@ -181,6 +181,19 @@ test "writing part of a set or clear register leaves the other pins alone" {
     assert !h.pins.is_high(10)
 }
 
+test "a set or clear register can be read before it is written" {
+    let h = Hardware {}
+    // Each one is read and written back with pin 8 added, as `|=` does in C.
+    let steps = [(GPIO_ENABLE_SET, false), (GPIO_OUT_SET, true), (GPIO_OUT_CLEAR, false), (GPIO_OUT_SET, true), (GPIO_ENABLE_CLEAR, false)]
+    for (address, high) in steps {
+        let old = peek(mut h, address)
+        poke(mut h, address, old | 1u32 << 8u32)
+        assert h.pins.is_high(8) == high
+    }
+    // They all work, so none is reported.
+    assert h.not_modelled().is_empty()
+}
+
 test "a word can start in one register and end in the next" {
     let h = Hardware {}
     poke(mut h, 0x6001_9000u32, 0x1122_3344u32)

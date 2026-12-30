@@ -34,10 +34,12 @@ Nothing here has been compared with a real chip yet.
 You need an Apple Silicon Mac and Blood 0.0.25.
 
 ```sh
-blood run app.main                                    # the window, with the blink example
-blood run app.main -- path/to/program.bin             # the window, with your own program
-blood run app.headless.main -- firmware/blink/blink.bin 3    # no window: prints 3 seconds of what happens
+blood run --release app.main                            # the window, with the blink example
+blood run --release app.main -- path/to/program.bin     # the window, with your own program
+blood run --release app.headless.main -- firmware/blink/blink.bin 3    # no window: prints 3 seconds of what happens
 ```
+
+Keep `--release`, because a development build is too slow for real time.
 
 Restart reads the file again, so you can rebuild a program and press it.
 

@@ -89,6 +89,8 @@ priv fn read_pins(p: Pins, offset: u32) -> Option<u32> {
     match offset {
         0x04 => .Some(p.out)
         0x20 => .Some(p.enabled)
+        // These set and clear bits of the two above, and hold nothing themselves.
+        0x08 | 0x0C | 0x24 | 0x28 => .Some(0u32)
         // Nothing outside the chip drives a pin yet, so an input reads what the chip itself puts on it.
         0x3C => .Some(p.levels)
         _ => if route_index(offset) is .Some(pin) { .Some(p.route[pin]) } else { .None }

@@ -30,7 +30,7 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let million = (chip.instructions.to_f64() / took / 1e6).to_u64()
     std.sys.Stdio.eprintln("${chip.instructions} instructions, $million million a second")
     let .Some(t) = chip.crash else { return 0u8 }
-    std.sys.Stdio.eprintln("crashed: ${t.cause} at ${app.hex(t.at)}, value ${app.hex(t.value)}")
+    std.sys.Stdio.eprintln("${app.crash_sentence(t)} (at ${app.hex(t.at)}, value ${app.hex(t.value)})")
     1u8
 }
 
