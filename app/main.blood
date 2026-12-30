@@ -66,5 +66,5 @@ priv fn load(mut b: Bench, path: str) needs { std.sys.Fs } {
 }
 
 priv fn window_spec() -> ui.app.WindowSpec {
-    ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(900.0, 560.0), min: .Some(ui.app.Size.new(840.0, 520.0)) } }
+    ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(900.0, 560.0), min: .Some(ui.app.Size.new(840.0, 520.0)), toolbar: .Unified {} } }
 }

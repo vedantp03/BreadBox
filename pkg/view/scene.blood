@@ -41,7 +41,7 @@ priv fn scene(mut v: ui.View<Msg>, light: f32) {
         v.stack("bulb", layer) { mut v => bulb(mut v, light) }
         v.stack("shine", layer) { mut v => if light > 0.0 { glow(mut v, LIGHT_X, LIGHT_Y + 12.0, 30.0, 0xFFE9DC, 0.95 * light) } }
     }
-    v.describe_image(if light > 0.5 { "A light wired to pin 4 of an ESP32-C3 board. It is on." } else { "A light wired to pin 4 of an ESP32-C3 board. It is off." })
+    v.describe_image(if light > 0.0 { "A light wired to pin 4 of an ESP32-C3 board. It is on." } else { "A light wired to pin 4 of an ESP32-C3 board. It is off." })
 }
 
 priv fn plate(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill, radius }) }

@@ -56,6 +56,20 @@ test "a stopped program can only be restarted" {
     assert d.sent == [Msg.Restart]
 }
 
+test "the program's name isn't under the window's own buttons" {
+    let w = open_scene(Desk { s: State { program: "blink.bin" } })
+    let .Some(name) = w.rect_of(ui.key("window").child("stage").child("top").child("name")) else { assert false; return }
+    // With a unified toolbar, macOS puts the last of them 65 to 79 points from the left.
+    assert name.x > 79.0
+}
+
+test "a screen reader says the light is on whenever it glows" {
+    for (light, said) in [(0.0f32, "It is off."), (0.3f32, "It is on."), (1.0f32, "It is on.")] {
+        let w = open_scene(Desk { s: State { light } })
+        assert w.a11y.speak(ui.key("window").child("stage").child("middle").child("scene")).contains(said)
+    }
+}
+
 test "the newest lines are the ones on screen" {
     let lines = std.Vec.from_fn(500u64) { i => Line { at: i, text: "line $i" } }
     let d = Desk { s: State { lines, run: .Paused } }
