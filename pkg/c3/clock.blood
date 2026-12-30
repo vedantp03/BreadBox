@@ -1,0 +1,15 @@
+/// Time inside the chip. It is counted in ticks of 1/480,000,000 second, because every clock in the chip is
+/// a whole number of those: the processor's, the timer's and the serial port's.
+namespace c3
+
+pub const TICKS_PER_SECOND: u64 = 480_000_000
+
+/// The processor starts at 20 MHz: the 40 MHz crystal, divided by 2. Every instruction is counted as one
+/// cycle. On the real chip some take longer, so programs that wait by counting run a little fast here.
+priv const TICKS_PER_INSTRUCTION: u64 = 24
+
+/// The system timer counts at 16 MHz, whatever the processor does.
+priv const TICKS_PER_TIMER_COUNT: u64 = 30
+
+/// How long the serial port takes to send one byte at 115200 baud: 10 bits.
+priv const TICKS_PER_SERIAL_BYTE: u64 = 41_667

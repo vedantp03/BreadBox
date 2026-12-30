@@ -1,0 +1,205 @@
+/// Running one instruction: RV32I with multiplication (M) and control registers (Zicsr).
+namespace rv32
+
+/// Runs the instruction at `pc`. If it can't finish, the processor is at its trap handler afterwards, and
+/// the trap says why.
+pub fn step<B: Bus>(mut c: Cpu, mut bus: B) -> Option<Trap> {
+    let at = c.pc
+    let .Some(raw) = bus.fetch(at) else { return trap(mut c, .FetchFault, at) }
+    if raw & 3u32 == 3u32 { return execute(mut c, mut bus, raw, at.wrapping_add(4u32), raw) }
+    let half = raw & 0xFFFFu32
+    execute(mut c, mut bus, expand(half), at.wrapping_add(2u32), half)
+}
+
+@cold priv fn trap(mut c: Cpu, cause: Cause, value: u32) -> Option<Trap> {
+    let t = Trap { cause, at: c.pc, value }
+    enter_trap(mut c, t)
+    .Some(t)
+}
+
+@inline priv fn set(mut c: Cpu, rd: u64, value: u32) {
+    c.x[rd] = value
+    c.x[0] = 0u32
+}
+
+@inline priv fn immediate_i(w: u32) -> u32 { (w.to_i32() >> 20i32).to_u32() }
+
+@inline priv fn immediate_s(w: u32) -> u32 { ((w.to_i32() >> 25i32) << 5i32).to_u32() | w >> 7u32 & 31u32 }
+
+@inline priv fn immediate_b(w: u32) -> u32 { ((w.to_i32() >> 31i32) << 12i32).to_u32() | (w >> 7u32 & 1u32) << 11u32 | (w >> 25u32 & 63u32) << 5u32 | (w >> 8u32 & 15u32) << 1u32 }
+
+@inline priv fn immediate_j(w: u32) -> u32 { ((w.to_i32() >> 31i32) << 20i32).to_u32() | w & 0xF_F000u32 | (w >> 20u32 & 1u32) << 11u32 | (w >> 21u32 & 0x3FFu32) << 1u32 }
+
+/// Runs `w`. `next` is where the program goes on, and `raw` is the instruction as it is in memory.
+@overflow(wrap)
+priv fn execute<B: Bus>(mut c: Cpu, mut bus: B, w: u32, next: u32, raw: u32) -> Option<Trap> {
+    let rd = (w >> 7u32 & 31u32).to_u64()
+    let a = c.x[(w >> 15u32 & 31u32).to_u64()]
+    let b = c.x[(w >> 20u32 & 31u32).to_u64()]
+    let funct3 = w >> 12u32 & 7u32
+    match w & 0x7Fu32 {
+        // Arithmetic with a constant. Shifts keep part of the opcode where the constant would be.
+        0x13 => {
+            let imm = immediate_i(w)
+            let value = match funct3 {
+                0 => a + imm
+                1 => {
+                    if w >> 25u32 != 0u32 { return trap(mut c, .IllegalInstruction, raw) }
+                    a << (imm & 31u32)
+                }
+                5 => match w >> 25u32 {
+                    0 => a >> (imm & 31u32)
+                    0x20 => shift_signed(a, imm)
+                    _ => return trap(mut c, .IllegalInstruction, raw)
+                }
+                _ => combine(funct3, a, imm)
+            }
+            set(mut c, rd, value)
+        }
+        // Arithmetic with two registers.
+        0x33 => {
+            let value = match w >> 25u32 {
+                0 => match funct3 {
+                    0 => a + b
+                    1 => a << (b & 31u32)
+                    5 => a >> (b & 31u32)
+                    _ => combine(funct3, a, b)
+                }
+                1 => multiply_or_divide(funct3, a, b)
+                0x20 => match funct3 {
+                    0 => a - b
+                    5 => shift_signed(a, b)
+                    _ => return trap(mut c, .IllegalInstruction, raw)
+                }
+                _ => return trap(mut c, .IllegalInstruction, raw)
+            }
+            set(mut c, rd, value)
+        }
+        // Loads.
+        0x03 => {
+            if funct3 == 3u32 || funct3 > 5u32 { return trap(mut c, .IllegalInstruction, raw) }
+            let address = a + immediate_i(w)
+            let .Some(found) = bus.load(address, 1u32 << (funct3 & 3u32)) else { return trap(mut c, .LoadFault, address) }
+            set(mut c, rd, match funct3 {
+                0 => found.to_i8().to_i32().to_u32()
+                1 => found.to_i16().to_i32().to_u32()
+                _ => found
+            })
+        }
+        // Stores.
+        0x23 => {
+            if funct3 > 2u32 { return trap(mut c, .IllegalInstruction, raw) }
+            let address = a + immediate_s(w)
+            if !bus.store(address, 1u32 << funct3, b) { return trap(mut c, .StoreFault, address) }
+        }
+        // Branches.
+        0x63 => {
+            let taken = match funct3 {
+                0 => a == b
+                1 => a != b
+                4 => a.to_i32() < b.to_i32()
+                5 => a.to_i32() >= b.to_i32()
+                6 => a < b
+                7 => a >= b
+                _ => return trap(mut c, .IllegalInstruction, raw)
+            }
+            if taken {
+                c.pc = c.pc + immediate_b(w)
+                return .None
+            }
+        }
+        // jal
+        0x6F => {
+            let to = c.pc + immediate_j(w)
+            set(mut c, rd, next)
+            c.pc = to
+            return .None
+        }
+        // jalr
+        0x67 => {
+            if funct3 != 0u32 { return trap(mut c, .IllegalInstruction, raw) }
+            set(mut c, rd, next)
+            c.pc = a + immediate_i(w) & 0xFFFF_FFFEu32
+            return .None
+        }
+        // lui, auipc
+        0x37 => set(mut c, rd, w & 0xFFFF_F000u32)
+        0x17 => set(mut c, rd, c.pc + (w & 0xFFFF_F000u32))
+        // fence. Memory here is always in order, so there is nothing to wait for.
+        0x0F => { if funct3 > 1u32 { return trap(mut c, .IllegalInstruction, raw) } }
+        0x73 => return system(mut c, mut bus, w, next, raw)
+        _ => return trap(mut c, .IllegalInstruction, raw)
+    }
+    c.pc = next
+    .None
+}
+
+@inline priv fn shift_signed(a: u32, by: u32) -> u32 { (a.to_i32() >> (by & 31u32).to_i32()).to_u32() }
+
+/// The operations that look the same with a constant and with a register.
+@inline priv fn combine(funct3: u32, a: u32, b: u32) -> u32 {
+    match funct3 {
+        2 => if a.to_i32() < b.to_i32() { 1u32 } else { 0u32 }
+        3 => if a < b { 1u32 } else { 0u32 }
+        4 => a ^ b
+        6 => a | b
+        _ => a & b
+    }
+}
+
+/// Dividing by zero and dividing the smallest number by -1 have fixed answers and never trap.
+@overflow(wrap)
+priv fn multiply_or_divide(funct3: u32, a: u32, b: u32) -> u32 {
+    let signed_a = a.to_i32()
+    let signed_b = b.to_i32()
+    let overflows = a == 0x8000_0000u32 && b == 0xFFFF_FFFFu32
+    match funct3 {
+        0 => a * b
+        1 => (signed_a.to_i64() * signed_b.to_i64() >> 32i64).to_u32()
+        2 => (signed_a.to_i64() * b.to_i64() >> 32i64).to_u32()
+        3 => (a.to_u64() * b.to_u64() >> 32u64).to_u32()
+        4 => if b == 0u32 { 0xFFFF_FFFFu32 } else if overflows { a } else { (signed_a / signed_b).to_u32() }
+        5 => if b == 0u32 { 0xFFFF_FFFFu32 } else { a / b }
+        6 => if b == 0u32 { a } else if overflows { 0u32 } else { (signed_a % signed_b).to_u32() }
+        _ => if b == 0u32 { a } else { a % b }
+    }
+}
+
+/// Control registers, calls to the system, and coming back from a trap.
+priv fn system<B: Bus>(mut c: Cpu, mut bus: B, w: u32, next: u32, raw: u32) -> Option<Trap> {
+    let funct3 = w >> 12u32 & 7u32
+    if funct3 == 0u32 {
+        match w {
+            0x0000_0073 => return trap(mut c, .EnvironmentCall, 0u32)
+            0x0010_0073 => return trap(mut c, .Breakpoint, c.pc)
+            0x3020_0073 => {
+                return_from_trap(mut c)
+                return .None
+            }
+            // wfi. With no interrupts to wait for, it may go straight on.
+            0x1050_0073 => {
+                c.pc = next
+                return .None
+            }
+            _ => return trap(mut c, .IllegalInstruction, raw)
+        }
+    }
+    if funct3 == 4u32 { return trap(mut c, .IllegalInstruction, raw) }
+    let number = w >> 20u32
+    let source = w >> 15u32 & 31u32
+    let value = if funct3 > 4u32 { source } else { c.x[source.to_u64()] }
+    let .Some(old) = read_control(c, mut bus, number) else { return trap(mut c, .IllegalInstruction, raw) }
+    let how = funct3 & 3u32
+    // Setting or clearing no bits only reads, which is allowed on a register that can't be written.
+    if how == 1u32 || source != 0u32 {
+        let new = match how {
+            1 => value
+            2 => old | value
+            _ => old & (value ^ 0xFFFF_FFFFu32)
+        }
+        if !write_control(mut c, number, new) { return trap(mut c, .IllegalInstruction, raw) }
+    }
+    set(mut c, (w >> 7u32 & 31u32).to_u64(), old)
+    c.pc = next
+    .None
+}

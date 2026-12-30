@@ -1,0 +1,88 @@
+namespace rv32
+
+/// Why the processor left the program and jumped to its trap handler. The numbers are what the program
+/// finds in `mcause`.
+@derive(Copy, Eq, Show)
+pub enum Cause { FetchFault, IllegalInstruction, Breakpoint, LoadFault, StoreFault, EnvironmentCall }
+
+pub fn Cause.number(c: Cause) -> u32 {
+    match c {
+        .FetchFault => 1u32
+        .IllegalInstruction => 2u32
+        .Breakpoint => 3u32
+        .LoadFault => 5u32
+        .StoreFault => 7u32
+        .EnvironmentCall => 11u32
+    }
+}
+
+/// A trap: what happened, the instruction it happened at, and the address or instruction to blame.
+@derive(Copy, Eq, Show)
+pub struct Trap { pub cause: Cause, pub at: u32, pub value: u32 }
+
+/// The processor's own state. It only has machine mode, and no interrupts yet.
+pub struct Cpu {
+    /// The registers. `x[0]` always holds 0.
+    pub x: [u32; 32] = [0u32; 32]
+    pub pc: u32 = 0
+    priv interrupts_on: bool = false
+    priv interrupts_were_on: bool = false
+    priv mtvec: u32 = 1
+    priv mscratch: u32 = 0
+    priv mepc: u32 = 0
+    priv mcause: u32 = 0
+    priv mtval: u32 = 0
+}
+
+pub fn Cpu.starting_at(pc: u32) -> Cpu { Cpu { pc } }
+
+/// Goes to the trap handler, as the processor does on its own when an instruction can't finish.
+priv fn enter_trap(mut c: Cpu, t: Trap) {
+    c.mepc = t.at
+    c.mcause = t.cause.number()
+    c.mtval = t.value
+    c.interrupts_were_on = c.interrupts_on
+    c.interrupts_on = false
+    c.pc = c.handler()
+}
+
+/// Where traps go. The low byte of `mtvec` isn't part of the address.
+pub fn Cpu.handler(c: Cpu) -> u32 { c.mtvec & 0xFFFF_FF00u32 }
+
+priv fn return_from_trap(mut c: Cpu) {
+    c.interrupts_on = c.interrupts_were_on
+    c.interrupts_were_on = true
+    c.pc = c.mepc
+}
+
+/// A control register, or `.None` if this processor doesn't have it.
+priv fn read_control<B: Bus>(c: Cpu, mut bus: B, number: u32) -> Option<u32> {
+    match number {
+        // mstatus. "Previous mode" always reads as machine mode.
+        0x300 => .Some(0x1800u32 | (if c.interrupts_on { 8u32 } else { 0u32 }) | (if c.interrupts_were_on { 0x80u32 } else { 0u32 }))
+        0x305 => .Some(c.mtvec)
+        0x340 => .Some(c.mscratch)
+        0x341 => .Some(c.mepc)
+        0x342 => .Some(c.mcause)
+        0x343 => .Some(c.mtval)
+        _ => bus.read_control(number)
+    }
+}
+
+/// False if the register can't be written.
+priv fn write_control(mut c: Cpu, number: u32, value: u32) -> bool {
+    match number {
+        0x300 => {
+            c.interrupts_on = value & 8u32 != 0u32
+            c.interrupts_were_on = value & 0x80u32 != 0u32
+        }
+        // The table starts on a 256-byte boundary and always has one entry for each kind of interrupt.
+        0x305 => c.mtvec = value & 0xFFFF_FF00u32 | 1u32
+        0x340 => c.mscratch = value
+        0x341 => c.mepc = value & 0xFFFF_FFFEu32
+        0x342 => c.mcause = value
+        0x343 => c.mtval = value
+        _ => return false
+    }
+    true
+}

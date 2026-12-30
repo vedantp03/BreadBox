@@ -1,0 +1,50 @@
+/// Colours, type and the few small pieces everything is made of.
+namespace view
+
+priv fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+priv fn faded(rgb: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(rgb, alpha) }
+
+priv const C_STAGE: u32 = 0x15161A
+priv const C_SIDE: u32 = 0x1B1C21
+priv const C_LINE: u32 = 0x2D2F36
+priv const C_HOVER: u32 = 0x2A2C33
+priv const C_PRESS: u32 = 0x353841
+priv const C_TEXT: u32 = 0xECEDEF
+priv const C_MUTED: u32 = 0xA6A9B2
+priv const C_FAINT: u32 = 0x858994
+priv const C_WARN: u32 = 0xF0A08C
+
+/// A colour part of the way from `from` to `to`.
+priv fn mix(from: u32, to: u32, part: f32) -> ui.Color {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        let a = (from >> shift & 255u32).to_f32()
+        let b = (to >> shift & 255u32).to_f32()
+        out = out | (a + (b - a) * ui.clamp01(part)).to_u32() << shift
+    }
+    ink(out)
+}
+
+priv fn type_style(mut v: ui.View<Msg>, pt: f32, face: u8, rgb: u32) -> ui.StyleId { v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink(rgb)) }) }
+
+priv fn button(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, msg: Msg) {
+    let look = ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        text_align: .Some(.Center)
+        radius: 7.0
+        border_w: 1.0
+        border: .Some(ink(C_LINE))
+        color: .Some(ink(if enabled { C_TEXT } else { C_FAINT }))
+        bg: .Some(ink(C_STAGE))
+        focus_for: v.scope_id().child(key)
+    }
+    if enabled { look.hover_bg = .Some(ink(C_HOVER)); look.pressed_bg = .Some(ink(C_PRESS)) }
+    let style = v.style(look)
+    let text = type_style(mut v, 13.0, ui.FACE_MEDIUM, C_FAINT)
+    if enabled {
+        v.button_box(key, label, .Fixed(84.0), .Fixed(30.0), style, msg)
+    } else {
+        v.row(key, ui.Box { w: .Fixed(84.0), h: .Fixed(30.0), align: .Center, justify: .Center, style }) { mut v => v.text_box("label", label, .Hug, .Hug, text) }
+    }
+}

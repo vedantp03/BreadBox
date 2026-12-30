@@ -1,0 +1,45 @@
+/// Real compiled programs, run from the files that would go on a real chip.
+namespace app.firmware
+
+/// What a program did in `seconds` of its own time.
+priv struct Outcome { printed: str, changes: Vec<c3.Change>, crash: Option<rv32.Trap>, not_modelled: Vec<u32> }
+
+priv fn outcome(name: str, seconds: u64) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError, c3.BadProgram } {
+    let program = std.sys.Fs.read("firmware/$name/$name.bin")?
+    let chip = c3.Chip.start(program)?
+    let until = seconds * c3.TICKS_PER_SECOND
+    let changes: Vec<c3.Change> = []
+    while chip.run(until) is .PinChanged { change } { changes.push(change) }
+    let printed = std.text.from_utf8_lossy(chip.hardware.serial.take().view_of())
+    Outcome { printed, changes, crash: chip.crash, not_modelled: chip.hardware.not_modelled() }
+}
+
+test "blink turns the light on and off every half second" {
+    provide { std.sys.Host } {
+        let o = outcome("blink", 3)?
+        assert o.crash is .None
+        assert o.not_modelled.is_empty()
+        assert o.printed == "blink: light on pin 4\r\non\r\noff\r\non\r\noff\r\non\r\noff\r\n"
+        assert o.changes.len() == 6u64
+        let microsecond = c3.TICKS_PER_SECOND / 1_000_000u64
+        // Starting up takes less than a millisecond.
+        assert o.changes[0].at < 1000u64 * microsecond
+        for i in 0..6u64 {
+            assert o.changes[i].pin == 4u64
+            assert o.changes[i].high == (i % 2u64 == 0u64)
+            // Within 5 microseconds of when it should be, however long it has been running.
+            let ideal = o.changes[0].at + i * 500_000u64 * microsecond
+            assert o.changes[i].at + 5u64 * microsecond > ideal
+            assert o.changes[i].at < ideal + 5u64 * microsecond
+        }
+    }
+}
+
+test "every instruction gives the answers the Mac gives" {
+    provide { std.sys.Host } {
+        let o = outcome("selftest", 2)?
+        assert o.crash is .None
+        assert o.not_modelled.is_empty()
+        assert o.printed == std.sys.Fs.read_text("firmware/selftest/expected.txt")?
+    }
+}

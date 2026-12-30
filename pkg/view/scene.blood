@@ -1,0 +1,165 @@
+/// The board, the wires and the light, drawn in a fixed area of `SCENE_W` by `SCENE_H` points.
+namespace view
+
+priv const SCENE_W: f32 = 560.0
+priv const SCENE_H: f32 = 400.0
+
+/// The board's outline, and its two rows of pins.
+priv const BOARD_X: f32 = 80.0
+priv const BOARD_Y: f32 = 236.0
+priv const BOARD_W: f32 = 400.0
+priv const BOARD_H: f32 = 150.0
+priv const FIRST_PIN_X: f32 = 98.0
+priv const PIN_STEP: f32 = 26.0
+
+/// The pins of Espressif's ESP32-C3-DevKitM-1, from the antenna to the USB socket.
+priv const TOP_PINS: [str; 15] = ["GND", "TX", "RX", "GND", "9", "8", "GND", "7", "6", "5", "4", "GND", "18", "19", "GND"]
+priv const BOTTOM_PINS: [str; 15] = ["GND", "3V3", "3V3", "2", "3", "GND", "RST", "GND", "0", "1", "10", "GND", "5V", "5V", "GND"]
+/// Which of the top pins the light is wired to: "4", and the "GND" after it.
+priv const LIGHT_PIN_AT: u64 = 10
+
+/// The middle of the round top of the light.
+priv const LIGHT_X: f32 = 280.0
+priv const LIGHT_Y: f32 = 66.0
+priv const LIGHT_R: f32 = 31.0
+priv const LIGHT_BOTTOM: f32 = 112.0
+
+priv fn pin_x(i: u64) -> f32 { FIRST_PIN_X + PIN_STEP * i.to_f32() }
+
+priv fn scene(mut v: ui.View<Msg>, light: f32) {
+    v.stack("scene", ui.Box { w: .Fixed(SCENE_W), h: .Fixed(SCENE_H) }) { mut v =>
+        let layer = ui.Box { w: .Fixed(SCENE_W), h: .Fixed(SCENE_H) }
+        v.stack("board", layer) { mut v => board(mut v, light) }
+        v.canvas_static("wires", ui.Size { w: SCENE_W, h: SCENE_H }) { mut c => wires(mut c, light) }
+        v.stack("resistor", layer) { mut v => resistor(mut v) }
+        v.stack("glow", layer) { mut v =>
+            if light > 0.0 {
+                glow(mut v, LIGHT_X, LIGHT_Y + 10.0, 330.0, 0xFF3B30, 0.4 * light)
+                glow(mut v, LIGHT_X, LIGHT_Y + 10.0, 120.0, 0xFF5A48, 0.6 * light)
+            }
+        }
+        v.stack("bulb", layer) { mut v => bulb(mut v, light) }
+        v.stack("shine", layer) { mut v => if light > 0.0 { glow(mut v, LIGHT_X, LIGHT_Y + 12.0, 30.0, 0xFFE9DC, 0.95 * light) } }
+    }
+    v.describe_image(if light > 0.5 { "A light wired to pin 4 of an ESP32-C3 board. It is on." } else { "A light wired to pin 4 of an ESP32-C3 board. It is off." })
+}
+
+priv fn plate(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill, radius }) }
+
+priv fn print(mut v: ui.View<Msg>, text: str, x: f32, y: f32, w: f32, pt: f32, face: u8, rgb: u32) {
+    let font = ui.Font { align: .Center, ..ui.Font.sized(pt, face) }
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y, w, pt + 4.0), color: ink(rgb), font })
+}
+
+priv fn board(mut v: ui.View<Msg>, light: f32) {
+    // The USB socket sticks out past the edge.
+    plate(mut v, BOARD_X + BOARD_W - 34.0, BOARD_Y + 54.0, 44.0, 42.0, 5.0, ink(0xA9ADB5))
+    plate(mut v, BOARD_X + BOARD_W + 4.0, BOARD_Y + 59.0, 6.0, 32.0, 2.0, ink(0x6D717A))
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(BOARD_X, BOARD_Y, BOARD_W, BOARD_H), fill: ink(0x23262D), radius: 9.0, border_w: 1.0, border_color: ink(0x3A3E48) })
+    plate(mut v, BOARD_X + BOARD_W - 34.0, BOARD_Y + 54.0, 34.0, 42.0, 4.0, ink(0xB9BDC4))
+    // The radio module: a metal lid, with the antenna beside it.
+    plate(mut v, BOARD_X + 14.0, BOARD_Y + 38.0, 186.0, 74.0, 4.0, ink(0x101216))
+    plate(mut v, BOARD_X + 66.0, BOARD_Y + 42.0, 130.0, 66.0, 3.0, ink(0xB4B8C0))
+    plate(mut v, BOARD_X + 67.0, BOARD_Y + 43.0, 128.0, 64.0, 2.5, ink(0xC6CAD1))
+    print(mut v, "ESP32-C3", BOARD_X + 66.0, BOARD_Y + 66.0, 130.0, 13.0, ui.FACE_SEMIBOLD, 0x3B3F47)
+    for i in 0..4u64 {
+        let x = BOARD_X + 21.0 + 10.0 * i.to_f32()
+        plate(mut v, x, BOARD_Y + 48.0, 3.0, 54.0, 0.0, ink(0xC9A24B))
+        if i < 3u64 { plate(mut v, x, if i % 2u64 == 0u64 { BOARD_Y + 48.0 } else { BOARD_Y + 99.0 }, 13.0, 3.0, 0.0, ink(0xC9A24B)) }
+    }
+    // The two buttons, and the small parts between them.
+    for y in [BOARD_Y + 45.0, BOARD_Y + 81.0] {
+        plate(mut v, BOARD_X + 316.0, y, 24.0, 24.0, 3.0, ink(0xC0C4CB))
+        plate(mut v, BOARD_X + 322.0, y + 6.0, 12.0, 12.0, 6.0, ink(0x2B2E35))
+    }
+    plate(mut v, BOARD_X + 226.0, BOARD_Y + 62.0, 26.0, 26.0, 2.0, ink(0x0E1013))
+    for x in [264.0f32, 278.0f32, 292.0f32] { plate(mut v, BOARD_X + x, BOARD_Y + 68.0, 6.0, 14.0, 1.0, ink(0x8A7A5E)) }
+    for i in 0..15u64 {
+        let x = pin_x(i)
+        let used = i == LIGHT_PIN_AT || i == LIGHT_PIN_AT + 1u64
+        plate(mut v, x - 5.0, BOARD_Y + 5.0, 10.0, 10.0, 5.0, ink(if used { 0xF0CB6A } else { 0xB8923F }))
+        plate(mut v, x - 5.0, BOARD_Y + BOARD_H - 15.0, 10.0, 10.0, 5.0, ink(0xB8923F))
+        plate(mut v, x - 2.0, BOARD_Y + BOARD_H - 12.0, 4.0, 4.0, 2.0, ink(0x23262D))
+        if !used { plate(mut v, x - 2.0, BOARD_Y + 8.0, 4.0, 4.0, 2.0, ink(0x23262D)) }
+        print(mut v, TOP_PINS[i], x - 13.0, BOARD_Y + 17.0, 26.0, 9.0, if used { ui.FACE_BOLD } else { ui.FACE_MEDIUM }, if used { C_TEXT } else { 0x9A9EA8 })
+        print(mut v, BOTTOM_PINS[i], x - 13.0, BOARD_Y + BOARD_H - 31.0, 26.0, 9.0, ui.FACE_MEDIUM, 0x9A9EA8)
+    }
+}
+
+/// A wire from `(x0, y0)` down to `turn`, across to `x1` and down to `y1`, with round corners.
+priv fn wire(mut c: ui.canvas.Ctx, x0: f32, y0: f32, turn: f32, x1: f32, y1: f32, style: ui.canvas.StrokeStyle) {
+    let r: f32 = 14.0
+    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x0, turn - r), style)
+    c.quad_bezier(ui.canvas.Pt.new(x0, turn - r), ui.canvas.Pt.new(x0, turn), ui.canvas.Pt.new(x0 + r, turn), style)
+    c.line(ui.canvas.Pt.new(x0 + r, turn), ui.canvas.Pt.new(x1 - r, turn), style)
+    c.quad_bezier(ui.canvas.Pt.new(x1 - r, turn), ui.canvas.Pt.new(x1, turn), ui.canvas.Pt.new(x1, turn + r), style)
+    c.line(ui.canvas.Pt.new(x1, turn + r), ui.canvas.Pt.new(x1, y1), style)
+}
+
+priv const RESISTOR_X: f32 = 314.0
+priv const RETURN_WIRE_Y: f32 = 156.0
+
+priv fn wires(mut c: ui.canvas.Ctx, light: f32) {
+    let pin_y = BOARD_Y + 10.0
+    let legs = ui.canvas.StrokeStyle { width: 3.0, ink: ink(0xA4A8B0), caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(LIGHT_X - 12.0, LIGHT_BOTTOM), ui.canvas.Pt.new(LIGHT_X - 12.0, LIGHT_BOTTOM + 26.0), legs)
+    c.line(ui.canvas.Pt.new(LIGHT_X + 12.0, LIGHT_BOTTOM), ui.canvas.Pt.new(LIGHT_X + 12.0, LIGHT_BOTTOM + 18.0), legs)
+    let live = ui.canvas.StrokeStyle { width: 4.0, ink: mix(0x9A3A36, 0xFF5B4D, light), caps: ui.CAP_ROUND }
+    wire(mut c, LIGHT_X - 12.0, LIGHT_BOTTOM + 24.0, 196.0, pin_x(LIGHT_PIN_AT), pin_y, live)
+    let ground = ui.canvas.StrokeStyle { width: 4.0, ink: ink(0x5F646F), caps: ui.CAP_ROUND }
+    wire(mut c, LIGHT_X + 12.0, LIGHT_BOTTOM + 16.0, RETURN_WIRE_Y, pin_x(LIGHT_PIN_AT + 1u64), pin_y, ground)
+}
+
+/// 330 ohms: orange, orange, brown, and gold for 5% either way.
+priv fn resistor(mut v: ui.View<Msg>) {
+    plate(mut v, RESISTOR_X, RETURN_WIRE_Y - 8.0, 46.0, 16.0, 6.0, ink(0xD8BE94))
+    let bands = [(9.0f32, 0xE8821Eu32), (17.0f32, 0xE8821Eu32), (25.0f32, 0x7A4A22u32), (35.0f32, 0xB8923Fu32)]
+    for (x, rgb) in bands { plate(mut v, RESISTOR_X + x, RETURN_WIRE_Y - 8.0, 4.0, 16.0, 0.0, ink(rgb)) }
+}
+
+/// The light itself: a round top, a straight body and a rim at the bottom.
+priv fn bulb(mut v: ui.View<Msg>, light: f32) {
+    let glass = mix(0x6E1F20, 0xFF4B3E, light)
+    let body = ui.PaintRect { at: ui.Rect.new(LIGHT_X - LIGHT_R, LIGHT_Y - LIGHT_R, 2.0 * LIGHT_R, 2.0 * LIGHT_R), fill: glass, radius: LIGHT_R }
+    let _ = v.paint_rect(body)
+    plate(mut v, LIGHT_X - LIGHT_R, LIGHT_Y, 2.0 * LIGHT_R, LIGHT_BOTTOM - LIGHT_Y - 4.0, 0.0, glass)
+    plate(mut v, LIGHT_X - LIGHT_R - 5.0, LIGHT_BOTTOM - 9.0, 2.0 * LIGHT_R + 10.0, 9.0, 3.0, mix(0x5A191B, 0xE03A30, light))
+    // The two metal parts inside, and a reflection on the glass.
+    plate(mut v, LIGHT_X - 14.0, LIGHT_Y + 14.0, 4.0, LIGHT_BOTTOM - LIGHT_Y - 24.0, 1.0, mix(0x9B5A5A, 0xFF9C8C, light))
+    plate(mut v, LIGHT_X + 4.0, LIGHT_Y + 8.0, 12.0, 7.0, 2.0, mix(0x9B5A5A, 0xFF9C8C, light))
+    plate(mut v, LIGHT_X + 10.0, LIGHT_Y + 12.0, 4.0, LIGHT_BOTTOM - LIGHT_Y - 22.0, 1.0, mix(0x9B5A5A, 0xFF9C8C, light))
+    plate(mut v, LIGHT_X - 22.0, LIGHT_Y - 10.0, 5.0, 26.0, 2.5, faded(0xFFFFFF, 0.16 + 0.2 * light))
+}
+
+priv const GLOW_RINGS: u64 = 10
+priv const GLOW_SIDES: u64 = 48
+
+/// How strong a glow is `part` of the way out. It ends flat, so its edge can't be seen.
+priv fn falloff(part: f32) -> f32 {
+    let left = 1.0 - part
+    left * left * left
+}
+
+/// Light around `(x, y)`, fading out to nothing at `radius`.
+priv fn glow(mut v: ui.View<Msg>, x: f32, y: f32, radius: f32, rgb: u32, peak: f32) {
+    let tris: Vec<ui.engine.TriInst> = Vec.with_capacity<ui.engine.TriInst>(GLOW_SIDES * GLOW_RINGS * 2u64)
+    // Softened edges would show where the triangles meet.
+    let seamless = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+    for side in 0..GLOW_SIDES {
+        let turn = 6.283_185_3 / GLOW_SIDES.to_f32()
+        // Turned a little, so that no edge runs exactly through the middle of the pixels and is left out.
+        let a = turn * (side.to_f32() + 0.37)
+        let b = turn * ((side + 1u64).to_f32() + 0.37)
+        let (ax, ay, bx, by) = (a.cos(), a.sin(), b.cos(), b.sin())
+        for i in 0..GLOW_RINGS {
+            let near = i.to_f32() / GLOW_RINGS.to_f32()
+            let far = (i + 1u64).to_f32() / GLOW_RINGS.to_f32()
+            let (r, s) = (near * radius, far * radius)
+            let inner = faded(rgb, peak * falloff(near))
+            let outer = faded(rgb, peak * falloff(far))
+            tris.push(ui.engine.tri_inst(x + ax * r, y + ay * r, x + ax * s, y + ay * s, x + bx * s, y + by * s, inner, outer, outer, 1.0, ui.engine.NO_CLIP, seamless))
+            if i > 0u64 { tris.push(ui.engine.tri_inst(x + ax * r, y + ay * r, x + bx * s, y + by * s, x + bx * r, y + by * r, inner, outer, inner, 1.0, ui.engine.NO_CLIP, seamless)) }
+        }
+    }
+    v.tris(tris)
+}

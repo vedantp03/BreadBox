@@ -1,0 +1,44 @@
+add 13cfa363
+sub fd6b2187
+sll f833b61d
+slt f65fcb57
+sltu 6ec70167
+xor 4edc45d7
+srl 06a958af
+sra e06af65b
+or 60247d41
+and 1b8f0d89
+mul 50183a03
+mulh 82bfa3ab
+mulhsu 73d37819
+mulhu 219317a1
+div ed2b5f8c
+divu 58b26997
+rem 3021d970
+remu 9682fbd0
+addi 2da91e7d
+slti f002315c
+sltiu a54ffee7
+xori 81f2863b
+ori 6a375056
+andi 504a995f
+slli f328625f
+srli eedadb27
+srai 5c7138a0
+beq 143db1ac
+bne f67320ff
+blt f65fcb57
+bge 3a6624ac
+bltu 6ec70167
+bgeu 32fc1fbc
+lb 3d417296
+lbu 1c3c4c19
+lh 5efffdfe
+lhu 10e3146e
+lw 2be7879d
+lw unaligned c70659c9
+sb 02f60bdf
+sh b7dc37df
+sw 07eaed6f
+sw unaligned ed57366b
+done

@@ -1,0 +1,27 @@
+/// Compressed instructions, against LLVM.
+namespace rv32
+
+/// The hash `tools/compressed_table.py` prints for the meaning LLVM gives every 2-byte value.
+priv const LLVM_TABLE: u64 = 0x5AA6_15A6_A4A8_642B
+
+test "all 65,536 two-byte values mean what LLVM says they mean" {
+    let table: Vec<u8> = []
+    for half in 0..65_536u64 { table.push_u32_le(expand(half.to_u32())) }
+    let hash = std.hash.Fnv64.new()
+    hash.update(table)
+    assert hash.finish() == LLVM_TABLE
+}
+
+/// Pairs built by LLVM's assembler. When the hash above is wrong, these say where to start looking.
+test "one of each compressed instruction" {
+    // addi a0, sp, 1020 / lw a1, 124(a2) / sw a5, 64(a4)
+    assert expand(0x1FE8) == 0x3FC1_0513
+    assert expand(0x5E6C) == 0x07C6_2583
+    assert expand(0xC33C) == 0x04F7_2023
+    // jal ra, .+8 / jalr ra, 0(t0) / ebreak
+    assert expand(0x2021) == 0x0080_00EF
+    assert expand(0x9282) == 0x0002_80E7
+    assert expand(0x9002) == 0x0010_0073
+    // All zeros is never an instruction, so running into empty memory is caught.
+    assert expand(0) == 0
+}

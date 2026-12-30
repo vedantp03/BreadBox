@@ -1,0 +1,141 @@
+/// Compressed instructions. Each 2-byte one means the same as one 4-byte one, so they are turned into
+/// that and run the same way. Chapter "C" of the RISC-V unprivileged specification.
+namespace rv32
+
+priv const ZERO: u32 = 0
+priv const RA: u32 = 1
+priv const SP: u32 = 2
+priv const EBREAK: u32 = 0x0010_0073
+
+/// The 4-byte form of `half`, or 0, which is never valid, if `half` means nothing on this processor.
+pub fn expand(half: u32) -> u32 {
+    let kind = half >> 13u32 & 7u32
+    match half & 3u32 {
+        0 => expand_0(half, kind)
+        1 => expand_1(half, kind)
+        2 => expand_2(half, kind)
+        _ => 0u32
+    }
+}
+
+/// `count` bits of `x` from bit `from` up, moved to bit `to`.
+@inline priv fn bits(x: u32, from: u32, count: u32, to: u32) -> u32 { (x >> from & (1u32 << count) - 1u32) << to }
+
+/// All ones above bit `sign` if that bit of `x` is set.
+@inline @overflow(wrap) priv fn extend(x: u32, sign: u32) -> u32 { (x ^ 1u32 << sign) - (1u32 << sign) }
+
+/// One of the eight registers that a 3-bit field can name: x8 to x15.
+@inline priv fn short_register(half: u32, from: u32) -> u32 { 8u32 + bits(half, from, 3u32, 0u32) }
+
+priv fn encode_i(imm: u32, rs1: u32, funct3: u32, rd: u32, opcode: u32) -> u32 { bits(imm, 0u32, 12u32, 20u32) | rs1 << 15u32 | funct3 << 12u32 | rd << 7u32 | opcode }
+
+priv fn encode_r(funct7: u32, rs2: u32, rs1: u32, funct3: u32, rd: u32) -> u32 { funct7 << 25u32 | rs2 << 20u32 | rs1 << 15u32 | funct3 << 12u32 | rd << 7u32 | 0x33u32 }
+
+priv fn encode_store_word(imm: u32, rs2: u32, rs1: u32) -> u32 { bits(imm, 5u32, 7u32, 25u32) | rs2 << 20u32 | rs1 << 15u32 | 2u32 << 12u32 | bits(imm, 0u32, 5u32, 7u32) | 0x23u32 }
+
+priv fn encode_branch(imm: u32, rs1: u32, funct3: u32) -> u32 {
+    bits(imm, 12u32, 1u32, 31u32) | bits(imm, 5u32, 6u32, 25u32) | rs1 << 15u32 | funct3 << 12u32 | bits(imm, 1u32, 4u32, 8u32) | bits(imm, 11u32, 1u32, 7u32) | 0x63u32
+}
+
+priv fn encode_jump(imm: u32, rd: u32) -> u32 {
+    bits(imm, 20u32, 1u32, 31u32) | bits(imm, 1u32, 10u32, 21u32) | bits(imm, 11u32, 1u32, 20u32) | bits(imm, 12u32, 8u32, 12u32) | rd << 7u32 | 0x6Fu32
+}
+
+priv fn expand_0(half: u32, kind: u32) -> u32 {
+    let low = short_register(half, 2u32)
+    let high = short_register(half, 7u32)
+    let word_offset = bits(half, 10u32, 3u32, 3u32) | bits(half, 6u32, 1u32, 2u32) | bits(half, 5u32, 1u32, 6u32)
+    match kind {
+        // c.addi4spn
+        0 => {
+            let imm = bits(half, 11u32, 2u32, 4u32) | bits(half, 7u32, 4u32, 6u32) | bits(half, 6u32, 1u32, 2u32) | bits(half, 5u32, 1u32, 3u32)
+            if imm == 0u32 { 0u32 } else { encode_i(imm, SP, 0u32, low, 0x13u32) }
+        }
+        // c.lw, c.sw
+        2 => encode_i(word_offset, high, 2u32, low, 0x03u32)
+        6 => encode_store_word(word_offset, low, high)
+        _ => 0u32
+    }
+}
+
+priv fn expand_1(half: u32, kind: u32) -> u32 {
+    let rd = bits(half, 7u32, 5u32, 0u32)
+    let imm = extend(bits(half, 2u32, 5u32, 0u32) | bits(half, 12u32, 1u32, 5u32), 5u32)
+    match kind {
+        // c.addi, c.jal, c.li
+        0 => encode_i(imm, rd, 0u32, rd, 0x13u32)
+        1 => encode_jump(jump_offset(half), RA)
+        2 => encode_i(imm, ZERO, 0u32, rd, 0x13u32)
+        3 => {
+            if imm == 0u32 { return 0u32 }
+            // c.lui
+            if rd != SP { return imm << 12u32 | rd << 7u32 | 0x37u32 }
+            // c.addi16sp
+            let step = bits(half, 6u32, 1u32, 4u32) | bits(half, 2u32, 1u32, 5u32) | bits(half, 5u32, 1u32, 6u32) | bits(half, 3u32, 2u32, 7u32) | bits(half, 12u32, 1u32, 9u32)
+            encode_i(extend(step, 9u32), SP, 0u32, SP, 0x13u32)
+        }
+        4 => expand_arithmetic(half, imm)
+        // c.j, c.beqz, c.bnez
+        5 => encode_jump(jump_offset(half), ZERO)
+        6 => encode_branch(branch_offset(half), short_register(half, 7u32), 0u32)
+        _ => encode_branch(branch_offset(half), short_register(half, 7u32), 1u32)
+    }
+}
+
+priv fn expand_arithmetic(half: u32, imm: u32) -> u32 {
+    let rd = short_register(half, 7u32)
+    let rs2 = short_register(half, 2u32)
+    let wide = bits(half, 12u32, 1u32, 0u32) == 1u32
+    match bits(half, 10u32, 2u32, 0u32) {
+        // c.srli, c.srai. Shifts of 32 or more only exist on 64-bit processors.
+        0 => if wide { 0u32 } else { encode_i(imm & 31u32, rd, 5u32, rd, 0x13u32) }
+        1 => if wide { 0u32 } else { encode_i(imm & 31u32 | 0x400u32, rd, 5u32, rd, 0x13u32) }
+        // c.andi
+        2 => encode_i(imm, rd, 7u32, rd, 0x13u32)
+        // c.sub, c.xor, c.or, c.and
+        _ => {
+            if wide { return 0u32 }
+            match bits(half, 5u32, 2u32, 0u32) {
+                0 => encode_r(0x20u32, rs2, rd, 0u32, rd)
+                1 => encode_r(0u32, rs2, rd, 4u32, rd)
+                2 => encode_r(0u32, rs2, rd, 6u32, rd)
+                _ => encode_r(0u32, rs2, rd, 7u32, rd)
+            }
+        }
+    }
+}
+
+priv fn expand_2(half: u32, kind: u32) -> u32 {
+    let rd = bits(half, 7u32, 5u32, 0u32)
+    let rs2 = bits(half, 2u32, 5u32, 0u32)
+    let set = bits(half, 12u32, 1u32, 0u32) == 1u32
+    match kind {
+        // c.slli
+        0 => if set { 0u32 } else { encode_i(rs2, rd, 1u32, rd, 0x13u32) }
+        // c.lwsp
+        2 => {
+            let offset = bits(half, 4u32, 3u32, 2u32) | bits(half, 12u32, 1u32, 5u32) | bits(half, 2u32, 2u32, 6u32)
+            if rd == ZERO { 0u32 } else { encode_i(offset, SP, 2u32, rd, 0x03u32) }
+        }
+        // c.jr, c.mv, c.ebreak, c.jalr, c.add
+        4 => {
+            if rs2 != ZERO { return encode_r(0u32, rs2, if set { rd } else { ZERO }, 0u32, rd) }
+            if rd != ZERO { return encode_i(0u32, rd, 0u32, if set { RA } else { ZERO }, 0x67u32) }
+            if set { EBREAK } else { 0u32 }
+        }
+        // c.swsp
+        6 => encode_store_word(bits(half, 9u32, 4u32, 2u32) | bits(half, 7u32, 2u32, 6u32), rs2, SP)
+        _ => 0u32
+    }
+}
+
+priv fn jump_offset(half: u32) -> u32 {
+    let raw = bits(half, 3u32, 3u32, 1u32) | bits(half, 11u32, 1u32, 4u32) | bits(half, 2u32, 1u32, 5u32) | bits(half, 7u32, 1u32, 6u32)
+        | bits(half, 6u32, 1u32, 7u32) | bits(half, 9u32, 2u32, 8u32) | bits(half, 8u32, 1u32, 10u32) | bits(half, 12u32, 1u32, 11u32)
+    extend(raw, 11u32)
+}
+
+priv fn branch_offset(half: u32) -> u32 {
+    let raw = bits(half, 3u32, 2u32, 1u32) | bits(half, 10u32, 2u32, 3u32) | bits(half, 2u32, 1u32, 5u32) | bits(half, 5u32, 2u32, 6u32) | bits(half, 12u32, 1u32, 8u32)
+    extend(raw, 8u32)
+}

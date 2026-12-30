@@ -1,0 +1,37 @@
+namespace view
+
+/// A line the program sent, and when, in tenths of a second since the chip started.
+pub struct Line { pub at: u64, pub text: str }
+
+@derive(Copy, Eq)
+pub enum Run {
+    /// `percent` of real time: 100 when the chip keeps up.
+    Running { percent: u64 }
+    Paused
+    /// The program crashed, or it couldn't be started.
+    Stopped
+}
+
+/// Everything the window shows.
+pub struct State {
+    /// The name of the program's file.
+    pub program: str = ""
+    pub run: Run = .Paused
+    /// How bright the light looks, from 0 to 1.
+    pub light: f32 = 0.0
+    /// How long the chip has been running, in tenths of a second.
+    pub tenths: u64 = 0
+    /// What the program sent, oldest first.
+    pub lines: Vec<Line> = []
+    /// Why the program isn't running, or "".
+    pub problem: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum Msg {
+    /// Time went by.
+    Tick
+    Pause
+    Resume
+    Restart
+}

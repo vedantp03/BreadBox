@@ -1,0 +1,108 @@
+namespace c3
+
+pub const PIN_COUNT: u64 = 22
+
+/// Set in a pin's routing register when its level comes from the program and not from a peripheral.
+priv const ROUTE_GPIO: u32 = 128
+
+/// A pin that went high or low, and when.
+@derive(Copy, Eq, Show)
+pub struct Change { pub pin: u64, pub high: bool, pub at: u64 }
+
+/// The pins, and the registers that set them.
+pub struct Pins {
+    /// One bit for each pin: the level the program asked for, and whether the pin is an output.
+    priv out: u32 = 0
+    priv enabled: u32 = 0
+    /// Where each pin's level comes from.
+    priv route: [u32; 22] = [ROUTE_GPIO; 22]
+    /// What each pin is connected to inside the chip.
+    priv function: [u32; 22] = [0u32; 22]
+    /// The level on each pin now, one bit each.
+    priv levels: u32 = 0
+    /// Since when each pin has had its level, and how long it was high before that.
+    priv since: [u64; 22] = [0u64; 22]
+    priv high_ticks: [u64; 22] = [0u64; 22]
+    priv last: Option<Change> = .None
+}
+
+/// Whether the chip drives `pin` high.
+pub fn Pins.is_high(p: Pins, pin: u64) -> bool { p.levels >> pin.to_u32() & 1u32 == 1u32 }
+
+/// How long `pin` has been high since the chip started, in ticks. Read it twice to know what share of the
+/// time in between it was high, which is how bright a light on it looks.
+pub fn Pins.high_time(p: Pins, pin: u64, now: u64) -> u64 {
+    p.high_ticks[pin] + (if p.is_high(pin) { now - p.since[pin] } else { 0u64 })
+}
+
+/// Some pins start out as something else, such as the debugger's or the flash chip's, and only follow the
+/// program once it picks function 1 for them.
+priv fn follows_program(pin: u64, function: u32) -> bool {
+    let choice = function >> 12u32 & 7u32
+    choice == 1u32 || choice == 0u32 && (pin <= 3u64 || pin >= 8u64 && pin <= 11u64 || pin == 18u64 || pin == 19u64)
+}
+
+/// Works out the level on every pin again after a register changed.
+priv fn settle(mut p: Pins, now: u64) {
+    let wanted = p.out & p.enabled
+    let levels: u32 = 0
+    for pin in 0..PIN_COUNT {
+        if wanted >> pin.to_u32() & 1u32 == 1u32 && p.route[pin] == ROUTE_GPIO && follows_program(pin, p.function[pin]) { levels = levels | 1u32 << pin.to_u32() }
+    }
+    let changed = levels ^ p.levels
+    if changed == 0u32 { return }
+    for pin in 0..PIN_COUNT {
+        if changed >> pin.to_u32() & 1u32 == 0u32 { continue }
+        if p.is_high(pin) { p.high_ticks[pin] += now - p.since[pin] }
+        p.since[pin] = now
+        p.last = .Some(Change { pin, high: levels >> pin.to_u32() & 1u32 == 1u32, at: now })
+    }
+    p.levels = levels
+}
+
+/// The register `offset` bytes into the pins' block, or `.None` if it isn't modelled.
+priv fn read_pins(p: Pins, offset: u32) -> Option<u32> {
+    match offset {
+        0x04 => .Some(p.out)
+        0x20 => .Some(p.enabled)
+        // Nothing outside the chip drives a pin yet, so an input reads what the chip itself puts on it.
+        0x3C => .Some(p.levels)
+        _ => if route_index(offset) is .Some(pin) { .Some(p.route[pin]) } else { .None }
+    }
+}
+
+/// False if the register isn't modelled.
+priv fn write_pins(mut p: Pins, offset: u32, value: u32, now: u64) -> bool {
+    match offset {
+        0x04 => p.out = value
+        0x08 => p.out = p.out | value
+        0x0C => p.out = p.out & (value ^ 0xFFFF_FFFFu32)
+        0x20 => p.enabled = value
+        0x24 => p.enabled = p.enabled | value
+        0x28 => p.enabled = p.enabled & (value ^ 0xFFFF_FFFFu32)
+        _ => {
+            let .Some(pin) = route_index(offset) else { return false }
+            p.route[pin] = value
+        }
+    }
+    settle(mut p, now)
+    true
+}
+
+priv fn route_index(offset: u32) -> Option<u64> {
+    if offset < 0x554u32 || offset >= 0x554u32 + 4u32 * PIN_COUNT.to_u32() { .None } else { .Some(((offset - 0x554u32) >> 2u32).to_u64()) }
+}
+
+/// The IO MUX: one register for each pin, from offset 4.
+priv fn read_function(p: Pins, offset: u32) -> Option<u32> { if function_index(offset) is .Some(pin) { .Some(p.function[pin]) } else { .None } }
+
+priv fn write_function(mut p: Pins, offset: u32, value: u32, now: u64) -> bool {
+    let .Some(pin) = function_index(offset) else { return false }
+    p.function[pin] = value
+    settle(mut p, now)
+    true
+}
+
+priv fn function_index(offset: u32) -> Option<u64> {
+    if offset < 4u32 || offset >= 4u32 + 4u32 * PIN_COUNT.to_u32() { .None } else { .Some(((offset - 4u32) >> 2u32).to_u64()) }
+}
