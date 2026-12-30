@@ -7,8 +7,8 @@ The name is a placeholder.
 
 ## What works
 
-- The processor: every RV32IMC instruction, control registers and traps.
-- Pins as outputs, the first serial port (sending only), the system timer, and all of the chip's memory.
+- The processor: every RV32IMC instruction, the basic control registers and traps.
+- Pins as outputs, the first serial port (sending only), the system timer, and all of the chip's memory except its ROM.
 - A window with the board, a light on pin 4, and what the program prints.
 
 ## What doesn't work yet
@@ -16,8 +16,13 @@ The name is a placeholder.
 - Ordinary Arduino and ESP-IDF programs.
   They start through a bootloader and use code inside the chip's own ROM.
   Only programs built for direct boot run so far, like the two in `firmware`.
+- The chip's ROM, and the control registers that count cycles, protect memory, help a debugger or switch pins fast.
+  A program that uses one of these stops there.
 - Interrupts, buttons and other inputs, PWM, I2C, SPI, Wi-Fi and Bluetooth.
   A register that isn't modelled keeps what was written to it, and `headless` lists the ones a program used.
+- Watchdogs.
+  They never restart the chip here, so `headless` lists the registers of one that a program turns on.
+  It leaves out those of one that stays off, because turning a watchdog off works.
 - Exact timing.
   Every instruction counts as one cycle at 20 MHz, which is the speed the chip starts at.
   The system timer is right, but a program that waits by counting instructions runs a little fast.
@@ -52,6 +57,8 @@ After changing it, build it again:
 brew install llvm lld
 firmware/build.sh blink
 ```
+
+Without `lld`, the script uses the linker that comes with Rust, if you have that.
 
 The result, `firmware/blink/blink.bin`, is meant to run on a real ESP32-C3 (revision 3 or newer) as it is.
 

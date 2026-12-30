@@ -2,8 +2,14 @@ namespace c3
 
 pub const PIN_COUNT: u64 = 22
 
-/// Set in a pin's routing register when its level comes from the program and not from a peripheral.
+/// The low byte of a pin's routing register says where its level comes from: 128 is the program, and the
+/// others are peripherals.
+priv const ROUTE_SOURCE: u32 = 0xFF
 priv const ROUTE_GPIO: u32 = 128
+/// These bits turn the level around, and whether the pin is an output. The bit between them takes the enable
+/// from the pins' own register, which is where the program's level gets it anyway.
+priv const ROUTE_INVERT_LEVEL: u32 = 0x100
+priv const ROUTE_INVERT_ENABLE: u32 = 0x400
 
 /// A pin that went high or low, and when.
 @derive(Copy, Eq, Show)
@@ -23,7 +29,8 @@ pub struct Pins {
     /// Since when each pin has had its level, and how long it was high before that.
     priv since: [u64; 22] = [0u64; 22]
     priv high_ticks: [u64; 22] = [0u64; 22]
-    priv last: Option<Change> = .None
+    /// The pins that changed and haven't been handed out by `Chip.run` yet, one bit each.
+    priv changed: u32 = 0
 }
 
 /// Whether the chip drives `pin` high.
@@ -42,12 +49,21 @@ priv fn follows_program(pin: u64, function: u32) -> bool {
     choice == 1u32 || choice == 0u32 && (pin <= 3u64 || pin >= 8u64 && pin <= 11u64 || pin == 18u64 || pin == 19u64)
 }
 
+/// Whether the registers ask for `pin` to be high. What a peripheral puts on a pin isn't modelled, so a pin
+/// that is given to one stays low.
+priv fn wants_high(p: Pins, pin: u64) -> bool {
+    let route = p.route[pin]
+    if route & ROUTE_SOURCE != ROUTE_GPIO || !follows_program(pin, p.function[pin]) { return false }
+    let enabled = (p.enabled >> pin.to_u32() & 1u32 == 1u32) != (route & ROUTE_INVERT_ENABLE != 0u32)
+    let high = (p.out >> pin.to_u32() & 1u32 == 1u32) != (route & ROUTE_INVERT_LEVEL != 0u32)
+    enabled && high
+}
+
 /// Works out the level on every pin again after a register changed.
 priv fn settle(mut p: Pins, now: u64) {
-    let wanted = p.out & p.enabled
     let levels: u32 = 0
     for pin in 0..PIN_COUNT {
-        if wanted >> pin.to_u32() & 1u32 == 1u32 && p.route[pin] == ROUTE_GPIO && follows_program(pin, p.function[pin]) { levels = levels | 1u32 << pin.to_u32() }
+        if wants_high(p, pin) { levels = levels | 1u32 << pin.to_u32() }
     }
     let changed = levels ^ p.levels
     if changed == 0u32 { return }
@@ -55,9 +71,17 @@ priv fn settle(mut p: Pins, now: u64) {
         if changed >> pin.to_u32() & 1u32 == 0u32 { continue }
         if p.is_high(pin) { p.high_ticks[pin] += now - p.since[pin] }
         p.since[pin] = now
-        p.last = .Some(Change { pin, high: levels >> pin.to_u32() & 1u32 == 1u32, at: now })
     }
     p.levels = levels
+    p.changed = p.changed | changed
+}
+
+/// Hands out one change, the lowest pin first.
+priv fn take_change(mut p: Pins) -> Option<Change> {
+    if p.changed == 0u32 { return .None }
+    let pin = p.changed.trailing_zeros().to_u64()
+    p.changed = p.changed & p.changed - 1u32
+    .Some(Change { pin, high: p.is_high(pin), at: p.since[pin] })
 }
 
 /// The register `offset` bytes into the pins' block, or `.None` if it isn't modelled.

@@ -21,7 +21,7 @@ pub struct State {
     pub light: f32 = 0.0
     /// How long the chip has been running, in tenths of a second.
     pub tenths: u64 = 0
-    /// What the program sent, oldest first.
+    /// What the program sent, oldest first. The last line may not be finished yet.
     pub lines: Vec<Line> = []
     /// Why the program isn't running, or "".
     pub problem: str = ""

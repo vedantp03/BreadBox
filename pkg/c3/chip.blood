@@ -52,7 +52,8 @@ pub fn Chip.start(program: [u8]) -> Chip fails { BadProgram } {
 pub enum Pause {
     /// The time it was asked to run until has come.
     OnTime
-    /// A pin changed level. Call `run` again to go on.
+    /// A pin changed level. Call `run` again to go on. When one write changes several pins, each gets its own
+    /// pause before the program goes on, even if the time has come.
     PinChanged { change: Change }
     /// The program crashed and there is nothing at its trap handler, so it can't go on.
     Stopped
@@ -60,19 +61,16 @@ pub enum Pause {
 
 /// Runs the program until `until`, in ticks since the chip started.
 pub fn Chip.run(mut c: Chip, until: u64) -> Pause {
-    while c.hardware.now < until {
+    while c.hardware.pins.changed == 0u32 && c.hardware.now < until {
         let trap = rv32.step(mut c.cpu, mut c.hardware)
         c.hardware.now += TICKS_PER_INSTRUCTION
         c.instructions += 1u64
         if trap is .Some(t) {
-            // Asking for a trap on purpose isn't a crash.
-            if t.cause != .EnvironmentCall && c.crash is .None { c.crash = .Some(t) }
+            // Asking for a trap on purpose isn't a crash, as long as there is something at the handler.
+            let answered = t.cause == .EnvironmentCall && c.hardware.fetch(c.cpu.handler()) is .Some(_)
+            if !answered && c.crash is .None { c.crash = .Some(t) }
             if t.cause == .FetchFault && t.at == c.cpu.handler() { return .Stopped }
         }
-        if c.hardware.pins.last is .Some(change) {
-            c.hardware.pins.last = .None
-            return .PinChanged { change }
-        }
     }
-    .OnTime
+    if take_change(mut c.hardware.pins) is .Some(change) { .PinChanged { change } } else { .OnTime }
 }

@@ -5,6 +5,8 @@ priv const CODE_RAM_BYTES: u64 = 0x4000
 priv const SLEEP_RAM_BYTES: u64 = 0x2000
 /// Direct boot maps the first 4 MB of flash.
 priv const FLASH_BYTES: u64 = 0x40_0000
+/// The first address after the registers.
+priv const REGISTERS_END: u32 = 0x6010_0000
 
 /// Everything around the processor.
 pub struct Hardware {
@@ -20,6 +22,8 @@ pub struct Hardware {
     priv flash: Vec<u8> = []
     /// Registers that aren't modelled. They keep what was written to them and do nothing else.
     priv others: Map<u32, u32> = Map.new()
+    /// Whether the program ever turned on each watchdog, in the order of `watchdog_at`.
+    priv watchdogs_used: [bool; 4] = [false; 4]
 }
 
 /// The memory an address is in, and how far into it.
@@ -29,13 +33,13 @@ priv enum Place {
     CodeRam { at: u64 }
     SleepRam { at: u64 }
     Flash { at: u64 }
-    Register { block: u32, offset: u32 }
+    Register
     Nowhere
 }
 
 @inline priv fn find(address: u32) -> Place {
     if address >= 0x3FC8_0000u32 && address < 0x3FCE_0000u32 { return .Ram { at: (address - 0x3FC8_0000u32).to_u64() } }
-    if address >= 0x6000_0000u32 && address < 0x6010_0000u32 { return .Register { block: address & 0xFFFF_F000u32, offset: address & 0xFFFu32 } }
+    if address >= 0x6000_0000u32 && address < REGISTERS_END { return .Register }
     if address >= 0x4200_0000u32 && address < 0x4240_0000u32 { return .Flash { at: (address - 0x4200_0000u32).to_u64() } }
     if address >= 0x3C00_0000u32 && address < 0x3C40_0000u32 { return .Flash { at: (address - 0x3C00_0000u32).to_u64() } }
     if address >= 0x4038_0000u32 && address < 0x403E_0000u32 { return .Ram { at: (address - 0x4038_0000u32).to_u64() } }
@@ -43,6 +47,9 @@ priv enum Place {
     if address >= 0x5000_0000u32 && address < 0x5000_2000u32 { return .SleepRam { at: (address - 0x5000_0000u32).to_u64() } }
     .Nowhere
 }
+
+/// Whether an address is in the chip's own ROM. It isn't here yet, so nothing can be read or run there.
+pub fn is_rom(address: u32) -> bool { address >= 0x4000_0000u32 && address < 0x4006_0000u32 || address >= 0x3FF0_0000u32 && address < 0x3FF2_0000u32 }
 
 /// `size` bytes at `at`, or `.None` if they run past the end.
 @inline priv fn load_from(memory: [u8], at: u64, size: u32) -> Option<u32> {
@@ -80,7 +87,7 @@ impl rv32.Bus for Hardware {
             .Ram { at } => fetch_from(h.ram, at)
             .CodeRam { at } => fetch_from(h.code_ram, at)
             .SleepRam { at } => fetch_from(h.sleep_ram, at)
-            .Register { .. } | .Nowhere => .None
+            .Register | .Nowhere => .None
         }
     }
 
@@ -90,11 +97,7 @@ impl rv32.Bus for Hardware {
             .Flash { at } => load_from(h.flash, at, size)
             .CodeRam { at } => load_from(h.code_ram, at, size)
             .SleepRam { at } => load_from(h.sleep_ram, at, size)
-            .Register { block, offset } => {
-                // A register is 4 bytes. A smaller read gets its part of them.
-                let word = read_register(mut h, block, offset & 0xFFCu32) >> 8u32 * (offset & 3u32)
-                .Some(if size == 4u32 { word } else { word & (1u32 << 8u32 * size) - 1u32 })
-            }
+            .Register => load_registers(mut h, address, size)
             .Nowhere => .None
         }
     }
@@ -104,10 +107,7 @@ impl rv32.Bus for Hardware {
             .Ram { at } => store_to(mut h.ram, at, size, value)
             .CodeRam { at } => store_to(mut h.code_ram, at, size, value)
             .SleepRam { at } => store_to(mut h.sleep_ram, at, size, value)
-            .Register { block, offset } => {
-                write_register(mut h, block, offset & 0xFFCu32, value)
-                true
-            }
+            .Register => store_registers(mut h, address, size, value)
             // Flash can only be written through its own controller.
             .Flash { .. } | .Nowhere => false
         }
@@ -127,34 +127,91 @@ impl rv32.Bus for Hardware {
     }
 }
 
-priv fn read_register(mut h: Hardware, block: u32, offset: u32) -> u32 {
-    let known: Option<u32> = match block {
+/// Every bit of a value of `size` bytes.
+priv fn all_bits(size: u32) -> u32 { if size == 4u32 { 0xFFFF_FFFFu32 } else { (1u32 << 8u32 * size) - 1u32 } }
+
+/// `size` bytes of the registers. A register is 4 bytes, and what is read can end in the next one.
+priv fn load_registers(mut h: Hardware, address: u32, size: u32) -> Option<u32> {
+    if address + size > REGISTERS_END { return .None }
+    let first = address & 0xFFFF_FFFCu32
+    let skipped = 8u32 * (address & 3u32)
+    let bits = read_register(mut h, first).to_u64()
+    if skipped + 8u32 * size > 32u32 { bits = bits | read_register(mut h, first + 4u32).to_u64() << 32u64 }
+    .Some((bits >> skipped.to_u64()).to_u32() & all_bits(size))
+}
+
+/// Writes the low `size` bytes of `value`, each to its own place in the registers.
+priv fn store_registers(mut h: Hardware, address: u32, size: u32, value: u32) -> bool {
+    if address + size > REGISTERS_END { return false }
+    let first = address & 0xFFFF_FFFCu32
+    let skipped = (8u32 * (address & 3u32)).to_u64()
+    let written = all_bits(size).to_u64() << skipped
+    let bits = value.to_u64() << skipped & written
+    write_register(mut h, first, bits.to_u32(), written.to_u32())
+    if written >> 32u64 != 0u64 { write_register(mut h, first + 4u32, (bits >> 32u64).to_u32(), (written >> 32u64).to_u32()) }
+    true
+}
+
+/// What the register at `address` holds, or `.None` if it isn't modelled and the program never used it.
+priv fn held(h: Hardware, address: u32) -> Option<u32> {
+    let offset = address & 0xFFFu32
+    let known: Option<u32> = match address & 0xFFFF_F000u32 {
         0x6000_0000 => read_serial(h.serial, offset, h.now)
         0x6000_4000 => read_pins(h.pins, offset)
         0x6000_9000 => read_function(h.pins, offset)
         0x6002_3000 => read_timer(h.timer, offset)
         _ => .None
     }
-    if known is .Some(value) { return value }
-    let address = block | offset
-    if h.others.get_cloned(address) is .Some(value) { return value }
+    if known is .Some(_) { known } else { h.others.get_cloned(address) }
+}
+
+priv fn read_register(mut h: Hardware, address: u32) -> u32 {
+    if held(h, address) is .Some(value) { return value }
     h.others.insert(address, 0u32)
     0u32
 }
 
-priv fn write_register(mut h: Hardware, block: u32, offset: u32, value: u32) {
-    let done = match block {
-        0x6000_0000 => write_serial(mut h.serial, offset, value, h.now)
-        0x6000_4000 => write_pins(mut h.pins, offset, value, h.now)
-        0x6000_9000 => write_function(mut h.pins, offset, value, h.now)
-        0x6002_3000 => write_timer(mut h.timer, offset, value, h.now)
+/// Writes the bits of `value` that are in `written`. The others stay as they were, and count as zeros in the
+/// registers that set and clear bits, which hold nothing.
+priv fn write_register(mut h: Hardware, address: u32, value: u32, written: u32) {
+    let whole = value | (held(h, address) ?? 0u32) & (written ^ 0xFFFF_FFFFu32)
+    let offset = address & 0xFFFu32
+    let done = match address & 0xFFFF_F000u32 {
+        0x6000_0000 => write_serial(mut h.serial, offset, whole, h.now)
+        0x6000_4000 => write_pins(mut h.pins, offset, whole, h.now)
+        0x6000_9000 => write_function(mut h.pins, offset, whole, h.now)
+        0x6002_3000 => write_timer(mut h.timer, offset, whole, h.now)
         _ => false
     }
-    if !done { h.others.insert(block | offset, value) }
+    if done { return }
+    h.others.insert(address, whole)
+    if turns_on_watchdog(address, whole) && watchdog_at(address) is .Some(dog) { h.watchdogs_used[dog] = true }
 }
 
 /// The registers the program used that aren't modelled, in the order it first touched them. What it does
-/// with them has no effect here. Watchdogs are left out: they are never running, so turning one off works.
-pub fn Hardware.not_modelled(h: Hardware) -> Vec<u32> { [address for address in h.others.keys_view() if !is_watchdog(address)] }
+/// with them has no effect here. A watchdog is left out until the program turns it on: none is ever running
+/// here, so turning one off works.
+pub fn Hardware.not_modelled(h: Hardware) -> Vec<u32> { [address for address in h.others.keys_view() if !is_idle_watchdog(h, address)] }
 
-priv fn is_watchdog(address: u32) -> bool { address >= 0x6000_8090u32 && address <= 0x6000_80B0u32 || address >= 0x6001_F048u32 && address <= 0x6001_F064u32 || address >= 0x6002_0048u32 && address <= 0x6002_0064u32 }
+priv fn is_idle_watchdog(h: Hardware, address: u32) -> bool { if watchdog_at(address) is .Some(dog) { !h.watchdogs_used[dog] } else { false } }
+
+/// Which watchdog a register belongs to: the main one, the super watchdog, or that of timer group 0 or 1.
+priv fn watchdog_at(address: u32) -> Option<u64> {
+    if address >= 0x6000_8090u32 && address <= 0x6000_80A8u32 { return .Some(0u64) }
+    if address >= 0x6000_80ACu32 && address <= 0x6000_80B0u32 { return .Some(1u64) }
+    if address >= 0x6001_F048u32 && address <= 0x6001_F064u32 { return .Some(2u64) }
+    if address >= 0x6002_0048u32 && address <= 0x6002_0064u32 { return .Some(3u64) }
+    .None
+}
+
+/// Whether a watchdog runs once `address` holds `value`. Most have a bit for always and a bit for while the
+/// chip starts from flash.
+priv fn turns_on_watchdog(address: u32, value: u32) -> bool {
+    match address {
+        0x6000_8090 => value & 0x8000_1000u32 != 0u32
+        // The super watchdog runs unless it is turned off or feeds itself.
+        0x6000_80AC => value & 0xC000_0000u32 == 0u32
+        0x6001_F048 | 0x6002_0048 => value & 0x8000_4000u32 != 0u32
+        _ => false
+    }
+}

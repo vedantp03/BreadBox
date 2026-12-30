@@ -32,7 +32,6 @@ flags=(--target=riscv32-unknown-none-elf -march=rv32imc_zicsr -mabi=ilp32)
 "$llvm/clang" "${flags[@]}" -c "$here/common/start.S" -o "$work/start.o"
 "$lld" --gc-sections -T "$here/common/c3.ld" "$work/start.o" "$work/main.o" -o "$work/$name.elf"
 "$llvm/llvm-objcopy" -O binary --gap-fill 0xff "$work/$name.elf" "$work/$name.bin" 2>"$work/objcopy.log" || { cat "$work/objcopy.log" >&2; exit 1; }
-[[ ${KEEP_ELF:-} ]] && cp "$work/$name.elf" "$KEEP_ELF"
 cp "$work/$name.bin" "$here/$name/$name.bin"
 if [[ $name == selftest ]]; then
     # The right answers come from the Mac's own processor.

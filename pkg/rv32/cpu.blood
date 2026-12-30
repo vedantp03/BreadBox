@@ -55,7 +55,7 @@ priv fn return_from_trap(mut c: Cpu) {
     c.pc = c.mepc
 }
 
-/// A control register, or `.None` if this processor doesn't have it.
+/// A control register, or `.None` if it isn't supported.
 priv fn read_control<B: Bus>(c: Cpu, mut bus: B, number: u32) -> Option<u32> {
     match number {
         // mstatus. "Previous mode" always reads as machine mode.

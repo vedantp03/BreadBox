@@ -133,8 +133,9 @@ test "a trap goes to the handler and says what happened" {
         assert c.mtval == want.value
     }
     // The register a failed load was for keeps its value.
-    let (_trap, c) = fault(0x0000_2483u32)
-    assert c.x[9] == 0u32
+    // lw t0, 0(zero)
+    let (_trap, c) = fault(0x0000_2283u32)
+    assert c.x[5] == 0x1234u32
 }
 
 test "running where there is nothing is a trap too" {

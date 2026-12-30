@@ -10,7 +10,7 @@ priv const LONGEST_STEP_NS: u64 = 50_000_000
 /// Older lines are dropped, so a program that prints forever doesn't fill the memory.
 priv const MOST_LINES: u64 = 2_000
 priv const DROPPED_AT_ONCE: u64 = 500
-/// A line is shown once it is this long, even if the program never ends it.
+/// A line is cut once it is this long, if the program doesn't end it.
 priv const LONGEST_LINE: u64 = 400
 
 struct Bench {
@@ -18,7 +18,7 @@ struct Bench {
     chip: Option<c3.Chip> = .None
     /// When the chip was last moved on, on the Mac's clock.
     at_ns: u64 = 0
-    /// What the program has sent of a line it hasn't ended.
+    /// What the program has sent of a line it hasn't ended. The last line on screen shows it.
     priv unfinished: std.bytes.Bytes = std.bytes.Bytes.new()
     /// How fast it has been running, for the last second or so: 1 is real time.
     priv pace: f64 = 1.0
@@ -85,23 +85,30 @@ priv fn move_on(mut s: view.State, mut unfinished: std.bytes.Bytes, mut chip: c3
 
 priv fn tenths(ticks: u64) -> u64 { ticks / (c3.TICKS_PER_SECOND / 10u64) }
 
-/// Adds what the program sent to the lines on screen.
+/// Adds what the program sent to the lines on screen. A line it hasn't ended is the last one, and grows.
 priv fn listen(mut s: view.State, mut unfinished: std.bytes.Bytes, sent: [u8]) {
+    let at = s.tenths
+    // The unfinished line comes off, and goes back on with what was added to it.
+    if !unfinished.is_empty() && s.lines.try_pop() is .Some(line) { at = line.at }
     for byte in sent {
         if byte != '\n' && byte != '\r' { unfinished.push_byte(byte) }
         if byte == '\n' || unfinished.len() >= LONGEST_LINE {
-            s.lines.push(view.Line { at: s.tenths, text: std.text.from_utf8_lossy(unfinished.view_of()) })
+            s.lines.push(view.Line { at, text: std.text.from_utf8_lossy(unfinished.view_of()) })
             unfinished.clear()
+            at = s.tenths
         }
     }
+    if !unfinished.is_empty() { s.lines.push(view.Line { at, text: std.text.from_utf8_lossy(unfinished.view_of()) }) }
     if s.lines.len() > MOST_LINES { s.lines.drop_front(DROPPED_AT_ONCE) }
 }
 
-/// A crash in words.
+/// A crash in words. What the chip has and this emulator doesn't isn't the program's fault.
 priv fn blame(t: rv32.Trap) -> str {
     match t.cause {
+        .FetchFault if c3.is_rom(t.value) => "it called ${hex(t.value)} in the chip's ROM, which isn't supported yet"
+        .LoadFault if c3.is_rom(t.value) => "it read from ${hex(t.value)} in the chip's ROM, which isn't supported yet"
         .FetchFault => "it jumped to ${hex(t.value)}, where there is no code"
-        .IllegalInstruction => "${hex(t.value)} at ${hex(t.at)} isn't an instruction this chip knows"
+        .IllegalInstruction => "${hex(t.value)} at ${hex(t.at)} isn't supported yet or isn't an instruction"
         .Breakpoint => "it stopped itself at ${hex(t.at)}"
         .LoadFault => "it read from ${hex(t.value)}, where there is nothing"
         .StoreFault => "it wrote to ${hex(t.value)}, where nothing can be written"

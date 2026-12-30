@@ -30,7 +30,7 @@ priv fn read_serial(s: Serial, offset: u32, now: u64) -> Option<u32> {
 
 priv fn write_serial(mut s: Serial, offset: u32, value: u32, now: u64) -> bool {
     if offset != 0u32 { return false }
-    // A program that doesn't wait for room loses what it prints, as on the real chip.
+    // A program that doesn't wait for room loses what it prints.
     if waiting(s, now) < SERIAL_ROOM {
         s.sent.push_byte(value.to_u8())
         s.busy_until = std.num.max(s.busy_until, now) + TICKS_PER_SERIAL_BYTE
