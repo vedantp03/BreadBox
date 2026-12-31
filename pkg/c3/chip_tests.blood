@@ -181,7 +181,7 @@ test "part of a register can be read" {
 test "part of a register can be written" {
     let h = Hardware {}
     // One that is modelled and one that isn't.
-    for address in [GPIO_OUT, 0x6001_9000u32] {
+    for address in [GPIO_OUT, 0x6002_4000u32] {
         poke(mut h, address, 0x1234_5678u32)
         // Only the low bytes of the value are written, and the rest of the register stays.
         assert h.store(address + 1u32, 1u32, 0xFFFF_FFABu32)
@@ -218,12 +218,12 @@ test "a set or clear register can be read before it is written" {
 
 test "a word can start in one register and end in the next" {
     let h = Hardware {}
-    poke(mut h, 0x6001_9000u32, 0x1122_3344u32)
-    poke(mut h, 0x6001_9004u32, 0x5566_7788u32)
-    assert h.load(0x6001_9002u32, 4u32) == .Some(0x7788_1122u32)
-    assert h.store(0x6001_9003u32, 4u32, 0xAABB_CCDDu32)
-    assert peek(mut h, 0x6001_9000u32) == 0xDD22_3344u32
-    assert peek(mut h, 0x6001_9004u32) == 0x55AA_BBCCu32
+    poke(mut h, 0x6002_4000u32, 0x1122_3344u32)
+    poke(mut h, 0x6002_4004u32, 0x5566_7788u32)
+    assert h.load(0x6002_4002u32, 4u32) == .Some(0x7788_1122u32)
+    assert h.store(0x6002_4003u32, 4u32, 0xAABB_CCDDu32)
+    assert peek(mut h, 0x6002_4000u32) == 0xDD22_3344u32
+    assert peek(mut h, 0x6002_4004u32) == 0x55AA_BBCCu32
     // There is nothing after the last register.
     assert h.load(0x600F_FFFEu32, 4u32) is .None
     assert !h.store(0x600F_FFFEu32, 4u32, 1u32)
@@ -231,11 +231,11 @@ test "a word can start in one register and end in the next" {
 
 test "registers that aren't modelled keep their value and are reported" {
     let h = Hardware {}
-    poke(mut h, 0x6001_9000u32, 42u32)
-    assert peek(mut h, 0x6001_9000u32) == 42u32
+    poke(mut h, 0x6002_4000u32, 42u32)
+    assert peek(mut h, 0x6002_4000u32) == 42u32
     // Turning a watchdog off works, so it isn't worth a warning.
     poke(mut h, 0x6000_8090u32, 0u32)
-    assert h.not_modelled() == [0x6001_9000u32]
+    assert h.not_modelled() == [0x6002_4000u32]
 }
 
 test "a watchdog is reported once the program turned it on" {

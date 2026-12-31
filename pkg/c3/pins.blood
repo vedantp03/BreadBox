@@ -7,14 +7,16 @@ pub const PIN_COUNT: u64 = 22
 priv const ROUTE_SOURCE: u32 = 0xFF
 priv const ROUTE_GPIO: u32 = 128
 /// These bits turn the level around, and whether the pin is an output. The bit between them takes the enable
-/// from the pins' own register, which is where the program's level gets it anyway.
+/// from the pins' own register, which is where the program's level gets it anyway. A dimmer's pin is always an
+/// output without it.
 priv const ROUTE_INVERT_LEVEL: u32 = 0x100
+priv const ROUTE_OWN_ENABLE: u32 = 0x200
 priv const ROUTE_INVERT_ENABLE: u32 = 0x400
 
 /// Set in the USB port's register while pins 18 and 19 are its own.
 priv const USB_HAS_PINS: u32 = 0x4000
 
-/// A pin that went high or low, and when.
+/// A pin that went high or low because of the program, and when. A pin that a dimmer switches has no changes.
 @derive(Copy, Eq, Show)
 pub struct Change { pub pin: u64, pub high: bool, pub at: u64 }
 
@@ -30,6 +32,8 @@ pub struct Pins {
     /// The USB port's register for its pins. `USB_HAS_PINS` is set when the chip starts, and the other bits do
     /// nothing here.
     priv usb: u32 = 0x4200
+    /// The level each dimmer puts out, one bit each.
+    priv dimmed: u32 = 0
     /// The level on each pin now, one bit each.
     priv levels: u32 = 0
     /// Since when each pin has had its level, and how long it was high before that.
@@ -41,6 +45,9 @@ pub struct Pins {
 
 /// Whether the chip drives `pin` high.
 pub fn Pins.is_high(p: Pins, pin: u64) -> bool { p.levels >> pin.to_u32() & 1u32 == 1u32 }
+
+/// Whether the program made `pin` an output.
+pub fn Pins.is_output(p: Pins, pin: u64) -> bool { p.enabled >> pin.to_u32() & 1u32 == 1u32 }
 
 /// How long `pin` has been high since the chip started, in ticks. Read it twice to know what share of the
 /// time in between it was high, which is how bright a light on it looks.
@@ -56,14 +63,35 @@ priv fn follows_program(p: Pins, pin: u64) -> bool {
     choice == 1u32 || choice == 0u32 && (pin <= 3u64 || pin >= 8u64 && pin <= 11u64 || pin == 18u64 || pin == 19u64)
 }
 
-/// Whether the registers ask for `pin` to be high. What a peripheral puts on a pin isn't modelled, so a pin
-/// that is given to one stays low.
+/// Which dimmer switches `pin`, if one does.
+priv fn dimmer_of(p: Pins, pin: u64) -> Option<u64> {
+    let source = p.route[pin] & ROUTE_SOURCE
+    if source >= ROUTE_DIMMER && source < ROUTE_DIMMER + 6u32 && follows_program(p, pin) { .Some((source - ROUTE_DIMMER).to_u64()) } else { .None }
+}
+
+/// Whether the registers ask for `pin` to be high. Of the peripherals, only what a dimmer puts on a pin is
+/// modelled, so a pin that is given to another one stays low.
 priv fn wants_high(p: Pins, pin: u64) -> bool {
     let route = p.route[pin]
-    if route & ROUTE_SOURCE != ROUTE_GPIO || !follows_program(p, pin) { return false }
-    let enabled = (p.enabled >> pin.to_u32() & 1u32 == 1u32) != (route & ROUTE_INVERT_ENABLE != 0u32)
-    let high = (p.out >> pin.to_u32() & 1u32 == 1u32) != (route & ROUTE_INVERT_LEVEL != 0u32)
+    if !follows_program(p, pin) { return false }
+    let on = p.enabled >> pin.to_u32() & 1u32 == 1u32
+    let level = p.out >> pin.to_u32() & 1u32 == 1u32
+    if dimmer_of(p, pin) is .Some(i) {
+        on = on || route & ROUTE_OWN_ENABLE == 0u32
+        level = p.dimmed >> i.to_u32() & 1u32 == 1u32
+    } else if route & ROUTE_SOURCE != ROUTE_GPIO { return false }
+    let enabled = on != (route & ROUTE_INVERT_ENABLE != 0u32)
+    let high = level != (route & ROUTE_INVERT_LEVEL != 0u32)
     enabled && high
+}
+
+/// Takes in what the dimmers put out. They switch pins far too often to hand out each time as a change.
+priv fn set_dimmed(mut p: Pins, levels: u32, now: u64) {
+    if p.dimmed == levels { return }
+    let before = p.changed
+    p.dimmed = levels
+    settle(mut p, now)
+    p.changed = before
 }
 
 /// Works out the level on every pin again after a register changed.

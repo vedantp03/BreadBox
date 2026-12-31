@@ -10,6 +10,9 @@ pub struct Chip {
     pub crash: Option<rv32.Trap> = .None
 }
 
+/// Whether the stack has grown past the beginning of the memory. Each call makes it grow, from the memory's end down.
+pub fn Chip.stack_ran_out(c: Chip) -> bool { c.cpu.x[2] < 0x3FC8_0000u32 }
+
 /// Why a file can't be started.
 @derive(Copy, Eq, Show)
 pub enum BadProgram {
@@ -62,6 +65,8 @@ pub enum Pause {
 /// Runs the program until `until`, in ticks since the chip started.
 pub fn Chip.run(mut c: Chip, until: u64) -> Pause {
     while c.hardware.pins.changed == 0u32 && c.hardware.now < until {
+        // The moment it was due, and not the end of the instruction that ran past it.
+        while c.hardware.now >= c.hardware.dimmers.next { switch_dimmers(mut c.hardware, c.hardware.dimmers.next) }
         let trap = rv32.step(mut c.cpu, mut c.hardware)
         c.hardware.now += TICKS_PER_INSTRUCTION
         c.instructions += 1u64

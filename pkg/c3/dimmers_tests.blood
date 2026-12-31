@@ -1,0 +1,126 @@
+/// The LED controller, set up register by register the way Espressif's headers and manual describe it. The
+/// expected times come from the manual's formula: a round takes 2 to the power of the bits, times the divider,
+/// divided by the clock.
+namespace c3
+
+priv const CLOCKS_ON: u32 = 0x600C_0010
+priv const RESETS_ON: u32 = 0x600C_0018
+priv const DIMMER_CLOCK: u32 = 0x6001_90D0
+priv const CRYSTAL: u32 = 3
+priv const MILLISECOND: u64 = 480_000
+/// The divider is 156 and a quarter, in 256ths. 256 counts at 40 MHz then take exactly a millisecond.
+priv const EIGHT_BITS_1000_HZ: u32 = 0x9_C408
+
+priv fn timer_at(i: u32) -> u32 { 0x6001_90A0u32 + 8u32 * i }
+
+priv fn dimmer_at(i: u32, field: u32) -> u32 { 0x6001_9000u32 + 20u32 * i + 4u32 * field }
+
+/// A chip that does nothing but jump to itself, with timer `i` counting 1000 rounds a second.
+priv fn with_timer(i: u32) -> Chip fails { BadProgram } {
+    let chip = Chip.start(file([0x0000_006Fu32]))?
+    poke(mut chip.hardware, CLOCKS_ON, peek(mut chip.hardware, CLOCKS_ON) | 0x800u32)
+    poke(mut chip.hardware, DIMMER_CLOCK, CRYSTAL)
+    poke(mut chip.hardware, timer_at(i), 0x200_0000u32 | EIGHT_BITS_1000_HZ)
+    chip
+}
+
+/// Has dimmer `i` use timer `timer`, from count `from` on and for `count` counts, on `pin`.
+priv fn dim(mut h: Hardware, i: u32, timer: u32, from: u32, count: u32, pin: u32) {
+    poke(mut h, dimmer_at(i, 1u32), from)
+    poke(mut h, dimmer_at(i, 2u32), count << 4u32)
+    poke(mut h, dimmer_at(i, 0u32), 0x14u32 | timer)
+    poke(mut h, io_mux(pin), 1u32 << 12u32)
+    poke(mut h, route(pin), 45u32 + i)
+}
+
+priv fn close_to(a: u64, b: u64, most: u64) -> bool { a <= b + most && b <= a + most }
+
+test "a dimmer has its pin on for its part of each round" {
+    let chip = with_timer(2u32)?
+    dim(mut chip.hardware, 3u32, 2u32, 0u32, 64u32, 4u32)
+    // The dimmer is on already when the pin is given to it, and that is a change.
+    assert chip.run(0) == .PinChanged { change: Change { pin: 4, high: true, at: 0 } }
+    assert chip.run(MILLISECOND / 8u64) is .OnTime
+    assert chip.hardware.pins.is_high(4)
+    assert chip.run(MILLISECOND / 2u64) is .OnTime
+    assert !chip.hardware.pins.is_high(4)
+    // Ten thousand rounds, without any drift.
+    assert chip.run(10_000u64 * MILLISECOND) is .OnTime
+    assert close_to(chip.hardware.pins.high_time(4, chip.hardware.now), 2_500u64 * MILLISECOND, 10_000u64)
+    assert chip.hardware.dimmed(4) == .Some(0.25)
+    assert chip.hardware.not_modelled().is_empty()
+}
+
+test "a dimmer can come on later in its round" {
+    let chip = with_timer(0u32)?
+    dim(mut chip.hardware, 0u32, 0u32, 128u32, 64u32, 4u32)
+    let seen: Vec<bool> = []
+    for eighth in 0..8u64 {
+        let _ = chip.run(20u64 * MILLISECOND + (2u64 * eighth + 1u64) * MILLISECOND / 16u64)
+        seen.push(chip.hardware.pins.is_high(4))
+    }
+    assert seen == [false, false, false, false, true, true, false, false]
+    // Up to the end of its round, it goes off when the next one begins.
+    dim(mut chip.hardware, 0u32, 0u32, 192u32, 64u32, 4u32)
+    let before = chip.hardware.pins.high_time(4, chip.hardware.now)
+    let _ = chip.run(chip.hardware.now + 100u64 * MILLISECOND)
+    assert close_to(chip.hardware.pins.high_time(4, chip.hardware.now) - before, 25u64 * MILLISECOND, MILLISECOND / 4u64)
+}
+
+test "all of a round is on without a gap, and none of it is off" {
+    let chip = with_timer(0u32)?
+    dim(mut chip.hardware, 0u32, 0u32, 0u32, 256u32, 4u32)
+    dim(mut chip.hardware, 1u32, 0u32, 0u32, 0u32, 5u32)
+    let _ = chip.run(5u64 * MILLISECOND)
+    assert chip.hardware.pins.high_time(4, chip.hardware.now) == chip.hardware.now
+    assert chip.hardware.pins.high_time(5, chip.hardware.now) == 0u64
+    assert chip.hardware.dimmed(4) == .Some(1.0)
+    assert chip.hardware.dimmed(5) == .Some(0.0)
+}
+
+test "without its clock, or in reset, the controller does nothing" {
+    let chip = with_timer(0u32)?
+    dim(mut chip.hardware, 0u32, 0u32, 0u32, 128u32, 4u32)
+    assert chip.hardware.pins.is_high(4)
+    poke(mut chip.hardware, CLOCKS_ON, 0xF9C1_E06Fu32)
+    assert !chip.hardware.pins.is_high(4)
+    poke(mut chip.hardware, CLOCKS_ON, 0xF9C1_E86Fu32)
+    assert chip.hardware.pins.is_high(4)
+    poke(mut chip.hardware, RESETS_ON, 0x800u32)
+    assert !chip.hardware.pins.is_high(4)
+    assert chip.hardware.dimmed(4) == .Some(0.0)
+}
+
+test "a timer that is held at zero doesn't count" {
+    let chip = with_timer(0u32)?
+    dim(mut chip.hardware, 0u32, 0u32, 0u32, 128u32, 4u32)
+    poke(mut chip.hardware, timer_at(0u32), 0x80_0000u32 | EIGHT_BITS_1000_HZ)
+    let _ = chip.run(10u64 * MILLISECOND)
+    assert chip.hardware.pins.high_time(4, chip.hardware.now) == chip.hardware.now
+}
+
+test "a dimmer's switching isn't handed out, and what the program does is" {
+    let chip = with_timer(0u32)?
+    dim(mut chip.hardware, 0u32, 0u32, 0u32, 128u32, 4u32)
+    let _ = chip.run(0)
+    assert chip.run(20u64 * MILLISECOND) is .OnTime
+    // The pin follows the program again, which has it off.
+    poke(mut chip.hardware, GPIO_ENABLE_SET, 1u32 << 4u32)
+    poke(mut chip.hardware, route(4u32), 128u32)
+    assert chip.hardware.dimmed(4) is .None
+    assert !chip.hardware.pins.is_high(4)
+    // Leaving the dimmer may have been a change of its own.
+    let _ = chip.run(chip.hardware.now + MILLISECOND)
+    let at = chip.hardware.now
+    poke(mut chip.hardware, GPIO_OUT_SET, 1u32 << 4u32)
+    assert chip.run(at + MILLISECOND) == .PinChanged { change: Change { pin: 4, high: true, at } }
+}
+
+test "a dimmer that is told to change on its own is reported" {
+    let chip = with_timer(0u32)?
+    dim(mut chip.hardware, 0u32, 0u32, 0u32, 128u32, 4u32)
+    poke(mut chip.hardware, dimmer_at(0u32, 3u32), 0xC010_0400u32)
+    assert chip.hardware.not_modelled().is_empty()
+    poke(mut chip.hardware, dimmer_at(0u32, 3u32), 0xC010_0401u32)
+    assert chip.hardware.not_modelled() == [dimmer_at(0u32, 3u32)]
+}
