@@ -1,0 +1,82 @@
+/// A camera that is moved by hand, and glides to where it was sent.
+namespace solid
+
+pub struct Orbit {
+    /// Where the camera is now, before it makes way for the block.
+    priv now: Camera
+    priv goal: Camera
+    priv home: Camera
+    priv block: Block
+}
+
+/// Radians for each point the pointer moves.
+priv const TURN_SPEED: f32 = 0.0075
+/// From just above the desk to nearly straight down.
+priv const LOWEST: f32 = 0.14
+priv const HIGHEST: f32 = 1.5
+/// How close the camera can get, and how far away against where it starts.
+priv const NEAREST: f32 = 42.0
+priv const FARTHEST: f32 = 1.7
+/// The camera covers most of the way to its goal in this many seconds.
+priv const GLIDE: f32 = 0.07
+
+/// The eye never gets inside `block`.
+pub fn Orbit.new(home: Camera, block: Block) -> Orbit { Orbit { now: home, goal: home, home, block } }
+
+/// The view to draw. What the block does to it is undone once the camera has turned away again.
+pub fn Orbit.shown(o: Orbit) -> Camera { o.now.clear_of(o.block) }
+
+/// Turns with the pointer, as if it had hold of the desk.
+pub fn Orbit.turn(mut o: Orbit, dx: f32, dy: f32) {
+    o.goal.yaw -= dx * TURN_SPEED
+    o.goal.pitch = std.f32.min(HIGHEST, std.f32.max(LOWEST, o.goal.pitch + dy * TURN_SPEED))
+}
+
+/// Goes closer when `by` is above 1, towards the place at `(x, y)` in a picture of `w` by `h`. Going back out
+/// leads home again. False when that changes nothing, as at the nearest and the furthest it goes.
+pub fn Orbit.zoom(mut o: Orbit, by: f32, w: f32, h: f32, x: f32, y: f32) -> bool {
+    let from = o.goal.distance
+    let to = std.f32.min(o.home.distance * FARTHEST, std.f32.max(NEAREST, from / std.f32.max(by, 0.01)))
+    if to == from { return false }
+    o.goal.distance = to
+    if to < from {
+        let .Some(there) = o.shown().touch(w, h, x, y, z_of(o.home.target)) else { return true }
+        let held = there * v3(1.0, 1.0, 1.0)
+        // The camera never leaves the desk behind.
+        let far = std.f32.hypot(x_of(held), y_of(held))
+        let near = if far > REACH_LIMIT { held * v3(REACH_LIMIT / far, REACH_LIMIT / far, 1.0) } else { held }
+        o.goal.target = blend(o.goal.target, near, 1.0 - to / from)
+    } else {
+        let room = std.f32.max(o.home.distance - from, 0.0)
+        let part = if room <= to - from { 1.0f32 } else { (to - from) / room }
+        o.goal.target = blend(o.goal.target, o.home.target, part)
+    }
+    true
+}
+
+priv const REACH_LIMIT: f32 = 45.0
+
+/// Goes back to the first view, the short way round.
+pub fn Orbit.go_home(mut o: Orbit) {
+    let turns = ((o.now.yaw - o.home.yaw) / TURN).round()
+    o.now.yaw -= turns * TURN
+    o.goal = o.home
+}
+
+/// Moves the camera on. False once it has arrived.
+pub fn Orbit.glide(mut o: Orbit, seconds: f32) -> bool {
+    let left = std.f32.exp(-seconds / GLIDE)
+    let (turn, climb, back) = (o.goal.yaw - o.now.yaw, o.goal.pitch - o.now.pitch, o.goal.distance - o.now.distance)
+    let far = std.f32.abs(turn) + std.f32.abs(climb) + std.f32.abs(back) * 0.01
+    let gap = o.goal.target - o.now.target
+    if far + std.f32.sqrt(dot(gap, gap)) * 0.01 < 0.0004 {
+        let moved = far > 0.0 || dot(gap, gap) > 0.0
+        o.now = o.goal
+        return moved
+    }
+    o.now.yaw = o.goal.yaw - turn * left
+    o.now.pitch = o.goal.pitch - climb * left
+    o.now.distance = o.goal.distance - back * left
+    o.now.target = o.goal.target - gap * all(left)
+    true
+}

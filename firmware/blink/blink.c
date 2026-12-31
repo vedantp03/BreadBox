@@ -1,6 +1,6 @@
 // Blinks a light on pin 4, half a second on and half a second off, and says so on the serial port.
 //
-// On a real board: the long leg of an LED goes to pin 4, and the short leg through a 330 ohm resistor to GND.
+// On a real board: pin 4 goes through a 330 ohm resistor to the long leg of an LED, and the short leg to GND.
 #include "../common/registers.h"
 
 #define LED_PIN 4

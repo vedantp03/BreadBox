@@ -1,0 +1,71 @@
+/// What colour a place has: the sun, the room around it, and the lamp.
+namespace solid
+
+/// Light at a place: always there, and what the lamp adds when it is fully on.
+@derive(Copy)
+struct Light { base: simd<f32, 4>, glow: simd<f32, 4> }
+
+/// The one light in the scene that goes on and off.
+@derive(Copy)
+pub struct Lamp { pub at: simd<f32, 4>, pub color: simd<f32, 4>, pub power: f32 = 900.0 }
+
+/// A place on a surface.
+struct Spot { at: simd<f32, 4>, normal: simd<f32, 4>, view: simd<f32, 4>, color: simd<f32, 4>, metal: f32, rough: f32, lit: f32 }
+
+/// Towards the sun: high, from the back left.
+priv fn sun_way() -> simd<f32, 4> { unit(v3(-0.42, 0.34, 0.95)) }
+priv fn sun_color() -> simd<f32, 4> { v3(0.98, 0.92, 0.83) }
+/// Towards a cooler light behind the scene, that draws bright lines along the edges.
+priv fn rim_way() -> simd<f32, 4> { unit(v3(0.75, 0.75, 0.42)) }
+priv fn rim_color() -> simd<f32, 4> { v3(0.16, 0.2, 0.28) }
+
+/// The room, as a shiny surface shows it: dark below, grey above, and a wide lamp overhead.
+@inline(always)
+priv fn room(way: simd<f32, 4>, rough: f32) -> simd<f32, 4> {
+    let z = z_of(way)
+    let walls = blend(v3(0.016, 0.017, 0.021), v3(0.13, 0.14, 0.165), ease(-0.25 - rough * 0.6, 0.5 + rough * 0.6, z))
+    if z < 0.05 { return walls }
+    let (x, y) = (x_of(way) / z, y_of(way) / z)
+    let soft = 0.12 + rough * 1.3
+    let inside = ease(0.95 + soft, 0.95 - soft, std.f32.abs(x + 0.35)) * ease(0.6 + soft, 0.6 - soft, std.f32.abs(y - 1.0))
+    walls + v3(0.95, 0.97, 1.02) * all(inside / (1.0 + rough * 2.0))
+}
+
+/// The bright spot of one light on a surface.
+@inline(always)
+priv fn gleam(s: Spot, way: simd<f32, 4>, facing: f32, view: f32) -> f32 {
+    let half = unit(way + s.view)
+    let h = std.f32.max(dot(s.normal, half), 0.0)
+    let a = std.f32.max(s.rough * s.rough, 0.004)
+    let d = h * h * (a * a - 1.0) + 1.0
+    let k = (s.rough + 1.0) * (s.rough + 1.0) / 8.0
+    a * a / (d * d) * 0.25 * facing / ((facing * (1.0 - k) + k) * (view * (1.0 - k) + k))
+}
+
+@inline(always)
+fn Scene.light(s: Scene, p: Spot) -> Light {
+    let view = std.f32.max(dot(p.normal, p.view), 0.03)
+    let open = openness(s.tops, s.above, p.at, p.normal) * p.lit
+    let dull = p.color * all(1.0 - p.metal)
+    let shiny = blend(all(0.04), p.color, p.metal)
+    let around = blend(v3(0.035, 0.037, 0.043), v3(0.2, 0.215, 0.245), z_of(p.normal) * 0.5 + 0.5)
+    let base = dull * around * all(open)
+    let sun = dot(p.normal, s.sun.ahead) * -1.0
+    if sun > 0.0 {
+        let seen = sunlit(s.shade, s.sun, p.at + p.normal * all(0.15)) * p.lit
+        base = base + (dull * all(sun) + shiny * all(gleam(p, sun_way(), sun, view))) * sun_color() * all(seen)
+    }
+    let rim = dot(p.normal, rim_way())
+    if rim > 0.0 { base = base + (dull * all(rim) + shiny * all(gleam(p, rim_way(), rim, view))) * rim_color() * all(open) }
+    let edge = 1.0 - view
+    let more = edge * edge * edge * edge * edge
+    let mirror = shiny + (std.simd.f32x4.max(all(1.0 - p.rough), shiny) - shiny) * all(more)
+    base = base + mirror * room(p.normal * all(2.0 * view) - p.view, p.rough) * all(0.25 + 0.75 * open)
+    let to = s.lamp.at - p.at
+    let far = dot(to, to)
+    let way = unit(to)
+    // The lamp is a few millimetres wide, so it reaches a little around corners.
+    let facing = clamp01((dot(p.normal, way) + 0.15) / 1.15)
+    let reach = s.lamp.power / (far + 25.0) * std.f32.min(1.0, 0.15 + open)
+    Light { base, glow: (dull * all(facing) + shiny * all(std.f32.min(gleam(p, way, facing, view), 12.0))) * s.lamp.color * all(reach / 40.0) }
+}

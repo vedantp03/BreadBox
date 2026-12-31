@@ -1,0 +1,173 @@
+/// The ESP32-C3 board: modelled on Espressif's ESP32-C3-DevKitM-1, with sizes that are close but not exact.
+namespace board
+
+priv const BOARD_LONG: f32 = 43.0
+priv const BOARD_DEEP: f32 = 25.6
+/// Its underside, held up by the plastic of its pins.
+priv const BOARD_LOW: f32 = 11.0
+priv const BOARD_TOP: f32 = 12.6
+/// The metal lid over the chip, and the radio module it sits on.
+priv const LID_HALF: (f32, f32) = (5.6, 6.0)
+
+priv fn board_x() -> f32 { column(FIRST_PIN - 7u64) }
+
+@derive(Copy)
+priv struct Paints { mask: u32, print: u32, black: u32, tin: u32, gold: u32, lid: u32, lid_top: u32, dark: u32, tan: u32, white: u32 }
+
+priv fn dev_board(mut m: solid.Mesh) {
+    let mid = board_x()
+    let picture = m.picture(board_printing(mid))
+    let steel = solid.paint(0xC9CBD0)
+    let p = Paints {
+        mask: m.surface(solid.Surface { color: solid.paint(0x14171C), rough: 0.42 })
+        print: m.surface(solid.Surface { color: solid.paint(0x14171C), rough: 0.36, picture })
+        black: m.surface(solid.Surface { color: solid.paint(0x17181B), rough: 0.5 })
+        tin: m.surface(solid.Surface { color: solid.paint(0xD5D7DB), metal: 1.0, rough: 0.28 })
+        gold: m.surface(solid.Surface { color: solid.paint(0xE8B75A), metal: 1.0, rough: 0.3 })
+        lid: m.surface(solid.Surface { color: steel, metal: 1.0, rough: 0.3 })
+        lid_top: m.surface(solid.Surface { color: steel, metal: 1.0, rough: 0.34, picture })
+        dark: m.surface(solid.Surface { color: solid.paint(0x060607), rough: 0.8 })
+        tan: m.surface(solid.Surface { color: solid.paint(0x8C7352), rough: 0.6 })
+        white: m.surface(solid.Surface { color: solid.paint(0xE8E8E4), rough: 0.4 })
+    }
+    m.slab(solid.Place.at(mid, 0.0, BOARD_LOW), solid.Slab { half: (BOARD_LONG / 2.0, BOARD_DEEP / 2.0), height: BOARD_TOP - BOARD_LOW, round: 1.6, bevel: 0.12, side: p.mask, top: p.print })
+    for i in 0..15u64 {
+        for y in [ROWS[ROW_B], ROWS[ROW_I]] { header_pin(mut m, p, column(FIRST_PIN - i), y) }
+    }
+    module(mut m, p, mid + BOARD_LONG / 2.0 - 8.6)
+    usb(mut m, p, mid - BOARD_LONG / 2.0)
+    for y in [-6.7f32, 6.7f32] { push_button(mut m, p, mid - 14.6, y) }
+    small_parts(mut m, p, mid)
+}
+
+/// The plastic between the boards, the end of the pin, and the solder around it.
+priv fn header_pin(mut m: solid.Mesh, p: Paints, x: f32, y: f32) {
+    m.slab(solid.Place.at(x, y, TOP), solid.Slab { half: (1.26, 1.24), height: BOARD_LOW - TOP, round: 0.5, bevel: 0.25, side: p.black, top: p.black })
+    m.turned(solid.Place.at(x, y, BOARD_TOP), [(0.86, 0.0), (0.62, 0.16), (0.46, 0.5), (0.4, 0.72)], 14, p.tin)
+    m.slab(solid.Place.at(x, y, BOARD_TOP), solid.Slab { half: (0.32, 0.32), height: 1.35, round: 0.08, bevel: 0.06, side: p.gold, top: p.gold })
+}
+
+priv fn module(mut m: solid.Mesh, p: Paints, x: f32) {
+    m.slab(solid.Place.at(x, 0.0, BOARD_TOP), solid.Slab { half: (8.3, 6.6), height: 0.8, round: 0.25, bevel: 0.05, side: p.mask, top: p.print })
+    m.slab(solid.Place.at(x - 2.2, 0.0, BOARD_TOP + 0.8), solid.Slab { half: LID_HALF, height: 1.7, round: 0.7, bevel: 0.22, side: p.lid, top: p.lid_top })
+    // Half-round pads along its edges.
+    for i in 0..13u64 {
+        let px = x - 7.4 + i.to_f32() * 0.92
+        for y in [-6.6f32, 6.6f32] { m.slab(solid.Place.at(px, y, BOARD_TOP), solid.Slab { half: (0.26, 0.16), height: 0.86, round: 0.12, bevel: 0.03, side: p.gold, top: p.gold }) }
+    }
+}
+
+/// A socket that is open at the left, with a tongue inside.
+priv fn usb(mut m: solid.Mesh, p: Paints, edge: f32) {
+    let z = BOARD_TOP + 1.45
+    let mouth = edge - 1.2
+    // Its two parts stand back to back: a long one that is open at the mouth, and a short one that ends it.
+    let shell = solid.Slab { half: (3.9, 1.42), height: 6.2, round: 0.55, bevel: 0.16, side: p.tin, top: p.tin, open: true }
+    m.slab(solid.Place.along_x(mouth + shell.height, 0.0, z, -1.0), shell)
+    m.slab(solid.Place.along_x(mouth + shell.height, 0.0, z, 1.0), solid.Slab { height: 0.4, open: false, ..shell })
+    let out = upright(mouth, z, shell.half.0 - shell.bevel, shell.half.1 - shell.bevel)
+    let rim = upright(mouth, z, 3.5, 1.02)
+    let back = upright(mouth + 4.6, z, 3.5, 1.02)
+    for k in 0..4u64 {
+        let n = (k + 1u64) % 4u64
+        m.quad([out[k], out[n], rim[n], rim[k]], p.tin)
+        m.shaded([rim[k], rim[n], back[n], back[k]], p.tin, 0.6, 0.1)
+    }
+    m.shaded(back, p.dark, 0.2, 0.2)
+    m.slab(solid.Place.along_x(mouth + 4.6, 0.0, z, -1.0), solid.Slab { half: (2.7, 0.25), height: 3.7, round: 0.2, bevel: 0.06, side: p.black, top: p.black })
+}
+
+/// The corners of an upright rectangle that faces left, from the front at the bottom.
+priv fn upright(x: f32, z: f32, hy: f32, hz: f32) -> [simd<f32, 4>; 4] { [solid.v3(x, -hy, z - hz), solid.v3(x, -hy, z + hz), solid.v3(x, hy, z + hz), solid.v3(x, hy, z - hz)] }
+
+priv fn push_button(mut m: solid.Mesh, p: Paints, x: f32, y: f32) {
+    m.slab(solid.Place.at(x, y, BOARD_TOP), solid.Slab { half: (2.1, 1.7), height: 1.3, round: 0.3, bevel: 0.12, side: p.lid, top: p.lid })
+    for dy in [-1.75f32, 1.75f32] { m.slab(solid.Place.at(x, y + dy, BOARD_TOP), solid.Slab { half: (1.6, 0.25), height: 0.3, round: 0.1, bevel: 0.05, side: p.tin, top: p.tin }) }
+    m.turned(solid.Place.at(x, y, BOARD_TOP + 1.3), [(1.0, 0.0), (1.0, 0.62), (0.88, 0.74), (0.0, 0.76)], 24, p.black, false)
+}
+
+priv fn small_parts(mut m: solid.Mesh, p: Paints, mid: f32) {
+    // The chip that talks to the USB socket, the one that makes 3.3 volts, and the colour light, which isn't modelled.
+    m.slab(solid.Place.at(mid - 6.6, 0.0, BOARD_TOP + 0.05), solid.Slab { half: (2.5, 2.5), height: 0.8, round: 0.15, bevel: 0.08, side: p.black, top: p.black })
+    for i in 0..7u64 {
+        let d = (i.to_f32() - 3.0) * 0.64
+        for side in [-2.62f32, 2.62f32] {
+            m.slab(solid.Place.at(mid - 6.6 + d, side, BOARD_TOP), solid.Slab { half: (0.15, 0.2), height: 0.12, round: 0.05, bevel: 0.02, side: p.tin, top: p.tin })
+            m.slab(solid.Place.at(mid - 6.6 + side, d, BOARD_TOP), solid.Slab { half: (0.2, 0.15), height: 0.12, round: 0.05, bevel: 0.02, side: p.tin, top: p.tin })
+        }
+    }
+    m.slab(solid.Place.at(mid - 7.4, 6.3, BOARD_TOP), solid.Slab { half: (1.7, 1.05), height: 1.3, round: 0.15, bevel: 0.12, side: p.black, top: p.black })
+    m.slab(solid.Place.at(mid - 7.0, -6.2, BOARD_TOP), solid.Slab { half: (1.5, 1.5), height: 0.9, round: 0.2, bevel: 0.08, side: p.white, top: p.white })
+    for (x, y, across) in [(-2.2f32, 2.2f32, true), (-2.2f32, 0.0f32, true), (-2.2f32, -2.2f32, true), (-3.6f32, 6.4f32, false), (-2.0f32, 6.4f32, false), (-3.4f32, -6.4f32, false), (-10.8f32, 1.8f32, true), (-10.8f32, -1.8f32, true)] { chip_part(mut m, p, mid + x, y, across) }
+}
+
+priv fn turned_if(turn: bool, x: f32, y: f32) -> (f32, f32) { if turn { (y, x) } else { (x, y) } }
+
+/// A part the size of a grain of rice, with tinned ends.
+priv fn chip_part(mut m: solid.Mesh, p: Paints, x: f32, y: f32, across: bool) {
+    m.slab(solid.Place.at(x, y, BOARD_TOP), solid.Slab { half: turned_if(!across, 0.55, 0.4), height: 0.5, round: 0.05, bevel: 0.04, side: p.tan, top: p.tan })
+    for d in [-0.68f32, 0.68f32] {
+        let (dx, dy) = turned_if(!across, d, 0.0)
+        m.slab(solid.Place.at(x + dx, y + dy, BOARD_TOP), solid.Slab { half: turned_if(!across, 0.17, 0.42), height: 0.52, round: 0.05, bevel: 0.04, side: p.tin, top: p.tin })
+    }
+}
+
+/// What is printed on the board, the module and its lid. They never lie above one another, so one picture does.
+priv fn board_printing(mid: f32) -> solid.Picture {
+    let mask = solid.Ink { color: solid.paint(0x14171C) }
+    let p = solid.Picture.blank(mid - 22.0, -13.2, mid + 22.0, 13.2, 40.0, mask)
+    let track = solid.Ink { color: solid.paint(0x1D222A) }
+    let gold = solid.Ink { color: solid.paint(0xE8B75A), metal: 1.0 }
+    let ink = solid.Ink { color: solid.paint(0xDDE1E6) }
+    let radio = mid + BOARD_LONG / 2.0 - 8.6
+    // Tracks from the pins to the module and the parts beside it, with the usual slanted corners. The last five run
+    // inside one another, so that none crosses the next.
+    for i in 0..15u64 {
+        let x = column(FIRST_PIN - i)
+        for side in [-1.0f32, 1.0f32] {
+            let from = std.f32.min(std.f32.max(x, mid - 2.6 - 0.4 * i.to_f32()), radio + 4.0)
+            let bend = std.f32.min(8.6, 11.0 - 0.4 * i.to_f32())
+            p.line((x, side * ROWS[ROW_I]), (x, side * (bend + 0.6)), 0.28, track)
+            let slant = std.f32.min(0.6, std.f32.max(-0.6, from - x))
+            p.line((x, side * (bend + 0.6)), (x + slant, side * bend), 0.28, track)
+            p.line((x + slant, side * bend), (from, side * bend), 0.22, track)
+            p.line((from, side * bend), (from, side * 5.0), 0.22, track)
+        }
+    }
+    for (x, y) in [(-12.2f32, 4.6f32), (-11.6f32, -4.4f32), (-4.6f32, 4.4f32), (-0.6f32, 5.8f32), (-0.4f32, -5.2f32), (-4.8f32, -4.2f32), (-8.9f32, 7.9f32), (3.8f32, 7.9f32), (8.9f32, -7.9f32), (-17.6f32, 3.0f32)] {
+        p.dot(mid + x, y, 0.3, gold)
+        p.dot(mid + x, y, 0.13, mask)
+    }
+    for i in 0..15u64 {
+        let x = column(FIRST_PIN - i)
+        for y in [ROWS[ROW_B], ROWS[ROW_I]] { p.dot(x, y, 1.0, gold) }
+        let used = i == LIGHT_PIN || i == GROUND_PIN
+        if used { p.box(x, ROWS[ROW_B] + 2.05, (1.2, 0.78), ink) }
+        p.text(FRONT_PINS[i], x, ROWS[ROW_B] + 2.05, label_size(FRONT_PINS[i]), 0.15, if used { mask } else { ink })
+        p.text(BACK_PINS[i], x, ROWS[ROW_I] - 2.05, label_size(BACK_PINS[i]), 0.15, ink)
+    }
+    p.text("BOOT", mid - 14.3, 4.0, 0.8, 0.15, ink)
+    p.text("RST", mid - 10.9, -7.0, 0.8, 0.15, ink)
+    // The module: bare metal for the antenna, and the lid with its name.
+    p.box(radio, 0.0, (8.3, 6.6), solid.Ink { color: solid.paint(0x101216) })
+    let right = radio + 7.5
+    let pen: (f32, f32) = (radio + 4.0, -5.4)
+    for k in 0..6u64 {
+        let y = -5.4 + k.to_f32() * 1.9
+        let (near, far) = if k % 2u64 == 0u64 { (radio + 4.3, right) } else { (right, radio + 5.2) }
+        p.line(pen, (near, y), 0.5, gold)
+        p.line((near, y), (far, y), 0.5, gold)
+        pen = (far, y)
+    }
+    let steel = solid.Ink { color: solid.paint(0xC9CBD0), metal: 1.0 }
+    let etched = solid.Ink { color: solid.paint(0x3A3D44) }
+    p.box(radio - 2.2, 0.0, (LID_HALF.0 + 0.05, LID_HALF.1 + 0.05), steel)
+    p.text("ESP32-C3", radio - 2.2, 1.4, 1.2, 0.21, etched)
+    p.text("MINI-1", radio - 2.2, -1.1, 1.0, 0.17, etched)
+    p.dot(radio - 6.6, -4.8, 0.32, etched)
+    p.finish()
+    p
+}
+
+/// Long names are a little smaller, so that they don't run into the next pin's.
+priv fn label_size(name: str) -> f32 { if name.len() > 2u64 { 0.7 } else { 0.82 } }

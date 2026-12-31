@@ -1,0 +1,104 @@
+/// Soft shadows. They are worked out once, because nothing in the scene moves.
+namespace solid
+
+/// A square of numbers, four for each dot.
+struct Map { side: u64, dots: Vec<simd<f32, 4>> }
+
+/// The numbers at a place, blended from the four dots around it.
+@inline(always)
+fn Map.look(m: Map, x: f32, y: f32) -> simd<f32, 4> {
+    let most = (m.side - 2u64).to_f32() + 0.999
+    let u = std.f32.min(std.f32.max(x - 0.5, 0.0), most)
+    let v = std.f32.min(std.f32.max(y - 0.5, 0.0), most)
+    let i = v.to_u64() * m.side + u.to_u64()
+    let (px, py) = (u - u.to_u64().to_f32(), v - v.to_u64().to_f32())
+    blend(blend(m.dots[i], m.dots[i + 1u64], px), blend(m.dots[i + m.side], m.dots[i + m.side + 1u64], px), py)
+}
+
+/// How near the scene is to a flat eye, at every dot of a square. Where there is nothing, it is the desk.
+fn depths(m: Mesh, e: Eye, side: u64, glass: bool) -> Vec<f32> needs { std.tasks.Tasks } {
+    let flats = flatten(m, e, side, side, false)
+    if glass { flats.append_move(flatten(m, e, side, side, true)) }
+    let out: Vec<f32> = Vec.filled(side * side, 0.0)
+    let drop = 1.0 / z_of(e.ahead)
+    std.tasks.par_for_chunks_mut(mut out, side * 16u64, { k, mut part =>
+        let c = Cover.empty(part.len())
+        c.fill(flats, side, k * 16u64)
+        for i in 0..part.len() {
+            let from = e.right * all(((i % side).to_f32() + 0.5 - e.middle.0) / e.zoom) + e.up * all((e.middle.1 - (k * 16u64 + i / side).to_f32() - 0.5) / e.zoom)
+            let desk = FLAT_FAR + z_of(from) * drop
+            part[i] = std.f32.max(std.simd.f32x4.reduce_max(c.near[i]), desk)
+        }
+    })
+    out
+}
+
+/// Averages every number with those around it, `reach` dots each way.
+fn soften(move from: Vec<f32>, side: u64, reach: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let now = move from
+    for _pass in 0..2u64 {
+        // Each pass also swaps rows and columns, so four passes over the rows do both directions twice.
+        for _way in 0..2u64 {
+            let next: Vec<f32> = Vec.filled(side * side, 0.0)
+            std.tasks.par_for_chunks_mut(mut next, side, { x, mut line =>
+                let span = 1.0 / (reach * 2u64 + 1u64).to_f32()
+                let sum: f32 = 0.0
+                for d in 0..reach * 2u64 + 1u64 { sum += now[std.num.min(d.saturating_sub(reach), side - 1u64) * side + x] }
+                for y in 0..side {
+                    line[y] = sum * span
+                    sum += now[std.num.min(y + reach + 1u64, side - 1u64) * side + x] - now[y.saturating_sub(reach) * side + x]
+                }
+            })
+            now = move next
+        }
+    }
+    now
+}
+
+priv const SUN_SIDE: u64 = 1536
+priv const SUN_WIDE: f32 = 130.0
+
+/// How near the sun the nearest thing is, on average, and the average of its square.
+fn sun_map(m: Mesh, e: Eye) -> Map needs { std.tasks.Tasks } {
+    let near = depths(m, e, SUN_SIDE, true).map { d => d - FLAT_FAR }
+    let square = near.map { d => d * d }
+    let (a, b) = (soften(move near, SUN_SIDE, 5), soften(move square, SUN_SIDE, 5))
+    Map { side: SUN_SIDE, dots: std.Vec.from_fn(SUN_SIDE * SUN_SIDE) { i => v3(a[i], b[i], 0.0) } }
+}
+
+/// How much of the sun reaches a place: 1 in the open, 0 in deep shadow.
+@inline(always)
+fn sunlit(m: Map, e: Eye, at: simd<f32, 4>) -> f32 {
+    let p = e.see(at)
+    let side = m.side.to_f32()
+    if x_of(p) < 1.0 || y_of(p) < 1.0 || x_of(p) > side - 1.0 || y_of(p) > side - 1.0 { return 1.0 }
+    let near = z_of(p) - FLAT_FAR + 0.12
+    let around = m.look(x_of(p), y_of(p))
+    let gap = x_of(around) - near
+    if gap <= 0.0 { return 1.0 }
+    // The chance that a spread of depths with this average reaches as far as here.
+    let spread = std.f32.max(y_of(around) - x_of(around) * x_of(around), 0.02)
+    clamp01((spread / (spread + gap * gap) - 0.2) / 0.8)
+}
+
+priv const TOP_SIDE: u64 = 512
+priv const TOP_WIDE: f32 = 128.0
+/// How far each of the four averages of the height reaches, in millimetres.
+priv const REACH: [f32; 4] = [1.0, 3.0, 8.0, 18.0]
+
+/// The height of the scene seen from above, averaged over four distances.
+fn height_map(m: Mesh, e: Eye) -> Map needs { std.tasks.Tasks } {
+    let high = depths(m, e, TOP_SIDE, false).map { d => d - FLAT_FAR }
+    let parts = std.Vec.from_fn(4u64) { k => soften(high.clone(), TOP_SIDE, (REACH[k] * TOP_SIDE.to_f32() / TOP_WIDE / 2.0).to_u64()) }
+    Map { side: TOP_SIDE, dots: std.Vec.from_fn(TOP_SIDE * TOP_SIDE) { i => std.simd.f32x4.from_array([parts[0][i], parts[1][i], parts[2][i], parts[3][i]]) } }
+}
+
+/// How open a place is to the light around it: less beside and under things that stand above it.
+@inline(always)
+fn openness(m: Map, e: Eye, at: simd<f32, 4>, normal: simd<f32, 4>) -> f32 {
+    let p = e.see(at + normal * all(0.8))
+    let above = m.look(x_of(p), y_of(p)) - all(z_of(at) + 0.1)
+    let part = std.simd.f32x4.clamp(above * std.simd.f32x4.from_array([1.0 / 1.0, 1.0 / 3.0, 1.0 / 8.0, 1.0 / 18.0]), 0.0, 1.0)
+    let left = all(1.0) - part * std.simd.f32x4.from_array([0.45, 0.5, 0.5, 0.4])
+    x_of(left) * y_of(left) * z_of(left) * w_of(left)
+}

@@ -1,0 +1,223 @@
+/// Puts it all together: a scene that is ready to be drawn, and the pictures made of it.
+namespace solid
+
+pub struct Scene {
+    mesh: Mesh
+    lamp: Lamp
+    /// The colour behind everything, before it is developed.
+    behind: simd<f32, 4>
+    sun: Eye
+    shade: Map
+    above: Eye
+    tops: Map
+}
+
+/// `behind` is the colour, as written for the web, that the desk fades into.
+pub fn Scene.new(move mesh: Mesh, lamp: Lamp, behind: u32) -> Scene needs { std.tasks.Tasks } {
+    let sun = Eye.along(sun_way() * all(-1.0), SUN_WIDE, SUN_SIDE)
+    let above = Eye.along(v3(0.0, 0.0, -1.0), TOP_WIDE, TOP_SIDE)
+    let shade = sun_map(mesh, sun)
+    let tops = height_map(mesh, above)
+    Scene { mesh, lamp, behind: undeveloped(behind), sun, shade, above, tops }
+}
+
+@derive(Copy)
+struct Dot { base: simd<f16, 4>, glow: simd<f16, 4> }
+
+/// One view of a scene, kept so that the lamp can change without drawing everything again.
+pub struct Shot {
+    pub w: u64 = 0
+    pub h: u64 = 0
+    /// How many drawings, each a fraction of a dot apart, have been averaged so far.
+    priv passes: u64 = 0
+    dots: Vec<Dot> = []
+    /// The haze around the lamp, an eighth of the size.
+    haze: Vec<simd<f32, 4>> = []
+}
+
+pub fn Shot.new() -> Shot { Shot {} }
+
+/// After this many passes the edges are as smooth as they get.
+priv const MOST_PASSES: u64 = 8
+
+/// How many rows one worker draws at a time.
+priv const BAND: u64 = 8
+
+/// Draws a new view.
+pub fn Scene.draw(s: Scene, c: Camera, w: u64, h: u64, mut shot: Shot) needs { std.tasks.Tasks } {
+    shot.passes = 0u64
+    s.pass(c, w, h, mut shot)
+}
+
+/// Draws the same view once more, to smooth its edges. False when there is nothing left to gain.
+pub fn Scene.refine(s: Scene, c: Camera, mut shot: Shot) -> bool needs { std.tasks.Tasks } {
+    if shot.passes == 0u64 || shot.passes >= MOST_PASSES { return false }
+    s.pass(c, shot.w, shot.h, mut shot)
+    true
+}
+
+priv fn Scene.pass(s: Scene, c: Camera, w: u64, h: u64, mut shot: Shot) needs { std.tasks.Tasks } {
+    let eye = c.eye(w.to_f32(), h.to_f32())
+    let (dx, dy) = nudge(shot.passes)
+    eye.middle = (eye.middle.0 + dx, eye.middle.1 + dy)
+    let solid = flatten(s.mesh, eye, w, h, false)
+    let glass = flatten(s.mesh, eye, w, h, true)
+    if shot.w != w || shot.h != h {
+        shot.w = w
+        shot.h = h
+        shot.dots = Vec.filled(w * h, Dot { base: std.simd.f32x4.to_f16(all(0.0)), glow: std.simd.f32x4.to_f16(all(0.0)) })
+    }
+    let passes = shot.passes
+    std.tasks.par_for_chunks_mut(mut shot.dots, w * BAND, { k, mut part => s.band(eye, solid, glass, w, k * BAND, passes, mut part) })
+    shot.passes += 1u64
+    if shot.passes == 1u64 || shot.passes == MOST_PASSES { shot.haze = haze(shot) }
+}
+
+/// How far a pass is moved, in dots: evenly spread over the dot, and nowhere for the first.
+priv fn nudge(pass: u64) -> (f32, f32) {
+    let n = pass.to_f32()
+    if pass == 0u64 { (0.0, 0.0) } else { ((n * 0.754_877_7).fract() - 0.5, (n * 0.569_840_3).fract() - 0.5) }
+}
+
+priv fn Scene.band(s: Scene, e: Eye, solid: [Flat], glass: [Flat], w: u64, top: u64, passes: u64, mut out: [Dot]) {
+    let share = all(1.0 / (passes + 1u64).to_f32())
+    let c = Cover.empty(out.len())
+    c.fill(solid, w, top)
+    let rows = (out.len() / w).to_u32()
+    let any_glass = for f in glass { if f.y0 < top.to_u32() + rows && f.y1 > top.to_u32() { break true } } else { false }
+    let over = Cover { near: if any_glass { c.near.clone() } else { [] }, who: if any_glass { Vec.filled(out.len(), std.simd.u32x4.splat(0u32)) } else { [] } }
+    if any_glass { over.fill(glass, w, top) }
+    for i in 0..out.len() {
+        let (x, y) = ((i % w).to_f32(), (top + i / w).to_f32())
+        let l = s.blended(e, solid, c.who[i], x, y)
+        if any_glass && std.simd.u32x4.reduce_max(over.who[i]) > 0u32 { l = s.through(e, glass, over.who[i], x, y, l) }
+        if passes > 0u64 {
+            let (base, glow) = (std.simd.f16x4.to_f32(out[i].base), std.simd.f16x4.to_f32(out[i].glow))
+            l = Light { base: base + (l.base - base) * share, glow: glow + (l.glow - glow) * share }
+        }
+        out[i] = Dot { base: std.simd.f32x4.to_f16(l.base), glow: std.simd.f32x4.to_f16(l.glow) }
+    }
+}
+
+/// The colour of a dot: usually one triangle's, and at edges a blend of up to four.
+@inline(always)
+priv fn Scene.blended(s: Scene, e: Eye, flats: [Flat], who: simd<u32, 4>, x: f32, y: f32) -> Light {
+    let first = std.simd.u32x4.lane(who, 0u64)
+    if std.simd.boolx4.all(who == std.simd.u32x4.splat(first)) { return s.one(e, flats, first, x + 0.5, y + 0.5) }
+    let ids = std.simd.u32x4.to_array(who)
+    let patches = patches_of(flats, ids)
+    let sum = Light { base: all(0.0), glow: all(0.0) }
+    for i in 0..4u64 {
+        let .Some(p) = share_of(ids, patches, i) else { continue }
+        let l = s.one(e, flats, ids[i], x + p.x, y + p.y)
+        sum.base = sum.base + l.base * all(p.part)
+        sum.glow = sum.glow + l.glow * all(p.part)
+    }
+    sum
+}
+
+priv fn patches_of(flats: [Flat], ids: [u32; 4]) -> [u32; 4] {
+    let out: [u32; 4] = [0, 0, 0, 0]
+    for i in 0..4u64 { if ids[i] > 0u32 { out[i] = flats[(ids[i] - 1u32).to_u64()].patch } }
+    out
+}
+
+/// How much of a dot a surface covers, and the middle of the places one of its triangles covers. Asking about the
+/// middle of the dot instead could ask about somewhere the triangle isn't.
+@derive(Copy)
+priv struct Share { part: f32, x: f32, y: f32 }
+
+/// The share of the surface at place `i`, unless an earlier place has it too.
+priv fn share_of(ids: [u32; 4], patches: [u32; 4], i: u64) -> Option<Share> {
+    let p = Share { part: 0.0, x: 0.0, y: 0.0 }
+    let n: f32 = 0.0
+    for j in 0..4u64 {
+        if patches[j] != patches[i] { continue }
+        if j < i { return .None }
+        p.part += 0.25
+        if ids[j] != ids[i] { continue }
+        p.x += SAMPLE_X[j] + 0.5
+        p.y += SAMPLE_Y[j] + 0.5
+        n += 1.0
+    }
+    .Some(Share { part: p.part, x: p.x / n, y: p.y / n })
+}
+
+@inline(always)
+priv fn Scene.one(s: Scene, e: Eye, flats: [Flat], id: u32, x: f32, y: f32) -> Light {
+    if id == 0u32 { return s.desk(e, x, y) }
+    let (p, surface) = s.spot(e, flats[(id - 1u32).to_u64()], x, y)
+    let l = s.light(p)
+    if surface.shine > 0.0 { l.glow = l.glow + s.lamp.color * all(surface.shine) }
+    l
+}
+
+/// Where on a triangle a place in the picture is, and what is there.
+@inline(always)
+fn Scene.spot(s: Scene, e: Eye, f: Flat, x: f32, y: f32) -> (Spot, Surface) {
+    let t = s.mesh.tris[f.tri.to_u64()]
+    let (a, b, c) = (s.mesh.corners[t.a.to_u64()], s.mesh.corners[t.b.to_u64()], s.mesh.corners[t.c.to_u64()])
+    // Things shrink with distance, so the corners count by how near they are.
+    let part = std.simd.f32x4.max(f.start + f.across * all(x - 0.5 - f.x0.to_f32()) + f.down * all(y - 0.5 - f.y0.to_f32()), all(0.0)) * f.near
+    let share = part * all(1.0 / std.f32.max(x_of(part) + y_of(part) + z_of(part), 1e-12))
+    let (pa, pb, pc) = (all(x_of(share)), all(y_of(share)), all(z_of(share)))
+    let mixed = a.at * pa + b.at * pb + c.at * pc
+    let at = mixed * v3(1.0, 1.0, 1.0)
+    let to = e.at - at
+    let view = unit(to)
+    let normal = unit(a.normal * pa + b.normal * pb + c.normal * pc)
+    let surface = s.mesh.surfaces[t.surface.to_u64()]
+    let (color, metal) = (surface.color, surface.metal)
+    if surface.picture > 0u32 {
+        let far = std.f32.sqrt(dot(to, to))
+        let wide = far / e.zoom / std.f32.sqrt(std.f32.max(std.f32.abs(dot(normal, view)), 0.05))
+        let look = s.mesh.pictures[(surface.picture - 1u32).to_u64()].look(x_of(at), y_of(at), wide)
+        metal = w_of(look)
+        color = look * v3(1.0, 1.0, 1.0)
+    }
+    (Spot { at, normal, view, color, metal, rough: surface.rough, lit: clamp01(w_of(mixed)) }, surface)
+}
+
+/// Coloured glass in front of `under`.
+priv fn Scene.through(s: Scene, e: Eye, flats: [Flat], who: simd<u32, 4>, x: f32, y: f32, under: Light) -> Light {
+    let ids = std.simd.u32x4.to_array(who)
+    let patches = patches_of(flats, ids)
+    let sum = Light { base: all(0.0), glow: all(0.0) }
+    for i in 0..4u64 {
+        let .Some(p) = share_of(ids, patches, i) else { continue }
+        let l = if ids[i] == 0u32 { under } else { s.glass(e, flats[(ids[i] - 1u32).to_u64()], x + p.x, y + p.y, under) }
+        sum.base = sum.base + l.base * all(p.part)
+        sum.glow = sum.glow + l.glow * all(p.part)
+    }
+    sum
+}
+
+priv fn Scene.glass(s: Scene, e: Eye, f: Flat, x: f32, y: f32, under: Light) -> Light {
+    let (p, surface) = s.spot(e, f, x, y)
+    let view = std.f32.max(dot(p.normal, p.view), 0.03)
+    // Seen straight on there is more of it to look through than at its edge.
+    let thick = 0.35 + view
+    let tint = std.simd.f32x4.from_array([std.f32.pow(x_of(p.color), thick), std.f32.pow(y_of(p.color), thick), std.f32.pow(z_of(p.color), thick), 0.0])
+    let lit = s.light(Spot { color: p.color * all(0.35), ..p })
+    let core = view * view * view * view
+    let hot = s.lamp.color * all(surface.shine * (0.45 + 1.2 * view)) + v3(0.5, 0.2, 0.13) * all(surface.shine * core * core)
+    Light { base: under.base * tint + lit.base, glow: under.glow * tint + hot }
+}
+
+/// How far from the middle the desk starts to fade, and where it is gone.
+priv const DESK_FROM: f32 = 50.0
+priv const DESK_TO: f32 = 135.0
+
+@inline(always)
+priv fn Scene.desk(s: Scene, e: Eye, x: f32, y: f32) -> Light {
+    let empty = Light { base: s.behind, glow: all(0.0) }
+    let way = e.towards(x, y)
+    if z_of(way) > -1e-4 { return empty }
+    let at = e.at - way * all(z_of(e.at) / z_of(way))
+    let far = std.f32.hypot(x_of(at), y_of(at))
+    if far > DESK_TO { return empty }
+    let view = unit(way) * all(-1.0)
+    let l = s.light(Spot { at, normal: v3(0.0, 0.0, 1.0), view, color: v3(0.0075, 0.008, 0.0105), metal: 0.0, rough: 0.95, lit: 1.0 })
+    let part = ease(DESK_FROM, DESK_TO, far)
+    Light { base: blend(l.base, s.behind, part), glow: l.glow * all(1.0 - part) }
+}

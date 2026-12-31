@@ -1,0 +1,103 @@
+/// Turns amounts of light into the colours of a screen.
+namespace solid
+
+priv const SMALLER: u64 = 8
+
+/// The lamp's light, spread out the way a camera's lens spreads it.
+priv fn haze(shot: Shot) -> Vec<simd<f32, 4>> needs { std.tasks.Tasks } {
+    let (w, h) = (shot.w / SMALLER + 1u64, shot.h / SMALLER + 1u64)
+    let small: Vec<simd<f32, 4>> = Vec.filled(w * h, all(0.0))
+    std.tasks.par_for_chunks_mut(mut small, w, { y, mut row =>
+        for x in 0..w {
+            let sum = all(0.0)
+            for dy in 0..SMALLER / 2u64 {
+                for dx in 0..SMALLER / 2u64 {
+                    let i = std.num.min(y * SMALLER + dy * 2u64, shot.h - 1u64) * shot.w + std.num.min(x * SMALLER + dx * 2u64, shot.w - 1u64)
+                    sum = sum + std.simd.f16x4.to_f32(shot.dots[i].glow)
+                }
+            }
+            row[x] = sum * all(4.0 / (SMALLER * SMALLER).to_f32())
+        }
+    })
+    let near = spread(small.clone(), w, h, std.num.max(h / 60u64, 1u64))
+    let far = spread(move small, w, h, std.num.max(h / 14u64, 2u64))
+    std.Vec.from_fn(w * h) { i => near[i] * all(0.16) + far[i] * all(0.2) }
+}
+
+/// Averages every dot with those around it, `reach` dots each way, three times over.
+priv fn spread(move from: Vec<simd<f32, 4>>, w: u64, h: u64, reach: u64) -> Vec<simd<f32, 4>> {
+    let now = move from
+    let span = all(1.0 / (reach * 2u64 + 1u64).to_f32())
+    for _pass in 0..3u64 {
+        for step in [(1u64, w, h), (w, h, w)] {
+            let (along, n, lines) = step
+            let next: Vec<simd<f32, 4>> = Vec.filled(w * h, all(0.0))
+            for line in 0..lines {
+                let start = if along == 1u64 { line * w } else { line }
+                let sum = all(0.0)
+                for d in 0..std.num.min(reach, n) { sum = sum + now[start + d * along] }
+                for i in 0..n {
+                    if i + reach < n { sum = sum + now[start + (i + reach) * along] }
+                    if i > reach { sum = sum - now[start + (i - reach - 1u64) * along] }
+                    next[start + i * along] = sum * span
+                }
+            }
+            now = move next
+        }
+    }
+    now
+}
+
+/// Bright light flattens out instead of being cut off, as on film.
+@inline(always)
+priv fn film(c: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.clamp(c * (c * all(2.51) + all(0.03)) / (c * (c * all(2.43) + all(0.59)) + all(0.14)), 0.0, 1.0) }
+
+/// An amount of light from 0 to 1 as a screen's number from 0 to 1.
+@inline(always)
+priv fn screen(c: simd<f32, 4>) -> simd<f32, 4> {
+    let a = std.simd.f32x4.sqrt(c)
+    let b = std.simd.f32x4.sqrt(a)
+    a * all(0.662_002_7) + b * all(0.684_122_06) - std.simd.f32x4.sqrt(b) * all(0.323_583_6) - c * all(0.022_541_147)
+}
+
+/// The amount of light that ends up as the web colour `rgb`.
+priv fn undeveloped(rgb: u32) -> simd<f32, 4> {
+    let goal = v3((rgb >> 16u32 & 255u32).to_f32(), (rgb >> 8u32 & 255u32).to_f32(), (rgb & 255u32).to_f32()) * all(1.0 / 255.0)
+    let (low, high) = (all(0.0), v3(8.0, 8.0, 8.0))
+    for _i in 0..40u64 {
+        let middle = (low + high) * all(0.5)
+        let over = screen(film(middle)) >= goal
+        low = std.simd.f32x4.select(over, low, middle)
+        high = std.simd.f32x4.select(over, middle, high)
+    }
+    high * v3(1.0, 1.0, 1.0)
+}
+
+/// Writes the picture with the lamp at `level`, from 0 to 1: red, green, blue and 255 for every dot.
+pub fn Shot.develop(shot: Shot, level: f32, mut out: Vec<u8>) needs { std.tasks.Tasks } {
+    let w = shot.w
+    if out.len() != w * shot.h * 4u64 { out = Vec.filled(w * shot.h * 4u64, 255u8) }
+    let wide = w / SMALLER + 1u64
+    let tall = shot.h / SMALLER + 1u64
+    std.tasks.par_for_chunks_mut(mut out, w * 4u64 * BAND, { k, mut part =>
+        for i in 0..part.len() / 4u64 {
+            let (x, y) = (i % w, k * BAND + i / w)
+            let d = shot.dots[y * w + x]
+            let c = std.simd.f16x4.to_f32(d.base)
+            if level > 0.0 {
+                let u = std.f32.min((x.to_f32() + 0.5) / SMALLER.to_f32() - 0.5, (wide - 1u64).to_f32() - 0.001).max(0.0)
+                let v = std.f32.min((y.to_f32() + 0.5) / SMALLER.to_f32() - 0.5, (tall - 1u64).to_f32() - 0.001).max(0.0)
+                let j = v.to_u64() * wide + u.to_u64()
+                let px = u - u.to_u64().to_f32()
+                let around = blend(blend(shot.haze[j], shot.haze[j + 1u64], px), blend(shot.haze[j + wide], shot.haze[j + wide + 1u64], px), v - v.to_u64().to_f32())
+                c = c + (std.simd.f16x4.to_f32(d.glow) + around) * all(level)
+            }
+            // A little grain, less than one step of the screen, hides the bands in dark fades.
+            let grain = ((x.to_f32() * 0.067_110_56 + y.to_f32() * 0.005_837_15).fract() * 52.982_918).fract()
+            let c8 = std.simd.f32x4.to_u32(std.simd.f32x4.clamp(screen(film(c)) * all(255.0) + all(grain), 0.0, 255.0))
+            part[i * 4u64] = std.simd.u32x4.lane(c8, 0u64).to_u8()
+            part[i * 4u64 + 1u64] = std.simd.u32x4.lane(c8, 1u64).to_u8()
+            part[i * 4u64 + 2u64] = std.simd.u32x4.lane(c8, 2u64).to_u8()
+        }
+    })
+}

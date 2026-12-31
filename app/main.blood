@@ -1,11 +1,11 @@
 /// The window loop. `app FILE` runs a program. Without a file it runs the blink example.
 namespace app
 
-/// How often the chip is moved on: about once for each frame on screen.
+/// How often the chip and the camera are moved on: about once for each frame on screen.
 priv const FRAME_MS: i64 = 16
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() > 1u64 {
             std.sys.Stdio.eprintln("usage: app [FILE]")
@@ -24,33 +24,60 @@ priv fn example() -> str needs { std.sys.Fs, std.sys.Process } {
     if std.sys.Fs.exists(bundled) ?? false { bundled } else { here }
 }
 
-priv fn run(path: str) -> u8 needs { std.sys.Fs, ui.WindowHost } {
+priv fn run(path: str) -> u8 needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost } {
     let b = Bench {}
     b.ui.program = std.path.file_name(path) ?? path.clone()
-    load(mut b, path)
+    let stage = Stage.new()
     let r = ui.app.Runner.open<ui.app.Main, view.Msg>()
+    load(mut b, path)
     let open = true
+    let frame = true
     while open {
-        let running = b.ui.run is .Running { .. }
+        if r.window(ui.app.MAIN) is .Some(w) {
+            let size = view.stage_size(w.w, w.h)
+            if frame || !stage.fits(size, w.scale, b.ui.light) {
+                if stage.update(size, w.scale, b.ui.light, std.perf.now_ns()) { show(mut r, stage, mut b.ui) }
+            }
+        }
+        frame = false
+        let awake = b.ui.run is .Running { .. } || stage.busy
         open = r.next(
             mut b,
             { _, mut sh =>
                 sh.window_with(ui.app.MAIN, "Cochlea", window_spec())
-                if running { sh.every("frame", std.time.millis(FRAME_MS), .Tick) }
+                if awake { sh.every("frame", std.time.millis(FRAME_MS), .Tick) }
             },
             { _, b, mut v => view.draw(b.ui, mut v) },
             { mut b, move msg, mut _cmds =>
                 match msg {
-                    .Tick => app.advance(mut b, std.perf.now_ns())
+                    .Tick => {
+                        app.advance(mut b, std.perf.now_ns())
+                        frame = true
+                    }
                     .Pause => app.pause(mut b)
                     .Resume => app.resume(mut b, std.perf.now_ns())
                     .Restart => load(mut b, path)
+                    .Grab => stage.grab()
+                    .Turn { dx, dy } => { stage.turn(dx, dy); b.ui.moved = true }
+                    .Nudge { dx, dy } => { stage.nudge(dx, dy); b.ui.moved = true }
+                    .Zoom { by, x, y } => { if stage.zoom(by, x, y) { b.ui.moved = true } }
+                    .Home => { stage.go_home(); b.ui.moved = false }
                 }
             },
         )
     }
     r.close()
     0u8
+}
+
+/// Hands the new picture to the window.
+priv fn show(mut r: ui.app.Runner<ui.app.Main, view.Msg>, stage: Stage, mut s: view.State) needs { ui.WindowHost } {
+    let .Some(slot) = ui.ExternalSlot.new(1) else { return }
+    let sent = false
+    let _ = r.with_window(ui.app.MAIN) { mut w => sent = w.upload_external(slot, stage.pixels, stage.width(), stage.height(), .Rgba8) }
+    if !sent { return }
+    s.scene = .Some(ui.ImageId.external(slot))
+    r.invalidate(ui.app.MAIN)
 }
 
 /// Reads the file again each time, so a rebuilt program is picked up by pressing Restart.

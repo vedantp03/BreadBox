@@ -23,6 +23,16 @@ test "text the program didn't end comes before the crash" {
     }
 }
 
+test "text without an end has the time it was sent, not the time the run ended" {
+    // lui a1, 0x60000 / li a0, 'h' / sw a0, 0(a1) / j .
+    let chip = c3.Chip.start(app.direct_boot([0x6000_05B7u32, 0x0680_0513u32, 0x00A5_A023u32, 0x0000_006Fu32]))?
+    provide { std.sys.Stdio.Capture } {
+        follow(mut chip, 480_000_000u64)?
+        // What was sent is looked at every thousandth of a second.
+        assert std.sys.Stdio.Capture.stdout_text()? == "0.001000  serial  h\n"
+    }
+}
+
 test "a crash is told in words, with the address and value after it" {
     let cases: Vec<(Vec<u32>, str)> = [
         // csrr a0, 0x7e2: the chip counts cycles there.

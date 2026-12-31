@@ -1,0 +1,296 @@
+/// Checks the drawing against geometry: areas, volumes, and where things have to be.
+namespace solid
+
+priv fn flat_view(side: u64) -> Eye { Eye.along(v3(0.0, 0.0, -1.0), side.to_f32(), side) }
+
+priv fn close(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) <= by }
+
+test "neighbouring triangles leave no gap" {
+    // A sheet larger than the picture, cut up unevenly.
+    let m = Mesh.new()
+    let s = m.surface(Surface { color: all(1.0) })
+    let at = std.Vec.from_fn(441u64) { i =>
+        let (x, y) = ((i % 21u64).to_f32(), (i / 21u64).to_f32())
+        v3(x * 5.0 - 50.0 + std.f32.sin(i.to_f32() * 7.1) * 1.7, y * 5.0 - 50.0 + std.f32.cos(i.to_f32() * 3.7) * 1.7, 1.0)
+    }
+    for y in 0..20u64 {
+        for x in 0..20u64 {
+            let i = y * 21u64 + x
+            m.quad([at[i], at[i + 1u64], at[i + 22u64], at[i + 21u64]], s)
+        }
+    }
+    let c = Cover.empty(6400)
+    c.fill(flatten(m, flat_view(80), 80, 80, false), 80, 0)
+    for who in c.who { assert std.simd.u32x4.reduce_min(who) > 0u32 }
+}
+
+test "a triangle covers as many places as its area says, and none when it faces away" {
+    let m = Mesh.new()
+    let s = m.surface(Surface { color: all(1.0) })
+    m.quad([v3(-31.3, -20.2, 1.0), v3(28.4, -17.9, 1.0), v3(33.1, 24.6, 1.0), v3(-22.7, 30.3, 1.0)], s)
+    m.quad([v3(-39.0, -39.0, 2.0), v3(-39.0, 39.0, 2.0), v3(39.0, 39.0, 2.0), v3(39.0, -39.0, 2.0)], s)
+    let c = Cover.empty(6400)
+    c.fill(flatten(m, flat_view(80), 80, 80, false), 80, 0)
+    let places: u64 = 0
+    for who in c.who { for id in std.simd.u32x4.to_array(who) { if id > 0u32 { places += 1u64 } } }
+    // Half the cross product of the diagonals, which are (64.4, 44.8) and (-51.1, 48.2).
+    let exact: f32 = (64.4 * 48.2 + 51.1 * 44.8) / 2.0
+    assert close(places.to_f32() / 4.0, exact, exact * 0.005)
+}
+
+test "the nearest surface is the one that shows, whichever was added first" {
+    for nearest_first in [true, false] {
+        let m = Mesh.new()
+        let s = m.surface(Surface { color: all(1.0) })
+        let heights = if nearest_first { [9.0f32, 1.0f32] } else { [1.0f32, 9.0f32] }
+        for z in heights { m.quad([v3(-9.0, -9.0, z), v3(9.0, -9.0, z), v3(9.0, 9.0, z), v3(-9.0, 9.0, z)], s) }
+        let flats = flatten(m, flat_view(8), 8, 8, false)
+        let c = Cover.empty(64)
+        c.fill(flats, 8, 0)
+        for near in c.near { assert close(std.simd.f32x4.reduce_min(near) - FLAT_FAR, 9.0, 0.01) }
+    }
+}
+
+test "a wall that starts behind the eye shows as far as it is in front" {
+    provide { std.tasks.PoolTasks } {
+        // It is 10 to the right of the eye, from 40 behind it to 200 ahead, and gets lighter along the way.
+        let m = Mesh.new()
+        let white = m.surface(Surface { color: all(1.0) })
+        m.shaded([v3(10.0, -90.0, -5.0), v3(10.0, -90.0, 5.0), v3(10.0, 150.0, 5.0), v3(10.0, 150.0, -5.0)], white, 0.0, 1.0)
+        let s = Scene.new(move m, Lamp { at: v3(0.0, 0.0, 5.0), color: v3(1.0, 0.0, 0.0) }, 0x15161A)
+        let e = Camera { target: v3(0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0, distance: 50.0 }.eye(400.0, 300.0)
+        let flats = flatten(s.mesh, e, 400, 300, false)
+        let c = Cover.empty(120_000)
+        c.fill(flats, 400, 0)
+        let places: u64 = 0
+        for who in c.who { for id in std.simd.u32x4.to_array(who) { if id > 0u32 { places += 1u64 } } }
+        // It is as high as it is far from the middle: 25.5 dots at its end, and 200 at the picture's edge.
+        let exact: f32 = (200.0 * 200.0 - 25.5 * 25.5) / 2.0
+        assert close(places.to_f32() / 4.0, exact, exact * 0.005)
+        for x in [240u64, 300u64, 390u64] {
+            let id = std.simd.u32x4.lane(c.who[150u64 * 400u64 + x], 0u64)
+            assert id > 0u32
+            let found = s.spot(e, flats[(id - 1u32).to_u64()], x.to_f32() + 0.5, 150.5)
+            // One millimetre is 510 dots wide at a distance of one millimetre.
+            let y = 5100.0 / (x.to_f32() + 0.5 - 200.0) - 50.0
+            assert close(x_of(found.0.at), 10.0, 0.01) && close(y_of(found.0.at), y, 0.02)
+            assert close(found.0.lit, (y + 90.0) / 240.0, 0.001)
+        }
+    }
+}
+
+test "a place in the picture leads back to the place it shows" {
+    let c = Camera { target: v3(3.0, -4.0, 6.0), yaw: 0.7, pitch: 0.6, distance: 150.0 }
+    let e = c.eye(900.0, 600.0)
+    let middle = e.see(c.target)
+    assert close(x_of(middle), 450.0, 0.01) && close(y_of(middle), 300.0, 0.01)
+    for (x, y, z) in [(20.0f32, 11.0f32, 12.0f32), (-33.0f32, 5.0f32, 0.0f32), (8.0f32, -25.0f32, 3.0f32)] {
+        let p = e.see(v3(x, y, z))
+        let .Some(back) = c.touch(900.0, 600.0, x_of(p), y_of(p), z) else { assert false; return }
+        assert close(x_of(back), x, 0.02) && close(y_of(back), y, 0.02) && close(z_of(back), z, 0.02)
+    }
+    assert Camera { pitch: 0.05, ..c }.touch(900.0, 600.0, 450.0, 0.0, 0.0) is .None
+}
+
+test "turning right moves the camera to the right, and climbing raises it" {
+    let c = Camera { target: v3(0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.5, distance: 100.0 }
+    assert y_of(c.eye(80.0, 60.0).at) < -80.0
+    assert x_of(Camera { yaw: 0.5, ..c }.eye(80.0, 60.0).at) > 30.0
+    assert z_of(Camera { pitch: 1.0, ..c }.eye(80.0, 60.0).at) > z_of(c.eye(80.0, 60.0).at)
+}
+
+/// The space inside a shape that stands on the ground, counted from the way its triangles face. A shape that is
+/// inside out comes out below zero.
+priv fn volume(m: Mesh) -> f32 {
+    let sum: f32 = 0.0
+    for t in m.tris {
+        let (a, b, c) = (m.corners[t.a.to_u64()].at, m.corners[t.b.to_u64()].at, m.corners[t.c.to_u64()].at)
+        sum += dot(a * v3(1.0, 1.0, 1.0), cross(b, c)) / 6.0
+    }
+    sum
+}
+
+/// Whether every corner's `normal` agrees with the way its triangle faces.
+priv fn faces_out(m: Mesh) -> bool {
+    for t in m.tris {
+        let (a, b, c) = (m.corners[t.a.to_u64()], m.corners[t.b.to_u64()], m.corners[t.c.to_u64()])
+        let n = cross(b.at - a.at, c.at - a.at)
+        if dot(n, n) > 1e-9 && dot(unit(n), a.normal + b.normal + c.normal) < 0.5 { return false }
+    }
+    true
+}
+
+test "shapes hold as much as they should, and face outwards" {
+    let block = Mesh.new()
+    let s = block.surface(Surface { color: all(1.0) })
+    block.slab(Place.at(0.0, 0.0, 0.0), Slab { half: (5.0, 3.0), height: 4.0, round: 0.05, bevel: 0.02, side: s, top: s })
+    assert close(volume(block), 240.0, 0.5) && faces_out(block)
+    let can = Mesh.new()
+    can.turned(Place.at(0.0, 0.0, 0.0), [(0.0, 0.0), (2.0, 0.0), (2.0, 5.0), (0.0, 5.0)], 64, s, false)
+    assert close(volume(can), 62.83, 0.2)
+    let lying = Mesh.new()
+    lying.turned(Place.along_x(-1.0, 2.0, 3.0, -1.0), [(0.0, 0.0), (2.0, 0.0), (2.0, 5.0), (0.0, 5.0)], 64, s, false)
+    assert close(volume(lying), 62.83, 0.2)
+    let hose = Mesh.new()
+    hose.wire(curve(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 20.0), v3(30.0, 0.0, 20.0), v3(30.0, 0.0, 0.0), 40), 1.0, 24, s)
+    assert faces_out(hose)
+}
+
+test "painting stays where it was put" {
+    let (black, white, gold) = (Ink { color: all(0.0) * v3(1.0, 1.0, 1.0) }, Ink { color: v3(1.0, 1.0, 1.0) }, Ink { color: v3(0.8, 0.5, 0.1), metal: 1.0 })
+    let p = Picture.blank(-10.0, -10.0, 10.0, 10.0, 16.0, black)
+    p.box(4.0, 4.0, (2.0, 1.0), white)
+    p.dot(-5.0, 5.0, 1.0, gold)
+    p.text("8", -4.0, -4.0, 6.0, 0.5, white)
+    p.finish()
+    assert close(x_of(p.look(5.5, 4.5, 0.0)), 1.0, 0.01) && close(x_of(p.look(5.5, 5.5, 0.0)), 0.0, 0.01)
+    assert close(w_of(p.look(-5.0, 5.0, 0.0)), 1.0, 0.01) && close(w_of(p.look(-5.0, 7.0, 0.0)), 0.0, 0.01)
+    // An 8 has ink in its middle and at its top, and none in its two holes.
+    assert x_of(p.look(-4.0, -4.0, 0.0)) > 0.9 && x_of(p.look(-4.0, -1.0, 0.0)) > 0.9
+    assert x_of(p.look(-4.0, -2.5, 0.0)) < 0.1 && x_of(p.look(-4.0, -5.5, 0.0)) < 0.1
+}
+
+test "from far away a picture keeps its average colour" {
+    let p = Picture.blank(-10.0, -10.0, 10.0, 10.0, 16.0, Ink { color: v3(0.0, 0.0, 0.0) })
+    p.box(4.0, 3.0, (2.0, 1.0), Ink { color: v3(1.0, 0.5, 0.0) })
+    p.finish()
+    // The smallest copy is 5 by 5, so these are the middles of its dots.
+    let sum = all(0.0)
+    for i in 0..25u64 { sum = sum + p.look((i % 5u64).to_f32() * 4.0 - 8.0, (i / 5u64).to_f32() * 4.0 - 8.0, 1000.0) }
+    // The box is 8 of the picture's 400 square millimetres.
+    assert close(x_of(sum) / 25.0, 0.02, 0.0005) && close(y_of(sum) / 25.0, 0.01, 0.0005)
+}
+
+priv fn table(grey: f32) -> Mesh {
+    let m = Mesh.new()
+    let s = m.surface(Surface { color: v3(grey, grey, grey) })
+    m.slab(Place.at(0.0, 0.0, 12.0), Slab { half: (15.0, 15.0), height: 2.0, side: s, top: s })
+    // Its underside, which a slab leaves off.
+    m.quad([v3(-15.0, 15.0, 12.0), v3(15.0, 15.0, 12.0), v3(15.0, -15.0, 12.0), v3(-15.0, -15.0, 12.0)], s)
+    m
+}
+
+test "things are dark in the shade and under a table, and light in the open" {
+    provide { std.tasks.PoolTasks } {
+        let s = Scene.new(table(0.6), Lamp { at: v3(40.0, 0.0, 5.0), color: v3(1.0, 0.0, 0.0) }, 0x15161A)
+        // The middle of the shadow is where a ray towards the sun meets the middle of the table.
+        let way = s.sun.ahead
+        let shade = v3(0.0, 0.0, 13.0) - way * all(13.0 / z_of(way))
+        assert sunlit(s.shade, s.sun, v3(x_of(shade), y_of(shade), 0.0)) < 0.02
+        assert sunlit(s.shade, s.sun, v3(-40.0, -40.0, 0.0)) == 1.0
+        assert sunlit(s.shade, s.sun, v3(0.0, 0.0, 14.0)) > 0.95
+        assert sunlit(s.shade, s.sun, v3(900.0, 0.0, 0.0)) == 1.0
+        let up = v3(0.0, 0.0, 1.0)
+        let (under, edge, open) = (openness(s.tops, s.above, v3(0.0, 0.0, 0.0), up), openness(s.tops, s.above, v3(15.5, 0.0, 0.0), up), openness(s.tops, s.above, v3(-45.0, 0.0, 0.0), up))
+        assert under < edge && edge < open && under < 0.2 && open > 0.9
+    }
+}
+
+test "the background is the colour that was asked for" {
+    provide { std.tasks.PoolTasks } {
+        for rgb in [0x15161Au32, 0x804020u32, 0xF0F4FAu32] {
+            let s = Scene.new(Mesh.new(), Lamp { at: v3(0.0, 0.0, 5.0), color: v3(1.0, 0.0, 0.0) }, rgb)
+            let shot = Shot.new()
+            // Nearly level, so the top of the picture is above the horizon.
+            s.draw(Camera { target: v3(0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.05, distance: 200.0 }, 64, 48, mut shot)
+            let out: Vec<u8> = []
+            shot.develop(0.0, mut out)
+            assert out.len() == 64u64 * 48u64 * 4u64
+            for i in 0..3u64 {
+                let want = (rgb >> (16u32 - i.to_u32() * 8u32) & 255u32).to_f32()
+                assert close(out[i].to_f32(), want, 1.0)
+            }
+            assert out[3] == 255u8
+        }
+    }
+}
+
+test "the lamp only ever adds light, most of it nearby" {
+    provide { std.tasks.PoolTasks } {
+        // A dark table, because a white one is nearly as bright as a screen can show already.
+        let s = Scene.new(table(0.05), Lamp { at: v3(0.0, 0.0, 18.0), color: v3(1.0, 0.02, 0.01) }, 0x15161A)
+        let shot = Shot.new()
+        s.draw(Camera { target: v3(0.0, 0.0, 14.0), yaw: 0.3, pitch: 1.2, distance: 160.0 }, 160, 120, mut shot)
+        let (off, half, on): (Vec<u8>, Vec<u8>, Vec<u8>) = ([], [], [])
+        shot.develop(0.0, mut off)
+        shot.develop(0.5, mut half)
+        shot.develop(1.0, mut on)
+        for i in 0..off.len() { assert on[i] >= half[i] && half[i] >= off[i] }
+        let middle = (60u64 * 160u64 + 80u64) * 4u64
+        assert on[middle].to_i32() - off[middle].to_i32() > 25
+        assert on[0].to_i32() - off[0].to_i32() < 12
+    }
+}
+
+test "smoothing changes edges, not surfaces, and comes to an end" {
+    provide { std.tasks.PoolTasks } {
+        let s = Scene.new(table(0.6), Lamp { at: v3(0.0, 0.0, 18.0), color: v3(1.0, 0.0, 0.0) }, 0x15161A)
+        let c = Camera { target: v3(0.0, 0.0, 14.0), yaw: 0.3, pitch: 0.9, distance: 120.0 }
+        let shot = Shot.new()
+        assert !s.refine(c, mut shot)
+        s.draw(c, 160, 120, mut shot)
+        let (first, last): (Vec<u8>, Vec<u8>) = ([], [])
+        shot.develop(0.0, mut first)
+        let more: u64 = 0
+        while s.refine(c, mut shot) { more += 1u64; assert more < 100u64 }
+        assert more > 2u64
+        shot.develop(0.0, mut last)
+        let middle = (60u64 * 160u64 + 80u64) * 4u64
+        assert close(first[middle].to_f32(), last[middle].to_f32(), 1.0)
+        assert first != last
+    }
+}
+
+/// Nothing the camera has to stay out of.
+priv const NO_BLOCK: Block = Block { half: (0.0, 0.0), height: 0.0 }
+
+test "a camera moved by hand stays above the desk and near it" {
+    let o = Orbit.new(Camera { target: v3(0.0, 0.0, 7.0), yaw: 0.3, pitch: 0.7, distance: 150.0 }, NO_BLOCK)
+    assert !o.glide(0.016)
+    for _i in 0..200u64 { o.turn(31.0, -900.0); let _ = o.zoom(1.4, 600.0, 400.0, 590.0, 20.0); let _ = o.glide(0.016) }
+    assert o.now.pitch > 0.1 && o.now.distance > 30.0
+    assert std.f32.hypot(x_of(o.now.target), y_of(o.now.target)) < 50.0
+    for _i in 0..200u64 { o.turn(0.0, 900.0); let _ = o.zoom(0.5, 600.0, 400.0, 10.0, 10.0); let _ = o.glide(0.016) }
+    assert o.now.pitch < 1.571 && o.now.distance < 400.0
+}
+
+test "the eye goes over a block, and stays where it is beside one" {
+    let block = Block { half: (30.0, 20.0), height: 25.0 }
+    let low = Camera { target: v3(0.0, 0.0, 5.0), yaw: 0.0, pitch: 0.2, distance: 50.0 }
+    // The eye is 49 in front of its target: 29 from the block here, and over it when the target is further back.
+    assert Orbit.new(low, block).shown().pitch == 0.2
+    let over = Orbit.new(Camera { target: v3(0.0, 35.0, 5.0), ..low }, block).shown()
+    assert close(z_of(over.eye(80.0, 60.0).at), 25.0, 0.01) && over.yaw == 0.0 && over.distance == 50.0
+    // From 33 high there is nothing in the way.
+    assert Orbit.new(Camera { target: v3(0.0, 35.0, 5.0), pitch: 0.6, ..low }, block).shown().pitch == 0.6
+}
+
+test "home is the first view again, without spinning round" {
+    let home = Camera { target: v3(1.0, 2.0, 7.0), yaw: 0.3, pitch: 0.7, distance: 150.0 }
+    let o = Orbit.new(home, NO_BLOCK)
+    // Three times round.
+    for _i in 0..30u64 { o.turn(-85.0, 3.0); let _ = o.glide(0.05) }
+    assert o.zoom(2.0, 600.0, 400.0, 100.0, 100.0)
+    let _ = o.glide(0.05)
+    o.go_home()
+    assert close(o.now.yaw, home.yaw, 3.15)
+    let frames: u64 = 0
+    while o.glide(0.016) { frames += 1u64; assert frames < 200u64 }
+    assert frames > 10u64
+    assert o.now.yaw == home.yaw && o.now.pitch == home.pitch && o.now.distance == home.distance
+    assert close(x_of(o.now.target), 1.0, 1e-4) && close(y_of(o.now.target), 2.0, 1e-4)
+}
+
+test "zooming in keeps hold of the place under the pointer" {
+    let home = Camera { target: v3(0.0, 0.0, 7.0), yaw: 0.2, pitch: 0.8, distance: 150.0 }
+    let o = Orbit.new(home, NO_BLOCK)
+    let .Some(there) = home.touch(600.0, 400.0, 420.0, 150.0, 7.0) else { assert false; return }
+    assert o.zoom(1.5, 600.0, 400.0, 420.0, 150.0)
+    while o.glide(0.016) {}
+    let p = o.now.eye(600.0, 400.0).see(there)
+    assert close(x_of(p), 420.0, 6.0) && close(y_of(p), 150.0, 6.0)
+    // And all the way out again leads back to the middle.
+    assert o.zoom(1.0 / 1.5, 600.0, 400.0, 20.0, 380.0)
+    while o.glide(0.016) {}
+    assert close(x_of(o.now.target), 0.0, 0.01) && close(o.now.distance, 150.0, 0.01)
+}

@@ -1,4 +1,4 @@
-/// The window: the board on the left, and what the program says on the right.
+/// The window: the workbench on the left, and what the program says on the right.
 namespace view
 
 priv const SIDE_W: f32 = 270.0
@@ -6,25 +6,33 @@ priv const BAR_H: f32 = 54.0
 /// Where the top bar's content starts, because the Mac draws the window's own buttons to the left of it.
 priv const WINDOW_BUTTONS_W: f32 = 96.0
 priv const LINE_H: f32 = 20.0
+priv const RULE_W: f32 = 1.0
+
+/// How large the drawing of the workbench is in a window of `w` by `h`.
+pub fn stage_size(w: f32, h: f32) -> ui.Size { ui.Size { w: std.f32.max(w - SIDE_W - RULE_W, 1.0), h: std.f32.max(h, 1.0) } }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let stage = v.style(ui.Style { bg: .Some(ink(C_STAGE)) })
     let side = v.style(ui.Style { bg: .Some(ink(C_SIDE)) })
     let rule = v.style(ui.Style { bg: .Some(ink(C_LINE)) })
     v.row("window", ui.Box { w: .Fill, h: .Fill, style: stage }) { mut v =>
-        v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            top_bar(mut v, s)
-            v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => scene(mut v, s.light) }
-            bottom_bar(mut v, s)
+        v.stack("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            picture(mut v, s)
+            v.col("front", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                top_bar(mut v, s)
+                handle(mut v, s)
+                bottom_bar(mut v, s)
+            }
         }
-        v.rect("rule", ui.Box { w: .Fixed(1.0), h: .Fill, style: rule })
+        v.rect("rule", ui.Box { w: .Fixed(RULE_W), h: .Fill, style: rule })
         v.col("side", ui.Box { w: .Fixed(SIDE_W), h: .Fill, style: side }) { mut v => serial(mut v, s) }
     }
 }
 
 priv fn top_bar(mut v: ui.View<Msg>, s: State) {
     let name = type_style(mut v, 15.0, ui.FACE_SEMIBOLD, C_TEXT)
-    v.row("top", ui.Box { w: .Fill, h: .Fixed(BAR_H), pad: ui.Insets { left: WINDOW_BUTTONS_W, right: 20.0 }, gap: 8.0, align: .Center }) { mut v =>
+    let bar = v.style(ui.Style { bg: .Some(faded(C_STAGE, BAR_COVER)) })
+    v.row("top", ui.Box { w: .Fill, h: .Fixed(BAR_H), pad: ui.Insets { left: WINDOW_BUTTONS_W, right: 20.0 }, gap: 8.0, align: .Center, style: bar }) { mut v =>
         v.text_box("name", s.program, .Fill, .Fixed(20.0), name)
         if s.run is .Paused { button(mut v, "resume", "Resume", true, .Resume) } else { button(mut v, "pause", "Pause", s.run is .Running { .. }, .Pause) }
         button(mut v, "restart", "Restart", true, .Restart)
@@ -34,7 +42,8 @@ priv fn top_bar(mut v: ui.View<Msg>, s: State) {
 priv fn bottom_bar(mut v: ui.View<Msg>, s: State) {
     let text = type_style(mut v, 13.0, ui.FACE_REGULAR, if s.problem.is_empty() { C_MUTED } else { C_WARN })
     let clock = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_TABULAR_MONO), color: .Some(ink(C_MUTED)), text_align: .Some(.Right) })
-    v.row("bottom", ui.Box { w: .Fill, h: .Fixed(BAR_H), pad: ui.Insets.xy(20.0, 0.0), gap: 12.0, align: .Center }) { mut v =>
+    let bar = v.style(ui.Style { bg: .Some(faded(C_STAGE, BAR_COVER)) })
+    v.row("bottom", ui.Box { w: .Fill, h: .Fixed(BAR_H), pad: ui.Insets.xy(20.0, 0.0), gap: 12.0, align: .Center, style: bar }) { mut v =>
         v.text_box("status", status(s), .Fill, .Hug, text)
         v.text_box("clock", "${seconds(s.tenths)} s", .Fixed(90.0), .Fixed(18.0), clock)
     }

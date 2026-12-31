@@ -1,7 +1,7 @@
-/// Usage: `blood run gallery.main -- OUT_FOLDER`.
+/// Usage: `blood run --release gallery.main -- OUT_FOLDER`. A development build draws much more slowly.
 namespace gallery
 
-priv struct Shot { name: str, state: view.State, w: f32 = 900.0, h: f32 = 560.0 }
+priv struct Shot { name: str, state: view.State, w: f32 = 900.0, h: f32 = 560.0, camera: solid.Camera = board.first_view() }
 
 priv fn blinking(light: f32) -> view.State {
     let lines: Vec<view.Line> = [view.Line { at: 0, text: "blink: light on pin 4" }]
@@ -16,12 +16,16 @@ priv fn shots() -> Vec<Shot> {
     long.run = .Running { percent: 62 }
     let paused = blinking(1.0)
     paused.run = .Paused
+    let turned = blinking(1.0)
+    turned.moved = true
     [
         Shot { name: "on", state: blinking(1.0) }
         Shot { name: "half", state: blinking(0.4) }
         Shot { name: "off", state: blinking(0.0) }
         Shot { name: "paused", state: move paused }
         Shot { name: "long", state: move long, w: 1200.0, h: 760.0 }
+        Shot { name: "turned", state: turned.clone(), camera: solid.Camera { yaw: -0.5, pitch: 0.4, distance: 95.0, ..board.first_view() } }
+        Shot { name: "close", state: turned, camera: solid.Camera { target: solid.v3(-20.0, -14.0, 7.0), yaw: 0.6, pitch: 1.4, distance: 50.0, ..board.first_view() } }
         Shot { name: "small", state: blinking(1.0), w: 840.0, h: 520.0 }
         Shot { name: "problem", state: view.State { program: "sketch.bin", run: .Stopped, problem: "This is an ordinary ESP-IDF or Arduino program, and only programs built for direct boot work so far." } }
     ]
@@ -29,11 +33,24 @@ priv fn shots() -> Vec<Shot> {
 
 priv fn keep(mut _s: view.State, move _m: view.Msg, move cmds: ui.Cmds<view.Msg>) -> ui.Cmds<view.Msg> { cmds }
 
+/// The workbench at its best, on the window's graphics device. `.None` if there is no room for it there.
+priv fn workbench(s: solid.Scene, shot: Shot, mut sh: ui.Window) -> Option<ui.ImageId> needs { ui.WindowHost, std.tasks.Tasks } {
+    let size = view.stage_size(shot.w, shot.h)
+    let drawn = solid.Shot.new()
+    s.draw(shot.camera, (size.w * 2.0).to_u64(), (size.h * 2.0).to_u64(), mut drawn)
+    while s.refine(shot.camera, mut drawn) {}
+    let pixels: Vec<u8> = []
+    drawn.develop(shot.state.light, mut pixels)
+    let .Some(slot) = ui.ExternalSlot.new(1) else { return .None }
+    if sh.upload_external(slot, pixels, drawn.w, drawn.h, .Rgba8) { .Some(ui.ImageId.external(slot)) } else { .None }
+}
+
 /// Draws until the picture settles, then writes it. False when there is no graphics device.
-priv fn shoot(shot: Shot, path: str) -> bool needs { ui.WindowHost } {
+priv fn shoot(s: solid.Scene, mut shot: Shot, path: str) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
     let sh = ui.Window.open(shot.w, shot.h, "gallery", .Dark, .Headless { scale: .Retina2x })
     if !sh.is_open() { return false }
     defer { sh.close() }
+    shot.state.scene = workbench(s, shot, mut sh)
     let scene = ui.Scene.open<view.Msg>(256, shot.w, shot.h)
     for _i in 0..3u64 {
         let kind = scene.step_host_with(shot.state, mut sh, view.draw)
@@ -50,9 +67,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         return 2u8
     }
     let failed: u64 = 0
-    provide { ui.WindowHost } {
-        for shot in shots() {
-            let ok = shoot(shot, std.path.join(args[0], "${shot.name}.png"))
+    provide { ui.WindowHost, std.tasks.PoolTasks } {
+        let s = board.scene(view.C_STAGE)
+        let all = shots()
+        for shot in mut all {
+            let ok = shoot(s, mut shot, std.path.join(args[0], "${shot.name}.png"))
             std.sys.Stdio.eprintln("${shot.name}: ${if ok { "ok" } else { "failed" }}")
             if !ok { failed += 1u64 }
         }
