@@ -7,6 +7,8 @@ pub struct Orbit {
     priv goal: Camera
     priv home: Camera
     priv block: Block
+    /// How long it takes to cover most of the way to the goal, in seconds.
+    priv glide_time: f32 = BY_HAND
 }
 
 /// Radians for each point the pointer moves.
@@ -17,8 +19,9 @@ priv const HIGHEST: f32 = 1.5
 /// How close the camera can get, and how far away against where it starts.
 priv const NEAREST: f32 = 42.0
 priv const FARTHEST: f32 = 1.7
-/// The camera covers most of the way to its goal in this many seconds.
-priv const GLIDE: f32 = 0.07
+/// It keeps up with a hand, and takes its time when it goes somewhere by itself.
+priv const BY_HAND: f32 = 0.07
+priv const BY_ITSELF: f32 = 0.28
 
 /// The eye never gets inside `block`.
 pub fn Orbit.new(home: Camera, block: Block) -> Orbit { Orbit { now: home, goal: home, home, block } }
@@ -28,6 +31,7 @@ pub fn Orbit.shown(o: Orbit) -> Camera { o.now.clear_of(o.block) }
 
 /// Turns with the pointer, as if it had hold of the desk.
 pub fn Orbit.turn(mut o: Orbit, dx: f32, dy: f32) {
+    o.glide_time = BY_HAND
     o.goal.yaw -= dx * TURN_SPEED
     o.goal.pitch = std.f32.min(HIGHEST, std.f32.max(LOWEST, o.goal.pitch + dy * TURN_SPEED))
 }
@@ -38,6 +42,7 @@ pub fn Orbit.zoom(mut o: Orbit, by: f32, w: f32, h: f32, x: f32, y: f32) -> bool
     let from = o.goal.distance
     let to = std.f32.min(o.home.distance * FARTHEST, std.f32.max(NEAREST, from / std.f32.max(by, 0.01)))
     if to == from { return false }
+    o.glide_time = BY_HAND
     o.goal.distance = to
     if to < from {
         let .Some(there) = o.shown().touch(w, h, x, y, z_of(o.home.target)) else { return true }
@@ -57,15 +62,19 @@ pub fn Orbit.zoom(mut o: Orbit, by: f32, w: f32, h: f32, x: f32, y: f32) -> bool
 priv const REACH_LIMIT: f32 = 45.0
 
 /// Goes back to the first view, the short way round.
-pub fn Orbit.go_home(mut o: Orbit) {
-    let turns = ((o.now.yaw - o.home.yaw) / TURN).round()
+pub fn Orbit.go_home(mut o: Orbit) { o.go_to(o.home) }
+
+/// Goes to another view, the short way round.
+pub fn Orbit.go_to(mut o: Orbit, there: Camera) {
+    let turns = ((o.now.yaw - there.yaw) / TURN).round()
     o.now.yaw -= turns * TURN
-    o.goal = o.home
+    o.goal = there
+    o.glide_time = BY_ITSELF
 }
 
 /// Moves the camera on. False once it has arrived.
 pub fn Orbit.glide(mut o: Orbit, seconds: f32) -> bool {
-    let left = std.f32.exp(-seconds / GLIDE)
+    let left = std.f32.exp(-seconds / o.glide_time)
     let (turn, climb, back) = (o.goal.yaw - o.now.yaw, o.goal.pitch - o.now.pitch, o.goal.distance - o.now.distance)
     let far = std.f32.abs(turn) + std.f32.abs(climb) + std.f32.abs(back) * 0.01
     let gap = o.goal.target - o.now.target

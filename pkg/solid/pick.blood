@@ -1,0 +1,59 @@
+/// Finding what is under the pointer, and where in the picture something is.
+namespace solid
+
+/// The rough outline of a thing in the scene, for pointing at it.
+pub enum Shape {
+    /// An upright box between its lowest and its highest corner.
+    Block { low: simd<f32, 4>, high: simd<f32, 4> }
+    /// Something round along a path. Its points lie closer together than it is thick.
+    Tube { path: Vec<simd<f32, 4>>, radius: f32 }
+}
+
+/// How far away `s` is under the place `(x, y)` in a picture of `w` by `h`, or `.None` if it isn't there.
+pub fn Camera.hits(c: Camera, w: f32, h: f32, x: f32, y: f32, s: Shape) -> Option<f32> {
+    let e = c.eye(w, h)
+    let way = unit(e.towards(x, y))
+    match s {
+        .Block { low, high } => {
+            let (near, far) = (0.0f32, std.f32.INFINITY)
+            for (from, step, a, b) in [(x_of(e.at), x_of(way), x_of(low), x_of(high)), (y_of(e.at), y_of(way), y_of(low), y_of(high)), (z_of(e.at), z_of(way), z_of(low), z_of(high))] {
+                // Along a side of the box it is either always between the two planes or never.
+                if std.f32.abs(step) < 1e-6 {
+                    if from < a || from > b { return .None }
+                    continue
+                }
+                let (p, q) = ((a - from) / step, (b - from) / step)
+                near = std.f32.max(near, std.f32.min(p, q))
+                far = std.f32.min(far, std.f32.max(p, q))
+            }
+            if near <= far { .Some(near) } else { .None }
+        }
+        .Tube { path, radius } => {
+            let nearest: Option<f32> = .None
+            for p in path {
+                let to = p - e.at
+                let along = dot(to, way)
+                let room = radius * radius - (dot(to, to) - along * along)
+                if along <= 0.0 || room < 0.0 { continue }
+                let at = along - std.f32.sqrt(room)
+                if nearest is .Some(n) { if n <= at { continue } }
+                nearest = .Some(at)
+            }
+            nearest
+        }
+    }
+}
+
+/// The point that is `far` away under the place `(x, y)` in a picture of `w` by `h`.
+pub fn Camera.point(c: Camera, w: f32, h: f32, x: f32, y: f32, far: f32) -> simd<f32, 4> {
+    let e = c.eye(w, h)
+    e.at + unit(e.towards(x, y)) * all(far)
+}
+
+/// Where the point `p` is in a picture of `w` by `h`, and how long a millimetre is there. `.None` behind the camera.
+pub fn Camera.shows(c: Camera, w: f32, h: f32, p: simd<f32, 4>) -> Option<(f32, f32, f32)> {
+    let e = c.eye(w, h)
+    let at = e.see(p)
+    if z_of(at) <= 0.0 { return .None }
+    .Some((x_of(at), y_of(at), e.zoom * z_of(at)))
+}

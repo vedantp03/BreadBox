@@ -11,6 +11,9 @@ priv const LID_HALF: (f32, f32) = (5.6, 6.0)
 
 priv fn board_x() -> f32 { column(FIRST_PIN - 7u64) }
 
+/// The middle of the radio module, at the board's right end.
+priv fn radio_x() -> f32 { board_x() + BOARD_LONG / 2.0 - 8.6 }
+
 @derive(Copy)
 priv struct Paints { mask: u32, print: u32, black: u32, tin: u32, gold: u32, lid: u32, lid_top: u32, dark: u32, tan: u32, white: u32 }
 
@@ -34,7 +37,7 @@ priv fn dev_board(mut m: solid.Mesh) {
     for i in 0..15u64 {
         for y in [ROWS[ROW_B], ROWS[ROW_I]] { header_pin(mut m, p, column(FIRST_PIN - i), y) }
     }
-    module(mut m, p, mid + BOARD_LONG / 2.0 - 8.6)
+    module(mut m, p, radio_x())
     usb(mut m, p, mid - BOARD_LONG / 2.0)
     for y in [-6.7f32, 6.7f32] { push_button(mut m, p, mid - 14.6, y) }
     small_parts(mut m, p, mid)
@@ -119,7 +122,7 @@ priv fn board_printing(mid: f32) -> solid.Picture {
     let track = solid.Ink { color: solid.paint(0x1D222A) }
     let gold = solid.Ink { color: solid.paint(0xE8B75A), metal: 1.0 }
     let ink = solid.Ink { color: solid.paint(0xDDE1E6) }
-    let radio = mid + BOARD_LONG / 2.0 - 8.6
+    let radio = radio_x()
     // Tracks from the pins to the module and the parts beside it, with the usual slanted corners. The last five run
     // inside one another, so that none crosses the next.
     for i in 0..15u64 {
