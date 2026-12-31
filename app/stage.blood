@@ -50,9 +50,12 @@ fn Stage.nudge(mut s: Stage, dx: f32, dy: f32) {
     s.busy = true
 }
 
-fn Stage.zoom(mut s: Stage, by: f32, x: f32, y: f32) {
+/// Goes closer to the place at `(x, y)`, or away from it. False while there is no picture yet to point at.
+fn Stage.zoom(mut s: Stage, by: f32, x: f32, y: f32) -> bool {
+    if s.size.w == 0.0 { return false }
     s.camera.zoom(by, s.size.w, s.size.h, x, y)
     s.busy = true
+    true
 }
 
 fn Stage.go_home(mut s: Stage) {

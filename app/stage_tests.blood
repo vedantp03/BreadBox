@@ -48,9 +48,24 @@ test "turning it all the way back gives the first picture again" {
         s.go_home()
         let _ = settle(mut s, SMALL, 0.0, mut now)
         assert s.pixels == first
-        s.zoom(1.5, 80.0, 60.0)
+        assert s.zoom(1.5, 80.0, 60.0)
         let _ = settle(mut s, SMALL, 0.0, mut now)
         assert s.pixels != first
+    }
+}
+
+test "scrolling before there is a picture changes nothing" {
+    provide { std.tasks.PoolTasks } {
+        let s = Stage.new()
+        let now: u64 = 0
+        assert !s.zoom(1.5, 80.0, 60.0)
+        assert settle(mut s, SMALL, 0.0, mut now) < 30u64
+        let (seen, home) = (s.camera.shown(), board.first_view())
+        assert seen.distance == home.distance && seen.yaw == home.yaw && seen.pitch == home.pitch
+        assert solid.x_of(seen.target) == solid.x_of(home.target) && solid.y_of(seen.target) == solid.y_of(home.target)
+        assert s.zoom(1.5, 80.0, 60.0)
+        assert settle(mut s, SMALL, 0.0, mut now) < 100u64
+        assert s.camera.shown().distance < home.distance
     }
 }
 

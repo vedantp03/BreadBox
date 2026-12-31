@@ -60,7 +60,7 @@ priv fn run(path: str) -> u8 needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost 
                     .Grab => stage.grab()
                     .Turn { dx, dy } => { stage.turn(dx, dy); b.ui.moved = true }
                     .Nudge { dx, dy } => { stage.nudge(dx, dy); b.ui.moved = true }
-                    .Zoom { by, x, y } => { stage.zoom(by, x, y); b.ui.moved = true }
+                    .Zoom { by, x, y } => { if stage.zoom(by, x, y) { b.ui.moved = true } }
                     .Home => { stage.go_home(); b.ui.moved = false }
                 }
             },
