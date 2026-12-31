@@ -33,9 +33,10 @@ struct Port {
   void print(unsigned v) { printf("%u", v); }
   void print(size_t v) { printf("%zu", v); }
   void print(bool v) { print((int)v); } void print(uint8_t v) { print((int)v); } void print(int8_t v) { print((int)v); } void print(short v) { print((int)v); } void print(uint16_t v) { print((int)v); }
-  void print(int v, int b) { digits(v, b); }
+  void print(int v, int b) { if (b == 10 && v < 0) { putchar('-'); v = -v; } digits(v, b); }
+  void print(unsigned v, int b) { digits(v, b); } void print(size_t v, int b) { digits(v, b); }
   template<class T> void println(T v) { print(v); putchar('\n'); }
-  void println(int v, int b) { digits(v, b); putchar('\n'); }
+  template<class T> void println(T v, int b) { print(v, b); putchar('\n'); }
   void println() { putchar('\n'); }
 };
 static Port Serial;

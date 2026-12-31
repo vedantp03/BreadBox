@@ -28,6 +28,7 @@ priv const TRAP_COUNT: u64 = 32
 priv fn Maker.take_in(mut m: Maker, source: str, mine: bool) fails { Mistake } {
     m.words = split(source)?
     m.mine = mine
+    m.assigned = .None
     if m.words.len() == 1u64 { fail Mistake { line: 1, why: "There is no program yet. It needs void setup() { } and void loop() { }." } }
     m.check_brackets()?
     m.at = 0

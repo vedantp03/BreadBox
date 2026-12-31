@@ -185,8 +185,12 @@ void __unsigned(unsigned value, unsigned base) {
   }
 }
 
-void __number(int value) {
-  if (value < 0) __send('-');
-  __unsigned(abs(value), 10);
+// As on Arduino, only base 10 has a sign.
+void __number(int value, unsigned base) {
+  if (base == 10 && value < 0) {
+    __send('-');
+    value = -value;
+  }
+  __unsigned(value, base);
 }
 "#

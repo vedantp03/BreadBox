@@ -16,115 +16,132 @@ pub fn main() -> u8 {
     }
 }
 
+/// Everything behind the window but the conversation.
+struct Workshop {
+    b: Bench = Bench {}
+    stage: Stage
+    places: Vec<board.Place>
+    pointer: Pointer = Pointer {}
+    shelf: Shelf
+    /// The file it was opened with.
+    path: Option<str> = .None
+    /// Whether time went by, so there may be something new to draw.
+    priv frame: bool = true
+    priv paste: bool = false
+}
+
 priv fn run(path: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost } {
-    let b = Bench {}
-    let stage = Stage.new()
-    let places = board.places()
+    let w = Workshop { stage: Stage.new(), places: board.places(), shelf: Shelf.new(), path: path.clone() }
     let talk = Talk {}
-    b.ui.has_claude = guide.find_claude() is .Some(_)
-    let pointer = Pointer {}
+    w.b.ui.has_claude = guide.find_claude() is .Some(_)
     let r = ui.app.Runner.open<ui.app.Main, view.Msg>()
-    let shelf = Shelf.new()
-    if path is .Some(p) { load(mut b, p) } else {
-        b.ui.code = view.Draft.of(shelf.program() ?? sketch.EXAMPLE.clone())
-        if !app.build(mut b, std.perf.now_ns()) { b.ui.tab = .Code }
+    if w.path is .Some(p) { load(mut w.b, p) } else {
+        w.b.ui.code = view.Draft.of(w.shelf.program() ?? sketch.EXAMPLE.clone())
+        if !app.build(mut w.b, std.perf.now_ns()) { w.b.ui.tab = .Code }
     }
     // A finished file has no text. The example is all there is to begin with then.
-    shelf.last = if b.ui.code.value.is_empty() { sketch.EXAMPLE.clone() } else { b.ui.code.value.clone() }
-    let open = true
-    let frame = true
-    let paste = false
-    while open {
-        if r.window(ui.app.MAIN) is .Some(w) {
-            let size = view.stage_size(w.w, w.h)
-            if frame || !stage.fits(size, w.scale, b.ui.light) {
-                if stage.update(size, w.scale, b.ui.light, std.perf.now_ns()) { show(mut r, stage, mut b.ui) }
-            }
-        }
-        pointer.mark(stage, places, mut b.ui)
-        frame = false
-        let awake = b.ui.run is .Running { .. } || stage.busy || b.ui.answering || talk.busy()
-        open = r.next(
-            mut b,
-            { _, mut sh =>
-                sh.window_with(ui.app.MAIN, "BreadBox", window_spec())
-                if awake { sh.every("frame", std.time.millis(FRAME_MS), .Tick) }
-            },
-            { _, b, mut v => view.draw(b.ui, mut v) },
-            { mut b, move msg, mut _cmds =>
-                match msg {
-                    .Tick => {
-                        let now = std.perf.now_ns()
-                        app.advance(mut b, now)
-                        if talk.listen(mut b, places, now) { shelf.keep(b.ui.code.value) }
-                        if talk.next_stop(now) is .Some(i) {
-                            pointer.go(mut stage, places, i, false)
-                            b.ui.moved = true
-                        }
-                        frame = true
-                    }
-                    .Pause => app.pause(mut b)
-                    .Resume => app.resume(mut b, std.perf.now_ns())
-                    .Restart => if path is .Some(p) && !b.ui.has_code { load(mut b, p) } else { app.restart(mut b, std.perf.now_ns()) }
-                    .Grab => stage.grab()
-                    .Turn { dx, dy } => if stage.turn(dx, dy) { talk.leave_tour(); b.ui.moved = true }
-                    .Nudge { dx, dy } => { talk.leave_tour(); stage.nudge(dx, dy); b.ui.moved = true }
-                    .Zoom { by, x, y } => { if stage.zoom(by, x, y) { b.ui.moved = true } }
-                    .Home => { talk.leave_tour(); stage.go_home(); b.ui.moved = false; pointer.clear() }
-                    .Release { x, y } => if !stage.was_dragged() { talk.leave_tour(); pointer.touch(stage, places, x, y) }
-                    .Show { place } => {
-                        talk.leave_tour()
-                        pointer.go(mut stage, places, place, true)
-                        b.ui.moved = true
-                    }
-                    .Walk { step } => {
-                        talk.leave_tour()
-                        pointer.walk(mut stage, places, step)
-                        b.ui.moved = pointer.is_walking()
-                    }
-                    .Close => { talk.leave_tour(); pointer.clear() }
-                    .Type { text } => b.ui.question = text
-                    .Ask => { let asked = b.ui.question.clone(); talk.ask(mut b, places, asked) }
-                    .AskStarter { index } => talk.ask(mut b, places, view.STARTERS[index])
-                    .Hush => talk.hush(mut b.ui, places)
-                    .Forget => { talk.forget(mut b.ui); pointer.clear() }
-                    .Scroll { to } => b.ui.scroll = to
-                    .Open { tab } => b.ui.tab = tab
-                    .Write { change } => {
-                        b.ui.code.apply_change(change)
-                        if b.ui.code.value == b.ui.running { b.ui.mistake = .None }
-                    }
-                    .Paste => paste = true
-                    .Run => { let _ = app.build(mut b, std.perf.now_ns()); shelf.keep(b.ui.code.value) }
-                    .Example => {
-                        b.ui.code.put(sketch.EXAMPLE)
-                        let _ = app.build(mut b, std.perf.now_ns())
-                        shelf.keep(sketch.EXAMPLE)
-                    }
-                    .Fix => if b.ui.mistake is .Some(m) {
-                        let asked = "My program can't be built. What is wrong in line ${m.line}, and can you fix it?"
-                        b.ui.tab = .Chat
-                        talk.ask(mut b, places, asked)
-                    }
-                    .RunMade { message } => if b.ui.talk[message].made is .Some(made) {
-                        let code = made.code.clone()
-                        b.ui.code.put(code)
-                        let _ = app.build(mut b, std.perf.now_ns())
-                        shelf.keep(code)
-                    }
-                }
-            },
-        )
-        if paste {
-            paste = false
-            let _ = r.with_window(ui.app.MAIN) { mut w => if w.clipboard_read() is .Some(text) { b.ui.code.paste(text) } }
-            r.invalidate(ui.app.MAIN)
-        }
-    }
-    shelf.keep(b.ui.code.value)
+    w.shelf.last = if w.b.ui.code.value.is_empty() { sketch.EXAMPLE.clone() } else { w.b.ui.code.value.clone() }
+    while w.turn(mut talk, mut r) {}
+    w.shelf.keep(w.b.ui.code.value)
     talk.close()
     r.close()
     0u8
+}
+
+/// Draws what is new, and waits for what happens next. False once the window is closed.
+fn Workshop.turn(mut w: Workshop, mut talk: Talk, mut r: ui.app.Runner<ui.app.Main, view.Msg>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost } {
+    if r.window(ui.app.MAIN) is .Some(info) {
+        let size = view.stage_size(info.w, info.h)
+        if w.frame || !w.stage.fits(size, info.scale, w.b.ui.light) {
+            if w.stage.update(size, info.scale, w.b.ui.light, std.perf.now_ns()) {
+                w.pointer.mark(w.stage, w.places, mut w.b.ui)
+                show(mut r, w.stage, mut w.b.ui)
+            }
+        }
+    }
+    w.frame = false
+    let awake = w.b.ui.run is .Running { .. } || w.stage.busy || w.b.ui.answering || talk.busy()
+    let open = r.next(
+        mut w,
+        { _, mut sh =>
+            sh.window_with(ui.app.MAIN, "BreadBox", window_spec())
+            if awake { sh.every("frame", std.time.millis(FRAME_MS), .Tick) }
+        },
+        { _, w, mut v => view.draw(w.b.ui, mut v) },
+        { mut w, move msg, mut _cmds => w.on(mut talk, move msg) },
+    )
+    if w.paste {
+        w.paste = false
+        let _ = r.with_window(ui.app.MAIN) { mut sh => if sh.clipboard_read() is .Some(text) { w.b.ui.code.paste(text) } }
+        r.invalidate(ui.app.MAIN)
+    }
+    open
+}
+
+/// Does what the person asked for, or what is due.
+fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match msg {
+        .Tick => {
+            let now = std.perf.now_ns()
+            app.advance(mut w.b, now)
+            if talk.listen(mut w.b, w.places, now) { w.shelf.keep(w.b.ui.code.value) }
+            if talk.next_stop(now) is .Some(i) {
+                w.pointer.go(mut w.stage, w.places, i, false)
+                w.b.ui.moved = true
+            }
+            w.frame = true
+        }
+        .Pause => app.pause(mut w.b)
+        .Resume => app.resume(mut w.b, std.perf.now_ns())
+        .Restart => if w.path is .Some(p) && w.b.is_file() { load(mut w.b, p) } else { app.restart(mut w.b, std.perf.now_ns()) }
+        .Grab => w.stage.grab()
+        .Turn { dx, dy } => if w.stage.turn(dx, dy) { talk.leave_tour(); w.b.ui.moved = true }
+        .Nudge { dx, dy } => { talk.leave_tour(); w.stage.nudge(dx, dy); w.b.ui.moved = true }
+        .Zoom { by, x, y } => if w.stage.zoom(by, x, y) { talk.leave_tour(); w.b.ui.moved = true }
+        .Home => { talk.leave_tour(); w.stage.go_home(); w.b.ui.moved = false; w.pointer.clear() }
+        .Release { x, y } => if !w.stage.was_dragged() { talk.leave_tour(); w.pointer.touch(w.stage, w.places, x, y) }
+        .Show { place } => {
+            talk.leave_tour()
+            w.pointer.go(mut w.stage, w.places, place, true)
+            w.b.ui.moved = true
+        }
+        .Walk { step } => {
+            talk.leave_tour()
+            w.pointer.walk(mut w.stage, w.places, step)
+            w.b.ui.moved = w.pointer.is_walking()
+        }
+        .Close => { talk.leave_tour(); w.pointer.clear() }
+        .Type { text } => w.b.ui.question = text
+        .Ask => { let asked = w.b.ui.question.clone(); talk.ask(mut w.b, w.places, asked) }
+        .AskStarter { index } => talk.ask(mut w.b, w.places, view.STARTERS[index])
+        .Hush => talk.hush(mut w.b.ui, w.places)
+        .Forget => { talk.forget(mut w.b.ui); w.pointer.clear() }
+        .Scroll { to } => w.b.ui.scroll = to
+        .Open { tab } => w.b.ui.tab = tab
+        .Write { change } => {
+            w.b.ui.code.apply_change(change)
+            if w.b.ui.code.value == w.b.ui.running { w.b.ui.mistake = .None }
+        }
+        .Paste => w.paste = true
+        .Run => { let _ = app.build(mut w.b, std.perf.now_ns()); w.shelf.keep(w.b.ui.code.value) }
+        .Example => {
+            w.b.ui.code.put(sketch.EXAMPLE)
+            let _ = app.build(mut w.b, std.perf.now_ns())
+            w.shelf.keep(sketch.EXAMPLE)
+        }
+        .Fix => if w.b.ui.mistake is .Some(m) {
+            let asked = "My program can't be built. What is wrong in line ${m.line}, and can you fix it?"
+            w.b.ui.tab = .Chat
+            talk.ask(mut w.b, w.places, asked)
+        }
+        .RunMade { message } => if w.b.ui.talk[message].made is .Some(made) {
+            let code = made.code.clone()
+            w.b.ui.code.put(code)
+            let _ = app.build(mut w.b, std.perf.now_ns())
+            w.shelf.keep(code)
+        }
+    }
+    w.pointer.mark(w.stage, w.places, mut w.b.ui)
 }
 
 /// Hands the new picture to the window.

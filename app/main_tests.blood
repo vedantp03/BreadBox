@@ -1,0 +1,154 @@
+/// Runs the real window loop without a screen, and clicks in it.
+namespace app
+
+/// A workshop where nothing is kept and nothing runs yet.
+priv fn workshop(move stage: Stage) -> Workshop { Workshop { stage: move stage, places: board.places(), shelf: Shelf {} } }
+
+/// Where a place is on the stage at the moment.
+priv fn spot(w: Workshop, id: str) -> (f32, f32) {
+    let .Some(i) = board.place_named(w.places, id) else { return (0.0, 0.0) }
+    let .Some((x, y, _)) = w.stage.ring(w.places[i].at, 1.0) else { return (0.0, 0.0) }
+    (x, y)
+}
+
+/// Whether the window shows a card, as it was drawn last.
+priv fn has_card(mut r: ui.app.Runner<ui.app.Main, view.Msg>) -> bool {
+    let .Some(i) = r.find_slot(ui.app.MAIN) else { return false }
+    let found = false
+    let taken = r.take_slot(i)
+    if move taken is .Some(slot) {
+        found = slot.session.scene.rect_of(ui.key("window").child("stage").child("card_layer").child("place").child("card")) is .Some(_)
+        r.restore_slot(i, move slot)
+    }
+    found
+}
+
+/// Tells the window something the way the Mac does, and gives it time to answer.
+priv fn tell(mut w: Workshop, mut talk: Talk, mut r: ui.app.Runner<ui.app.Main, view.Msg>, events: [(u32, i64, i64)]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost } {
+    let window = r.window_handle(ui.app.MAIN)
+    for (kind, a, b) in events { let _ = ui.WindowHost.post_event(window, kind.to_u64(), 0, a, b) }
+    for _i in 0..4u64 { let _ = w.turn(mut talk, mut r) }
+}
+
+/// A click at `(x, y)`. The Mac counts in sixteenths of a point.
+priv fn click_at(x: f32, y: f32) -> Vec<(u32, i64, i64)> {
+    let (a, b) = ((x * 16.0).to_i64(), (y * 16.0).to_i64())
+    [(ui.engine.EV_MOVE, a, b), (ui.engine.EV_DOWN, a, b), (ui.engine.EV_UP, a, b)]
+}
+
+test "a click shows the card and another one takes it away, even while nothing moves" {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        for run in [view.Run.Paused, view.Run.Stopped] {
+            let w = workshop(Stage.new())
+            w.b.ui.run = run
+            let talk = Talk {}
+            defer talk.close()
+            let r = ui.app.Runner.open_headless<ui.app.Main, view.Msg>(.Scale1x)
+            defer r.close()
+            r.set_idle_wait_ms(1)
+            let turns: u64 = 0
+            while (turns < 3u64 || w.stage.busy) && turns < 500u64 { let _ = w.turn(mut talk, mut r); turns += 1u64 }
+            assert !w.stage.busy && !has_card(mut r)
+            let (x, y) = spot(w, "light")
+            tell(mut w, mut talk, mut r, click_at(x, y))
+            assert has_card(mut r)
+            // Beside everything.
+            tell(mut w, mut talk, mut r, click_at(20.0, 300.0))
+            assert !has_card(mut r)
+        }
+    }
+}
+
+/// Listens until the answer points at a place, or for five seconds.
+priv fn hear_a_link(mut t: Talk, mut b: Bench, places: Vec<board.Place>) needs { std.sys.Clock, std.sys.Process } {
+    let end = std.sys.Clock.now() + 5u64 * SECOND
+    while t.tour.is_empty() && std.sys.Clock.now() < end {
+        let _ = t.listen(mut b, places, 0)
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+}
+
+test "once the person looks elsewhere, the rest of an answer doesn't take them away again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let w = workshop(desk())
+        let (x, y) = spot(w, "light")
+        let .Some(usb) = board.place_named(w.places, "usb") else { assert false; return }
+        // The second half of every answer waits until it is let through.
+        let gate = dir.join("gate")?
+        let talk = Talk {}
+        defer talk.close()
+        talk.start(script(dir, "while read -r q; do\nprintf '%s\\n' ${said("[One](chip), ")}\nwhile [ ! -e '$gate' ]; do sleep 0.01; done\nrm '$gate'\nprintf '%s\\n' ${said("[two](usb).")}\necho '{\"type\":\"result\",\"is_error\":false}'\ndone")?, w.places)?
+        let ways: Vec<Vec<view.Msg>> = [
+            [.Grab, .Turn { dx: 30.0, dy: 0.0 }], [.Nudge { dx: 40.0, dy: 0.0 }], [.Zoom { by: 1.2, x, y }], [.Grab, .Release { x, y }], [.Close], [.Home], [.Walk { step: 0 }], [.Show { place: usb }]
+        ]
+        for way in ways {
+            talk.ask(mut w.b, w.places, "Where?")
+            hear_a_link(mut talk, mut w.b, w.places)
+            // Each question begins a new tour.
+            assert talk.next_stop(SECOND) == board.place_named(w.places, "chip")
+            for msg in way { w.on(mut talk, msg.clone()) }
+            std.sys.Fs.write(gate, std.bytes.of_str(""))?
+            hear_out(mut talk, mut w.b, w.places)
+            assert !w.b.ui.answering && words(w.b.ui.talk[w.b.ui.talk.len() - 1u64]) == "One, two."
+            assert talk.next_stop(9u64 * SECOND) is .None && !talk.busy()
+        }
+        // The link that was passed over still leads to its place.
+        w.on(mut talk, .Home)
+        w.on(mut talk, .Show { place: usb })
+        assert w.b.ui.shown == .Some(usb)
+    }
+}
+
+/// Lets the program run for a twentieth of a second.
+priv fn run_on(mut b: Bench) { let from = b.at_ns; advance(mut b, from + 50u64 * MS) }
+
+test "a finished file stays one while a program in text form can't be built" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("own.bin")?
+        // sw s1, 4(zero)
+        std.sys.Fs.write(path, direct_boot([0x0090_2223u32]))?
+        let w = workshop(desk())
+        w.path = .Some(path.clone())
+        let talk = Talk {}
+        defer talk.close()
+        load(mut w.b, path)
+        w.b.ui.code.put(BAD)
+        w.on(mut talk, .Run)
+        assert w.b.ui.mistake is .Some(_)
+        run_on(mut w.b)
+        assert w.b.ui.problem == "The program crashed: it wrote to 0x00000004, where nothing can be written."
+        // Built again in the meantime: lui a1, 0x60000 / li a0, 'h' / sw a0, 0(a1) / j .
+        std.sys.Fs.write(path, direct_boot([0x6000_05B7u32, 0x0680_0513u32, 0x00A5_A023u32, 0x0000_006Fu32]))?
+        w.on(mut talk, .Restart)
+        run_on(mut w.b)
+        assert [l.text.clone() for l in w.b.ui.lines] == ["h"] && w.b.ui.code.value == BAD
+        // From here on the program in text form is what runs.
+        w.b.ui.code.put(SOS)
+        w.on(mut talk, .Run)
+        w.on(mut talk, .Restart)
+        run_on(mut w.b)
+        assert [l.text.clone() for l in w.b.ui.lines] == ["sos"] && w.b.ui.program == "SOS signal"
+    }
+}
+
+test "restart never takes away what was changed in a file that can't be built" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.join("own.ino")?
+        std.sys.Fs.write(path, std.bytes.of_str(BAD))?
+        let w = workshop(desk())
+        w.path = .Some(path.clone())
+        let talk = Talk {}
+        defer talk.close()
+        load(mut w.b, path)
+        assert w.b.ui.run == .Stopped && w.b.ui.code.value == BAD
+        w.b.ui.code.put(SOS)
+        w.on(mut talk, .Restart)
+        assert w.b.ui.code.value == SOS && w.b.ui.running == SOS
+    }
+}

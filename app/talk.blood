@@ -20,6 +20,8 @@ linear struct Talk {
     /// Places the answer points at that haven't been shown yet, and how many it has pointed at in all.
     priv tour: Vec<u64> = []
     priv pointed: u64 = 0
+    /// Whether the person looked at something else since the question. The rest of the answer leaves the view alone.
+    priv left: bool = false
     /// What was said before a program had to be put right. The new words go below it.
     priv earlier: Vec<view.Piece> = []
     priv repairs: u64 = 0
@@ -55,6 +57,7 @@ fn Talk.ask(mut t: Talk, mut b: Bench, places: Vec<board.Place>, asked: str) nee
     t.earlier.clear()
     t.begin_answer()
     t.tour.clear()
+    t.left = false
     t.next_ns = 0
 }
 
@@ -88,6 +91,10 @@ fn Talk.listen(mut t: Talk, mut b: Bench, places: Vec<board.Place>, now_ns: u64)
             .Finished => {
                 let made = t.write_down(mut b.ui, places, true)
                 b.ui.answering = false
+                if t.answer.trim().is_empty() {
+                    t.give_up(mut b.ui)
+                    b.ui.trouble = "Claude didn't answer this time. Asking again usually helps."
+                }
                 if made is .Some(code) { new_program = t.try_out(mut b, code, now_ns) || new_program }
             }
             .Failed { why } => {
@@ -151,7 +158,7 @@ priv fn Talk.write_down(mut t: Talk, mut s: view.State, places: Vec<board.Place>
         let place = board.place_named(places, p.place)
         if place is .Some(i) {
             links += 1u64
-            if links > t.pointed { t.tour.push(i); t.pointed = links }
+            if links > t.pointed { if !t.left { t.tour.push(i) }; t.pointed = links }
         }
         pieces.push(view.Piece { text: p.text.clone(), place })
     }
@@ -174,7 +181,10 @@ fn Talk.next_stop(mut t: Talk, now_ns: u64) -> Option<u64> {
 }
 
 /// The person looks at something else now.
-fn Talk.leave_tour(mut t: Talk) { t.tour.clear() }
+fn Talk.leave_tour(mut t: Talk) {
+    t.tour.clear()
+    t.left = true
+}
 
 /// Stops the answer. What was said of it stays.
 fn Talk.hush(mut t: Talk, mut s: view.State, places: Vec<board.Place>) needs { std.sys.Process } {

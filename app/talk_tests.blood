@@ -223,3 +223,40 @@ test "a program that is stopped halfway never runs" {
         assert stage_of(b, 1) == .Some(.CutOff) && b.ui.running == sketch.EXAMPLE && b.ui.code.value == sketch.EXAMPLE
     }
 }
+
+test "an answer without a word in it says so, and nothing is left waiting" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let places = board.places()
+        let b = Bench {}
+        let t = Talk {}
+        defer t.close()
+        t.start(stand_in(dir, " \n")?, places)?
+        t.ask(mut b, places, "Where?")
+        hear_out(mut t, mut b, places)
+        assert !b.ui.answering && b.ui.talk.len() == 1u64
+        assert b.ui.trouble == "Claude didn't answer this time. Asking again usually helps."
+        // The next question begins without it.
+        t.ask(mut b, places, "Wait")
+        assert b.ui.trouble == ""
+    }
+}
+
+test "a repair that comes back empty ends the repair" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let places = board.places()
+        let b = Bench {}
+        b.ui.code = view.Draft.of(sketch.EXAMPLE)
+        assert app.build(mut b, 0)
+        let t = Talk {}
+        defer t.close()
+        t.start(two_answers(dir, "Here it is.\n```cpp\n$BAD\n```", "")?, places)?
+        t.ask(mut b, places, "SOS please")
+        hear_out(mut t, mut b, places)
+        assert !b.ui.answering && stage_of(b, 1) == .Some(.CutOff) && b.ui.trouble.contains("didn't answer")
+        assert words(b.ui.talk[1]) == "Here it is." && b.ui.running == sketch.EXAMPLE
+    }
+}

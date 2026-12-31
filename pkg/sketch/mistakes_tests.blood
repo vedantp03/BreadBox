@@ -31,6 +31,18 @@ test "the slips a beginner makes point at their own line" {
     for (line, want) in cases { assert told_in_loop(line) == want }
 }
 
+test "an if is an if, however far into the program it stands" {
+    // Every `if` is six words long, so with up to five more in front there is one at every place.
+    for n in 0..6u64 {
+        let code = std.bytes.Bytes.new()
+        for _i in 0..n { code.push_str(";") }
+        code.push_str("void setup() { } void loop() {")
+        for _i in 0..500u64 { code.push_str("if (1) { }\n") }
+        code.push_str("}")
+        assert told(std.text.from_utf8_lossy(code.view_of())) == ""
+    }
+}
+
 test "a missing bracket is told where it was opened" {
     assert told("void setup() {\n  delay(1);\n\nvoid loop() { }") == "1: The { on this line is never closed with a }."
 }

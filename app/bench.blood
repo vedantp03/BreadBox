@@ -66,6 +66,9 @@ fn build(mut b: Bench, now_ns: u64) -> bool {
     true
 }
 
+/// Whether the program is a finished file: the one on the chip or, without one, the one that was asked for.
+fn Bench.is_file(b: Bench) -> bool { if b.file.is_empty() { !b.ui.has_code } else { b.ui.running.is_empty() } }
+
 /// Starts the program from the beginning.
 fn restart(mut b: Bench, now_ns: u64) {
     if b.file.is_empty() { let _ = build(mut b, now_ns); return }
@@ -135,7 +138,7 @@ priv fn move_on(mut s: view.State, mut unfinished: std.bytes.Bytes, mut chip: c3
     if chip.hardware.dimmed(LIGHT_PIN) is .Some(part) { s.light = part }
     if chip.crash is .Some(trap) {
         s.run = .Stopped
-        s.problem = if s.has_code { own_crash(chip) } else { crash_sentence(trap) }
+        s.problem = if s.running.is_empty() { crash_sentence(trap) } else { own_crash(chip) }
         // From here on the pin stays as it is.
         s.light = if chip.hardware.pins.is_high(LIGHT_PIN) { 1.0 } else { 0.0 }
     }
