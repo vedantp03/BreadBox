@@ -1,0 +1,256 @@
+/// From a program's text to the file that goes into the chip's flash.
+namespace sketch
+
+/// Builds a program. What it gives back starts by direct boot, like any other program BreadBox runs.
+pub fn build(source: str) -> Vec<u8> fails { Mistake } {
+    let m = Maker {}
+    // Where direct boot looks for its mark, twice, and then the jump to the start. The table of what to do when
+    // something goes wrong has to be on a 256-byte boundary, and all of it leads to an endless loop.
+    m.put(DIRECT_BOOT)
+    m.put(DIRECT_BOOT)
+    while m.code.len() < TRAPS { m.put(0u32) }
+    for i in 0..TRAP_COUNT { m.put(op_jump(ZERO, ((TRAP_COUNT - i) * 4u64).to_u32())) }
+    m.put(op_jump(ZERO, 0u32))
+    m.take_in(OWN_PROGRAM, false)?
+    m.take_in(source, true)?
+    for name in ["setup", "loop"] {
+        if m.own(name) is .None { fail Mistake { line: m.line(), why: if name == "setup" { "The program needs a function called setup, for what happens once at the start: void setup() { }" } else { "The program needs a function called loop, for what happens over and over: void loop() { }" } } }
+    }
+    m.finish()
+}
+
+priv const DIRECT_BOOT: u32 = 0xAEDB_041D
+/// The table's place, counted in words, and how many jumps it has.
+priv const TRAPS: u64 = 64
+priv const TRAP_COUNT: u64 = 32
+
+/// Builds everything in `source`.
+priv fn Maker.take_in(mut m: Maker, source: str, mine: bool) fails { Mistake } {
+    m.words = split(source)?
+    m.mine = mine
+    if m.words.len() == 1u64 { fail Mistake { line: 1, why: "There is no program yet. It needs void setup() { } and void loop() { }." } }
+    m.check_brackets()?
+    m.at = 0
+    m.find_functions()?
+    m.at = 0
+    while !m.is_end() { m.part()? }
+}
+
+/// The person's own function `name` that takes nothing.
+priv fn Maker.own(m: Maker, name: str) -> Option<u64> { if m.find_function(name, 0u64) is .Some(f) && m.functions[f].mine { .Some(f) } else { .None } }
+
+/// Looks at the brackets first, because one that is missing makes everything after it look wrong.
+priv fn Maker.check_brackets(m: Maker) fails { Mistake } {
+    let open: Vec<u64> = []
+    for i in 0..m.words.len() {
+        let w = m.words[i]
+        if w.kind != .Mark { continue }
+        match w.text {
+            "(" | "[" | "{" => open.push(i)
+            ")" | "]" | "}" => {
+                if open.is_empty() { fail Mistake { line: w.line, why: "There is one ${w.text} too many here." } }
+                let from = m.words[open[open.len() - 1u64]]
+                if from.text == "{" && w.text != "}" { fail Mistake { line: w.line, why: "There is one ${w.text} too many here." } }
+                if closing(from.text) != w.text { fail Mistake { line: from.line, why: "The ${from.text} on this line is never closed with a ${closing(from.text)}." } }
+                open.truncate(open.len() - 1u64)
+            }
+            _ => {}
+        }
+    }
+    if open.is_empty() { return }
+    let from = m.words[open[open.len() - 1u64]]
+    fail Mistake { line: from.line, why: "The ${from.text} on this line is never closed with a ${closing(from.text)}." }
+}
+
+priv fn closing(mark: str) -> str { match mark { "(" => ")", "[" => "]", _ => "}" } }
+
+/// Notes every function, so that one can be used above the place where it is written.
+priv fn Maker.find_functions(mut m: Maker) fails { Mistake } {
+    while !m.is_end() {
+        let line = m.line()
+        if m.take(";") { continue }
+        if m.is_name("enum") {
+            m.at += 1u64
+            if m.is_name("class") { m.at += 1u64 }
+            if m.words[m.at].kind == .Name { m.kinds.push(m.words[m.at].text.clone()) }
+            m.skip_to_semicolon()?
+            continue
+        }
+        if !m.is_type_at(m.at) { fail Mistake { line, why: m.why_not_here() } }
+        let (base, _) = m.type_here()?
+        let gives = Type { base, many: m.take("*") }
+        if m.words[m.at].kind != .Name || !m.then_mark("(") { m.skip_to_semicolon()?; continue }
+        let name = m.new_name()?
+        let takes = [p.ty for p in m.parameters()?]
+        if m.take(";") { continue }
+        if !m.is_mark("{") { fail Mistake { line: m.line_before(), why: "A { is missing here. What $name does goes between { and }." } }
+        for f in m.functions { if f.mine == m.mine && f.name == name && f.takes.len() == takes.len() { fail Mistake { line, why: "There are two functions called $name. The first one is on line ${f.line}." } } }
+        if takes.len() > 8u64 { fail Mistake { line, why: "A function can take up to 8 values." } }
+        m.functions.push(Function { name, gives, takes, mine: m.mine, line })
+        m.skip_brackets()
+    }
+}
+
+/// Why something at the top of a program can't be there.
+priv fn Maker.why_not_here(m: Maker) -> str {
+    let w = m.words[m.at]
+    if w.kind == .Name {
+        if m.unsupported(w.text) is .Some(why) { return why }
+        if m.at + 1u64 < m.words.len() && m.words[m.at + 1u64].kind == .Name { return "There is no kind of value called ${w.text}." }
+    }
+    "${shown(w)} can't be here. What the program does has to be inside a function such as setup or loop, between its { and }."
+}
+
+/// From an open bracket to the word after the one that closes it.
+priv fn Maker.skip_brackets(mut m: Maker) {
+    let inside: u64 = 0
+    while !m.is_end() {
+        if m.is_mark("(") || m.is_mark("[") || m.is_mark("{") { inside += 1u64 }
+        if m.is_mark(")") || m.is_mark("]") || m.is_mark("}") { inside -= 1u64 }
+        m.at += 1u64
+        if inside == 0u64 { return }
+    }
+}
+
+priv fn Maker.skip_to_semicolon(mut m: Maker) fails { Mistake } {
+    let line = m.line()
+    while !m.is_mark(";") {
+        // The next line begins something new, so this one just wasn't finished.
+        if m.is_end() || m.line() != m.line_before() && m.line() != line && m.is_type_at(m.at) { fail Mistake { line: m.line_before(), why: "A ; is missing at the end of this line." } }
+        if m.is_mark("(") || m.is_mark("[") || m.is_mark("{") { m.skip_brackets() } else { m.at += 1u64 }
+    }
+    m.at += 1u64
+}
+
+struct Parameter { name: str, ty: Type, extra: Extra }
+
+/// What a function takes, with the brackets around it.
+priv fn Maker.parameters(mut m: Maker) -> Vec<Parameter> fails { Mistake } {
+    let all: Vec<Parameter> = []
+    m.need("(")?
+    if m.is_name("void") && m.then_mark(")") { m.at += 1u64 }
+    if m.take(")") { return all }
+    loop {
+        if !m.is_type_at(m.at) { fail Mistake { line: m.line(), why: "Every value a function takes needs its kind before its name, such as int count." } }
+        let (base, extra) = m.type_here()?
+        let many = m.take("*")
+        if m.is_mark("&") { fail Mistake { line: m.line(), why: "References, with & before a name, don't work yet." } }
+        // A function that is only announced doesn't have to say what it calls its values.
+        let name = if m.is_mark(",") || m.is_mark(")") { "" } else { m.new_name()? }
+        if m.take("[") {
+            if !m.is_mark("]") { m.at += 1u64 }
+            m.need("]")?
+            many = true
+        }
+        if base == .Void { fail Mistake { line: m.line_before(), why: "A function can't take a void. Say which kind of value it is, such as int." } }
+        all.push(Parameter { name, ty: Type { base, many }, extra })
+        if m.take(")") { return all }
+        m.need(",")?
+    }
+}
+
+/// A function, an enum, or variables for the whole program.
+priv fn Maker.part(mut m: Maker) fails { Mistake } {
+    if m.take(";") { return }
+    if m.is_name("enum") { m.enumeration()?; return }
+    let start = m.at
+    let (base, _) = m.type_here()?
+    let gives = Type { base, many: m.take("*") }
+    if m.words[m.at].kind != .Name || !m.then_mark("(") {
+        m.at = start
+        m.variables(true)?
+        m.need(";")?
+        return
+    }
+    let name = m.new_name()?
+    let takes = m.parameters()?
+    if m.take(";") { return }
+    let .Some(f) = m.find_function(name, takes.len()) else { return }
+    m.in_function = true
+    m.gives = gives
+    m.locals.clear()
+    m.outer = 0
+    let begins = m.open_function()
+    m.functions[f].starts = .Some(begins)
+    for i in 0..takes.len() {
+        let p = takes[i]
+        if p.name.is_empty() { fail Mistake { line: m.line_before(), why: "A value that $name takes has no name." } }
+        for k in 0..i { if takes[k].name == p.name { fail Mistake { line: m.line_before(), why: "Two values that $name takes are called ${p.name}." } } }
+        let spot = m.borrow(4u32)?
+        let (from, distance) = m.reach(spot)
+        m.put(op_store(2u32, A0 + i.to_u32(), from, distance))
+        m.locals.push(Variable { name: p.name.clone(), value: Value { ty: p.ty, held: .There { spot }, fixed: p.extra.fixed && !p.ty.many, fixed_inside: p.extra.fixed } })
+    }
+    m.block()?
+    // A function that forgets to give something back gives a zero.
+    if gives != NO_TYPE { m.put_number(A0, 0u32) }
+    m.close_function(begins)
+    m.locals.clear()
+    m.in_function = false
+}
+
+/// `enum Name { ONE, TWO = 5 };`
+priv fn Maker.enumeration(mut m: Maker) fails { Mistake } {
+    m.at += 1u64
+    if m.is_name("class") { m.at += 1u64 }
+    if m.words[m.at].kind == .Name { m.at += 1u64 }
+    m.need("{")?
+    let next: u32 = 0
+    while !m.is_mark("}") {
+        let line = m.line()
+        let name = m.new_name()?
+        for v in m.shared { if v.name == name { fail Mistake { line, why: "There are two things called $name here." } } }
+        if m.take("=") {
+            let v = m.value()?
+            let .Known { value } = v.held else { fail Mistake { line, why: "$name needs a number that is known already." } }
+            next = value
+        }
+        m.shared.push(Variable { name, value: Value { ty: INT, held: .Known { value: next }, fixed: true } })
+        next = next.wrapping_add(1u32)
+        if !m.is_mark("}") { m.need(",")? }
+    }
+    m.at += 1u64
+    m.need(";")?
+}
+
+/// Adds what runs first, and fills in everything that wasn't known on the way.
+priv fn Maker.finish(mut m: Maker) -> Vec<u8> {
+    let start = m.code.len()
+    m.put_number(SP, RAM_END)
+    m.put_number(T0, CODE + (TRAPS * 4u64).to_u32())
+    m.put(SET_TRAPS)
+    if m.ram_used > 0u32 {
+        // Memory holds anything when the chip starts, and variables begin at zero.
+        m.put_number(T0, RAM)
+        m.put_number(T1, RAM + m.ram_used)
+        m.put(op_store(2u32, ZERO, T0, 0u32))
+        m.put(add_number(T0, T0, 4u32))
+        m.put(op_branch(1u32, T0, T1, 0xFFFF_FFF8u32))
+    }
+    let presets = std.mem.take(mut m.presets)
+    for p in presets {
+        if p.value == 0u32 { continue }
+        m.put_number(A0, p.value)
+        let (from, distance) = m.reach(.Fixed { address: p.address })
+        m.put(op_store(p.base.size_code(), A0, from, distance))
+    }
+    m.call_own("__start", 0u64)
+    let first_steps = std.mem.take(mut m.first_steps)
+    for step in first_steps { m.put(op_jump(RA, distance(m.code.len(), step))) }
+    if m.own("setup") is .Some(f) { m.put_call(f, 0u64) }
+    let again = m.code.len()
+    if m.own("loop") is .Some(f) { m.put_call(f, 0u64) }
+    m.jump_back(again)
+    m.point(2u64, start)
+    for (at, f) in m.calls { if m.functions[f].starts is .Some(goal) { m.code[at] = op_jump(RA, distance(at, goal)) } }
+    let texts = CONSTANTS + (m.code.len() * 4u64).to_u32()
+    for (at, into) in m.text_uses {
+        let (upper, lower) = halves(texts + into)
+        m.code[at] = m.code[at] | upper << 12u32
+        m.code[at + 1u64] = m.code[at + 1u64] | lower << 20u32
+    }
+    let file: Vec<u8> = []
+    for word in m.code { for i in 0..4u32 { file.push((word >> 8u32 * i).to_u8()) } }
+    for byte in m.texts.view_of() { file.push(byte) }
+    file
+}

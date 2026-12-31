@@ -1,0 +1,7 @@
+/// Turns a program written the Arduino way into one an ESP32-C3 can run. No I/O.
+///
+/// It knows the part of the language that a first program needs. What it doesn't know, it says in plain words.
+Package {
+    name: "sketch"
+    caps: []
+}

@@ -1,0 +1,381 @@
+/// Calculations: everything in a program that has a value.
+namespace sketch
+
+/// How deep brackets and blocks can be inside each other. Without an end to it, a strange program could crash BreadBox.
+priv const DEEPEST: u64 = 80
+
+/// How tightly an operator holds on to what is beside it, or 0 if it isn't one between two values.
+priv fn strength(mark: str) -> u64 {
+    match mark {
+        "||" => 1
+        "&&" => 2
+        "|" => 3
+        "^" => 4
+        "&" => 5
+        "==" | "!=" => 6
+        "<" | ">" | "<=" | ">=" => 7
+        "<<" | ">>" => 8
+        "+" | "-" => 9
+        "*" | "/" | "%" => 10
+        _ => 0
+    }
+}
+
+priv fn known(value: u32, ty: Type) -> Value { Value { ty, held: .Known { value } } }
+
+fn Maker.deeper(mut m: Maker) fails { Mistake } {
+    m.depth += 1u64
+    if m.depth > DEEPEST { fail Mistake { line: m.line(), why: "There are too many brackets inside each other here." } }
+}
+
+/// A whole value, with `=` and the like in it.
+fn Maker.value(mut m: Maker) -> Value fails { Mistake } {
+    m.deeper()?
+    let start = m.at
+    let left = m.choice()?
+    let mark = if m.words[m.at].kind == .Mark { m.words[m.at].text.clone() } else { "" }
+    let changes = match mark { "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => true, _ => false }
+    if changes {
+        m.may_change(left, start)?
+        m.at += 1u64
+        left = m.change(left, mark[0..mark.len() - 1u64])?
+        if mark == "=" { m.assigned = .Some(start) }
+    }
+    m.depth -= 1u64
+    left
+}
+
+/// Refuses to change what can't be changed. `start` is where it begins.
+fn Maker.may_change(m: Maker, v: Value, start: u64) fails { Mistake } {
+    let line = m.line_before()
+    if v.held is .List { .. } { fail Mistake { line, why: "A whole list can't be changed at once. Change one of it, such as ${m.words[start].text}[0]." } }
+    if !(v.held is .There { .. } | .Item) {
+        let word = m.words[start].text
+        if v.fixed { fail Mistake { line, why: "$word always has the same value, so it can't be changed." } }
+        fail Mistake { line, why: "Only a variable can be changed, and $word isn't one here." }
+    }
+    if v.fixed { fail Mistake { line, why: "${m.words[start].text} is a const, so it can't be changed." } }
+}
+
+/// `left = value`, or `left op= value`. The new value ends up in a0.
+priv fn Maker.change(mut m: Maker, left: Value, op: str) -> Value fails { Mistake } {
+    let plain = Value { ty: left.ty, held: .Here }
+    let is_item = left.held is .Item
+    if is_item { m.push() }
+    let waiting: Option<u64> = .None
+    if !op.is_empty() {
+        m.fetch(left, A0)?
+        m.push()
+        waiting = .Some(m.code.len())
+    }
+    let line = m.line_before()
+    let right = m.value()?
+    let result = if waiting is .Some(_) { m.combine(op, plain, waiting, right, line)? } else { right }
+    m.fetch_as(result, left.ty)?
+    if is_item {
+        m.pop(T1)
+        m.put(op_store(left.ty.base.size_code(), A0, T1, 0u32))
+    } else if left.held is .There { spot } { m.store(spot) }
+    plain
+}
+
+/// `test ? one : other`.
+priv fn Maker.choice(mut m: Maker) -> Value fails { Mistake } {
+    let question = m.between(1u64)?
+    if !m.is_mark("?") { return question }
+    let start = m.code.len()
+    m.fetch_as(question, BOOL)?
+    m.at += 1u64
+    let to_other = m.put_jump_unless()
+    let one = m.value()?
+    m.fetch(one, A0)?
+    let to_end = m.put_jump()
+    m.land(to_other)
+    m.need(":")?
+    m.deeper()?
+    let other = m.choice()?
+    m.depth -= 1u64
+    if one.ty.many != other.ty.many || one.ty.many && one.ty.base != other.ty.base { fail Mistake { line: m.line_before(), why: "Both sides of the : have to be the same kind of value." } }
+    let ty = if one.ty == other.ty { one.ty } else { joined(one.ty, other.ty) }
+    // With everything known already, there is nothing left to do while it runs.
+    if question.held is .Known { value: t } && one.held is .Known { value: a } && other.held is .Known { value: b } {
+        m.code.truncate(start)
+        return known(if t != 0u32 { a } else { b }, ty)
+    }
+    m.fetch(other, A0)?
+    m.land(to_end)
+    Value { ty, held: .Here }
+}
+
+/// Values with operators between them that hold on at least as tightly as `least`.
+priv fn Maker.between(mut m: Maker, least: u64) -> Value fails { Mistake } {
+    let left = m.single()?
+    loop {
+        let line = m.line()
+        let op = if m.words[m.at].kind == .Mark { m.words[m.at].text.clone() } else { return left }
+        let tight = strength(op)
+        if tight == 0u64 || tight < least { return left }
+        m.at += 1u64
+        if op == "&&" || op == "||" { left = m.both(left, op == "&&", tight)?; continue }
+        let waiting: Option<u64> = .None
+        if !(left.held is .Known { .. }) && !left.ty.many {
+            m.fetch(left, A0)?
+            m.push()
+            left = Value { ty: left.ty, held: .Here }
+            waiting = .Some(m.code.len())
+        }
+        let right = m.between(tight + 1u64)?
+        left = m.combine(op, left, waiting, right, line)?
+    }
+}
+
+/// `left && right`, or `left || right`. The right one is only worked out when it matters.
+priv fn Maker.both(mut m: Maker, left: Value, is_and: bool, tight: u64) -> Value fails { Mistake } {
+    let start = m.code.len()
+    m.fetch_as(left, BOOL)?
+    // For `||` it is the other way round: what is true already needs no more.
+    if !is_and { m.put_not() }
+    let to_end = m.put_jump_unless()
+    let right = m.between(tight + 1u64)?
+    if left.held is .Known { value: a } && right.held is .Known { value: b } {
+        m.code.truncate(start)
+        let yes = if is_and { a != 0u32 && b != 0u32 } else { a != 0u32 || b != 0u32 }
+        return known(if yes { 1u32 } else { 0u32 }, BOOL)
+    }
+    m.fetch_as(right, BOOL)?
+    if !is_and { m.put_not() }
+    m.land(to_end)
+    if !is_and { m.put_not() }
+    Value { ty: BOOL, held: .Here }
+}
+
+/// Works out `left op right`. If the left one isn't known already, it waits on the stack, and `waiting` is where
+/// the code went on after that.
+priv fn Maker.combine(mut m: Maker, op: str, left: Value, waiting: Option<u64>, right: Value, line: u64) -> Value fails { Mistake } {
+    if left.held is .Nothing || right.held is .Nothing { fail Mistake { line, why: "This function gives nothing back, so there is no value to use here." } }
+    if left.ty.many || right.ty.many {
+        if op == "+" { fail Mistake { line, why: "Text can't be joined with +. Print the parts one after the other, with Serial.print for the first ones and Serial.println for the last." } }
+        fail Mistake { line, why: "Lists and text can't be used with $op. Use one of it, such as text[0]." }
+    }
+    let ty = if op == "<<" || op == ">>" { joined(left.ty, INT) } else { joined(left.ty, right.ty) }
+    let gives = if strength(op) == 6u64 || strength(op) == 7u64 { BOOL } else { ty }
+    if right.held is .Known { value: b } {
+        if b == 0u32 && (op == "/" || op == "%") { fail Mistake { line, why: "Nothing can be divided by zero." } }
+        if left.held is .Known { value: a } && fold(op, ty.base == .Int, a, b) is .Some(value) { return known(value, gives) }
+    }
+    if waiting is .Some(at) {
+        // Often the right one needed no code, and then the left one is still in a0 and doesn't have to wait.
+        if m.code.len() == at {
+            m.code.truncate(at - 2u64)
+            m.fetch(right, A1)?
+        } else {
+            m.fetch(right, A1)?
+            m.pop(A0)
+        }
+    } else {
+        m.fetch(right, A1)?
+        m.fetch(left, A0)?
+    }
+    m.operate(op, ty.base == .Int)
+    Value { ty: gives, held: .Here }
+}
+
+/// a0 = a0 op a1.
+priv fn Maker.operate(mut m: Maker, op: str, signed: bool) {
+    let less = if signed { 2u32 } else { 3u32 }
+    match op {
+        "+" => m.put(op_r(0u32, A1, A0, 0u32, A0))
+        "-" => m.put(op_r(0x20u32, A1, A0, 0u32, A0))
+        "*" => m.put(op_r(1u32, A1, A0, 0u32, A0))
+        "/" => m.put(op_r(1u32, A1, A0, if signed { 4u32 } else { 5u32 }, A0))
+        "%" => m.put(op_r(1u32, A1, A0, if signed { 6u32 } else { 7u32 }, A0))
+        "&" => m.put(op_r(0u32, A1, A0, 7u32, A0))
+        "|" => m.put(op_r(0u32, A1, A0, 6u32, A0))
+        "^" => m.put(op_r(0u32, A1, A0, 4u32, A0))
+        "<<" => m.put(op_r(0u32, A1, A0, 1u32, A0))
+        ">>" => m.put(op_r(if signed { 0x20u32 } else { 0u32 }, A1, A0, 5u32, A0))
+        "<" => m.put(op_r(0u32, A1, A0, less, A0))
+        ">" => m.put(op_r(0u32, A0, A1, less, A0))
+        "<=" => { m.put(op_r(0u32, A0, A1, less, A0)); m.put_not() }
+        ">=" => { m.put(op_r(0u32, A1, A0, less, A0)); m.put_not() }
+        "==" => { m.put(op_r(0x20u32, A1, A0, 0u32, A0)); m.put(op_i(1u32, A0, 3u32, A0, 0x13u32)) }
+        "!=" => { m.put(op_r(0x20u32, A1, A0, 0u32, A0)); m.put(op_r(0u32, A0, ZERO, 3u32, A0)) }
+        _ => {}
+    }
+}
+
+/// Turns 1 in a0 into 0, and 0 into 1.
+priv fn Maker.put_not(mut m: Maker) { m.put(op_i(1u32, A0, 4u32, A0, 0x13u32)) }
+
+/// One value, with what stands right before and after it.
+priv fn Maker.single(mut m: Maker) -> Value fails { Mistake } {
+    m.deeper()?
+    let v = m.before_it()?
+    m.depth -= 1u64
+    v
+}
+
+priv fn Maker.before_it(mut m: Maker) -> Value fails { Mistake } {
+    let line = m.line()
+    if m.is_mark("++") || m.is_mark("--") {
+        let by = if m.is_mark("++") { 1u32 } else { 0xFFFu32 }
+        m.at += 1u64
+        let start = m.at
+        let v = m.single()?
+        m.may_change(v, start)?
+        return m.count(v, by, true)?
+    }
+    if m.is_mark("-") || m.is_mark("+") || m.is_mark("!") || m.is_mark("~") {
+        let op = m.words[m.at].text.clone()
+        m.at += 1u64
+        let v = m.single()?
+        if v.ty.many || v.held is .Nothing { fail Mistake { line, why: "$op needs a number after it." } }
+        let ty = if op == "!" { BOOL } else { joined(v.ty, INT) }
+        if v.held is .Known { value } {
+            return known(match op {
+                "-" => value.wrapping_neg()
+                "~" => value ^ 0xFFFF_FFFFu32
+                "!" => if value == 0u32 { 1u32 } else { 0u32 }
+                _ => value
+            }, ty)
+        }
+        m.fetch(v, A0)?
+        match op {
+            "-" => m.put(op_r(0x20u32, A0, ZERO, 0u32, A0))
+            "~" => m.put(op_i(0xFFFu32, A0, 4u32, A0, 0x13u32))
+            "!" => m.put(op_i(1u32, A0, 3u32, A0, 0x13u32))
+            _ => {}
+        }
+        return Value { ty, held: .Here }
+    }
+    if m.is_mark("&") || m.is_mark("*") { fail Mistake { line, why: "Pointers, with & or * before a name, don't work yet." } }
+    if m.is_mark("(") && m.at + 1u64 < m.words.len() && m.is_type_at(m.at + 1u64) {
+        m.at += 1u64
+        let (base, _) = m.type_here()?
+        if m.is_mark("*") { fail Mistake { line, why: "Pointers don't work yet." } }
+        m.need(")")?
+        let v = m.single()?
+        return m.turned_into(v, base)?
+    }
+    let start = m.at
+    let v = m.name_or_number()?
+    loop {
+        if m.is_mark("[") { v = m.one_of(v, start)?; continue }
+        if m.is_mark("++") || m.is_mark("--") {
+            m.may_change(v, start)?
+            let by = if m.is_mark("++") { 1u32 } else { 0xFFFu32 }
+            m.at += 1u64
+            v = m.count(v, by, false)?
+            continue
+        }
+        if m.is_mark(".") || m.is_mark("->") { fail Mistake { line: m.line(), why: "${shown(m.words[m.at - 1u64])} has nothing inside it that a . could reach. Only Serial does." } }
+        return v
+    }
+}
+
+/// `v` as another kind of value.
+priv fn Maker.turned_into(mut m: Maker, v: Value, base: Base) -> Value fails { Mistake } {
+    let to = Type { base }
+    if base == .Void { return Value { ty: NO_TYPE, held: .Nothing } }
+    if v.held is .Known { value } && !v.ty.many { return known(narrow(value, base), to) }
+    m.fetch_as(v, to)?
+    Value { ty: to, held: .Here }
+}
+
+/// Adds `by` to a variable. What it gives is the new value if the sign was `before` the name, and the old one if not.
+priv fn Maker.count(mut m: Maker, v: Value, by: u32, before: bool) -> Value fails { Mistake } {
+    if v.ty.many { fail Mistake { line: m.line_before(), why: "Only a number can be counted up or down." } }
+    let gives = Value { ty: v.ty, held: .Here }
+    let is_item = v.held is .Item
+    if is_item { m.put(copy(T1, A0)); m.put(load_item(v.ty.base, A0, T1)) } else { m.fetch(v, A0)? }
+    if !before { m.push() }
+    m.put(add_number(A0, A0, by))
+    m.put_narrow(INT, v.ty.base)
+    if is_item { m.put(op_store(v.ty.base.size_code(), A0, T1, 0u32)) } else if v.held is .There { spot } { m.store(spot) }
+    if !before { m.pop(A0) }
+    gives
+}
+
+/// `v[number]`.
+priv fn Maker.one_of(mut m: Maker, v: Value, start: u64) -> Value fails { Mistake } {
+    let line = m.line()
+    if !v.ty.many { fail Mistake { line, why: "${m.words[start].text} isn't a list, so [ ] can't be used with it." } }
+    m.at += 1u64
+    let waits = v.held is .Here
+    if waits { m.push() }
+    let index = m.value()?
+    m.need("]")?
+    let n = if m.words[start].kind == .Name { m.length_of(m.words[start].text) } else { 0u32 }
+    if index.held is .Known { value } && n > 0u32 && value >= n {
+        fail Mistake { line, why: if n == 1u32 { "${m.words[start].text} only holds one value, and counting starts at 0, so the only one is [0]." } else { "${m.words[start].text} holds $n values, and counting starts at 0, so the last one is [${n - 1u32}]." } }
+    }
+    m.fetch_as(index, INT)?
+    if v.ty.base.size() > 1u32 { m.put(op_i(v.ty.base.size_code(), A0, 1u32, A0, 0x13u32)) }
+    if waits { m.pop(T1) } else { m.fetch(v, T1)? }
+    m.put(op_r(0u32, T1, A0, 0u32, A0))
+    Value { ty: Type { base: v.ty.base }, held: .Item, fixed: v.fixed_inside }
+}
+
+priv fn Maker.name_or_number(mut m: Maker) -> Value fails { Mistake } {
+    let line = m.line()
+    match m.words[m.at].kind {
+        .Number { value, unsigned } => { m.at += 1u64; return known(value, if unsigned { UNSIGNED } else { INT }) }
+        .Letter { value } => { m.at += 1u64; return known(value.to_u32(), CHAR) }
+        .Text => {
+            let at = m.texts.len().to_u32()
+            // Texts right after each other are one.
+            while m.words[m.at].kind == .Text { m.texts.push_str(m.words[m.at].text); m.at += 1u64 }
+            m.texts.push_byte(0u8)
+            return Value { ty: TEXT, held: .Quoted { at }, fixed: true, fixed_inside: true }
+        }
+        .End => fail Mistake { line: m.line_before(), why: "The program ends in the middle of something." }
+        .Mark => {
+            if m.take("(") {
+                let v = m.value()?
+                m.need(")")?
+                return v
+            }
+            let before = m.at > 0u64 && m.line_before() != line
+            if before { fail Mistake { line: m.line_before(), why: "Something is missing after ${m.shown_before()}." } }
+            fail Mistake { line, why: "There is a ${m.words[m.at].text} where a value should be." }
+        }
+        .Name => {}
+    }
+    if m.is_type_at(m.at) {
+        // `int(x)` is another way to write `(int)x`.
+        let (base, _) = m.type_here()?
+        if !m.take("(") { fail Mistake { line, why: "A new variable can't begin here." } }
+        let v = m.value()?
+        m.need(")")?
+        return m.turned_into(v, base)?
+    }
+    let name = m.words[m.at].text.clone()
+    m.at += 1u64
+    if m.is_mark("(") { return m.call(name, line)? }
+    if name == "Serial" {
+        if m.is_mark(".") { return m.serial(line)? }
+        // `while (!Serial)` waits for the port, and here it is always ready.
+        return known(1u32, BOOL)
+    }
+    if m.find_variable(name) is .Some(v) { return v }
+    if word_for(name) is .Some(v) { return v }
+    if m.unsupported(name) is .Some(why) { fail Mistake { line, why } }
+    fail Mistake { line, why: m.unknown(name, false) }
+}
+
+/// What the language itself has names for.
+priv fn word_for(name: str) -> Option<Value> {
+    match name {
+        "true" => .Some(known(1u32, BOOL))
+        "false" => .Some(known(0u32, BOOL))
+        "HIGH" => .Some(known(1u32, INT))
+        "LOW" => .Some(known(0u32, INT))
+        // The numbers that the ESP32's own Arduino files give these.
+        "OUTPUT" => .Some(known(3u32, INT))
+        "DEC" => .Some(known(10u32, INT))
+        "HEX" => .Some(known(16u32, INT))
+        "OCT" => .Some(known(8u32, INT))
+        "BIN" => .Some(known(2u32, INT))
+        _ => .None
+    }
+}

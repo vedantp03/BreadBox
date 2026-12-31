@@ -1,0 +1,316 @@
+/// What is known about a program while it is being built, and how values get in and out of the chip's registers.
+///
+/// Every value that is worked out ends up in a0. While the other half of a calculation is worked out, the first
+/// one waits on the stack. That is slower than what a real compiler does, and easy to get right.
+namespace sketch
+
+/// Where a variable is.
+@derive(Copy)
+enum Spot {
+    Fixed { address: u32 }
+    /// This far below where the function's own memory begins.
+    Frame { below: u32 }
+}
+
+/// Where a value is at the moment.
+@derive(Copy)
+enum Held {
+    /// Known already, so there is no code for it.
+    Known { value: u32 }
+    Here
+    /// Still in its variable.
+    There { spot: Spot }
+    /// A list. Its value is where it begins.
+    List { spot: Spot }
+    /// One of a list. Where it is, is in a0.
+    Item
+    /// Text in the program itself, this far into all of it.
+    Quoted { at: u32 }
+    Nothing
+}
+
+/// `fixed` can't be changed by the program, and with `fixed_inside` what is in the list or text can't be.
+@derive(Copy)
+struct Value { ty: Type, held: Held, fixed: bool = false, fixed_inside: bool = false }
+
+struct Variable { name: str, value: Value, length: u32 = 0 }
+
+struct Function { name: str, gives: Type, takes: Vec<Type>, mine: bool, line: u64, starts: Option<u64> = .None }
+
+/// A jump that has to be pointed at something later.
+struct Loop { breaks: Vec<u64> = [], continues: Vec<u64> = [], is_switch: bool = false }
+
+/// A variable that has this value before the program starts.
+@derive(Copy)
+struct Preset { address: u32, base: Base, value: u32 }
+
+/// The program's variables begin here. The rest of the memory up to `RAM_END` is for functions.
+priv const RAM: u32 = 0x3FC8_0000
+priv const RAM_END: u32 = 0x3FCD_0000
+priv const MOST_VARIABLES: u32 = 200_000
+priv const MOST_LOCAL: u32 = 40_000
+/// Where the chip sees the program's instructions, and where it sees what it only reads.
+priv const CODE: u32 = 0x4200_0000
+priv const CONSTANTS: u32 = 0x3C00_0000
+
+struct Maker {
+    words: Vec<Word> = []
+    at: u64 = 0
+    /// The file so far, from its first byte.
+    code: Vec<u32> = []
+    texts: std.bytes.Bytes = std.bytes.Bytes.new()
+    text_uses: Vec<(u64, u32)> = []
+    functions: Vec<Function> = []
+    calls: Vec<(u64, u64)> = []
+    /// Whether the words are the person's own, and not BreadBox's.
+    mine: bool = false
+    kinds: Vec<str> = []
+    shared: Vec<Variable> = []
+    locals: Vec<Variable> = []
+    /// How many of `locals` belong to the blocks around the one being built.
+    outer: u64 = 0
+    presets: Vec<Preset> = []
+    /// Code that gives variables a value that has to be worked out first.
+    first_steps: Vec<u64> = []
+    ram_used: u32 = 0
+    frame: u32 = 0
+    frame_most: u32 = 0
+    /// The function being built: what it gives back, and the jumps to its end.
+    gives: Type = NO_TYPE
+    returns: Vec<u64> = []
+    in_function: bool = false
+    loops: Vec<Loop> = []
+    depth: u64 = 0
+    /// Where the last plain `=` began, to notice one that should have been `==`.
+    assigned: Option<u64> = .None
+}
+
+// Reading words.
+
+fn Maker.line(m: Maker) -> u64 { m.words[m.at].line }
+
+/// The line of the word before, which is where something is missing.
+fn Maker.line_before(m: Maker) -> u64 { if m.at == 0u64 { m.line() } else { m.words[m.at - 1u64].line } }
+
+fn Maker.is_mark(m: Maker, mark: str) -> bool { m.words[m.at].kind == .Mark && m.words[m.at].text == mark }
+
+fn Maker.is_name(m: Maker, name: str) -> bool { m.words[m.at].kind == .Name && m.words[m.at].text == name }
+
+fn Maker.is_end(m: Maker) -> bool { m.words[m.at].kind == .End }
+
+/// Whether the word after this one is `mark`.
+fn Maker.then_mark(m: Maker, mark: str) -> bool { m.at + 1u64 < m.words.len() && m.words[m.at + 1u64].kind == .Mark && m.words[m.at + 1u64].text == mark }
+
+fn Maker.take(mut m: Maker, mark: str) -> bool {
+    if !m.is_mark(mark) { return false }
+    m.at += 1u64
+    true
+}
+
+fn Maker.need(mut m: Maker, mark: str) fails { Mistake } {
+    if m.take(mark) { return }
+    if mark == ";" { fail Mistake { line: m.line_before(), why: "A ; is missing at the end of this line." } }
+    fail Mistake { line: m.line_before(), why: "A $mark is missing after ${m.shown_before()}." }
+}
+
+/// The word before, as it is written in the program.
+fn Maker.shown_before(m: Maker) -> str { if m.at == 0u64 { "the start" } else { shown(m.words[m.at - 1u64]) } }
+
+priv fn shown(w: Word) -> str {
+    match w.kind {
+        .End => "the end of the program"
+        .Text => "\"${w.text}\""
+        _ => w.text.clone()
+    }
+}
+
+// Writing instructions.
+
+fn Maker.put(mut m: Maker, word: u32) { m.code.push(word) }
+
+fn Maker.put_number(mut m: Maker, rd: u32, value: u32) {
+    let (upper, lower) = halves(value)
+    if upper & 0xF_FFFFu32 == 0u32 { m.put(add_number(rd, ZERO, lower)); return }
+    m.put(op_upper(rd, upper))
+    if lower != 0u32 { m.put(add_number(rd, rd, lower)) }
+}
+
+/// A jump whose goal isn't known yet.
+fn Maker.put_jump(mut m: Maker) -> u64 { m.put(0u32); m.code.len() - 1u64 }
+
+fn Maker.point(mut m: Maker, jump: u64, goal: u64) { m.code[jump] = op_jump(ZERO, distance(jump, goal)) }
+
+/// Points a jump at what comes next.
+fn Maker.land(mut m: Maker, jump: u64) { m.point(jump, m.code.len()) }
+
+@overflow(wrap) priv fn distance(from: u64, to: u64) -> u32 { (to.to_u32() - from.to_u32()) * 4u32 }
+
+fn Maker.jump_back(mut m: Maker, goal: u64) { let jump = m.put_jump(); m.point(jump, goal) }
+
+/// A jump that is taken when a0 is zero. A branch only reaches a little way, so it steps over a jump that doesn't.
+fn Maker.put_jump_unless(mut m: Maker) -> u64 { m.put(op_branch(1u32, A0, ZERO, 8u32)); m.put_jump() }
+
+fn Maker.push(mut m: Maker) {
+    m.put(add_number(SP, SP, 0xFFCu32))
+    m.put(op_store(2u32, A0, SP, 0u32))
+}
+
+fn Maker.pop(mut m: Maker, rd: u32) {
+    m.put(load_word(rd, SP, 0u32))
+    m.put(add_number(SP, SP, 4u32))
+}
+
+/// Puts where `spot` is in `rd`.
+fn Maker.put_address(mut m: Maker, rd: u32, spot: Spot) {
+    match spot {
+        .Fixed { address } => m.put_number(rd, address)
+        .Frame { below } => {
+            if below <= 2048u32 { m.put(add_number(rd, S0, below.wrapping_neg())); return }
+            m.put_number(rd, below.wrapping_neg())
+            m.put(op_r(0u32, S0, rd, 0u32, rd))
+        }
+    }
+}
+
+/// A register and a distance from it that together are where `spot` is.
+fn Maker.reach(mut m: Maker, spot: Spot) -> (u32, u32) {
+    match spot {
+        .Frame { below } if below <= 2048u32 => (S0, below.wrapping_neg())
+        .Fixed { address } => {
+            let (upper, lower) = halves(address)
+            m.put(op_upper(T2, upper))
+            (T2, lower)
+        }
+        .Frame { .. } => { m.put_address(T2, spot); (T2, 0u32) }
+    }
+}
+
+/// One of a list, from where `rs1` says.
+priv fn load_item(b: Base, rd: u32, rs1: u32) -> u32 {
+    let kind = b.size_code() | (if b.is_signed() || b.size() == 4u32 { 0u32 } else { 4u32 })
+    op_i(0u32, rs1, kind, rd, 0x03u32)
+}
+
+/// Puts a value in `rd`. One that is an `.Item` or `.Here` has to be the last thing that was worked out.
+fn Maker.fetch(mut m: Maker, v: Value, rd: u32) fails { Mistake } {
+    match v.held {
+        .Known { value } => m.put_number(rd, value)
+        .Here => if rd != A0 { m.put(copy(rd, A0)) }
+        .There { spot } => { let (base, by) = m.reach(spot); m.put(load_word(rd, base, by)) }
+        .List { spot } => m.put_address(rd, spot)
+        .Item => m.put(load_item(v.ty.base, rd, A0))
+        .Quoted { at } => {
+            m.text_uses.push((m.code.len(), at))
+            m.put(op_upper(rd, 0u32))
+            m.put(add_number(rd, rd, 0u32))
+        }
+        .Nothing => fail Mistake { line: m.line_before(), why: "This function gives nothing back, so there is no value to use here." }
+    }
+}
+
+/// Cuts a0 down to what fits `to`.
+fn Maker.put_narrow(mut m: Maker, from: Type, to: Base) {
+    if from.base == to { return }
+    match to {
+        // Zero stays zero, and everything else becomes one.
+        .Bool => m.put(op_r(0u32, A0, ZERO, 3u32, A0))
+        .Char | .Byte => if !(from.base is .Bool | .Char | .Byte) { m.put(op_i(0xFFu32, A0, 7u32, A0, 0x13u32)) }
+        .Tiny => m.put_shifts(24u32, true)
+        .Short => m.put_shifts(16u32, true)
+        .UShort => m.put_shifts(16u32, false)
+        .Void | .Int | .Unsigned => {}
+    }
+}
+
+fn Maker.put_shifts(mut m: Maker, by: u32, signed: bool) {
+    m.put(op_i(by, A0, 1u32, A0, 0x13u32))
+    m.put(op_i(by | (if signed { 0x400u32 } else { 0u32 }), A0, 5u32, A0, 0x13u32))
+}
+
+/// Puts `v` in a0 as a `to`.
+fn Maker.fetch_as(mut m: Maker, v: Value, to: Type) fails { Mistake } {
+    let line = m.line_before()
+    if v.held is .Nothing { m.fetch(v, A0)? }
+    if v.ty.many != to.many {
+        fail Mistake { line, why: if v.ty == TEXT { "Text can't be used as a number here." } else if v.ty.many { "This is a whole list. Pick one of it with a number in square brackets, such as [0]." } else if to == TEXT { "This has to be text in double quotes, not a number." } else { "This has to be a list, not one number." } }
+    }
+    if v.ty.many && v.ty.base != to.base { fail Mistake { line, why: "This list holds another kind of value than the function expects." } }
+    if v.held is .Known { value } && !to.many { m.put_number(A0, narrow(value, to.base)); return }
+    m.fetch(v, A0)?
+    if !to.many { m.put_narrow(v.ty, to.base) }
+}
+
+fn Maker.store(mut m: Maker, spot: Spot) {
+    let (base, by) = m.reach(spot)
+    m.put(op_store(2u32, A0, base, by))
+}
+
+// Variables.
+
+/// Room for `bytes` that stays for as long as the program runs.
+fn Maker.keep(mut m: Maker, bytes: u32) -> Spot fails { Mistake } {
+    let address = RAM + m.ram_used
+    if bytes > MOST_VARIABLES || m.ram_used + bytes > MOST_VARIABLES { fail Mistake { line: m.line_before(), why: "The program's variables need more memory than the chip has." } }
+    m.ram_used += bytes + 3u32 & 0xFFFF_FFFCu32
+    .Fixed { address }
+}
+
+/// Room for `bytes` until the block ends.
+fn Maker.borrow(mut m: Maker, bytes: u32) -> Spot fails { Mistake } {
+    if bytes > MOST_LOCAL || m.frame + bytes > MOST_LOCAL { fail Mistake { line: m.line_before(), why: "This needs too much memory inside a function. Put large lists at the top of the program, outside of any function." } }
+    m.frame += bytes + 3u32 & 0xFFFF_FFFCu32
+    m.frame_most = std.num.max(m.frame_most, m.frame)
+    .Frame { below: m.frame }
+}
+
+fn Maker.find_variable(m: Maker, name: str) -> Option<Value> {
+    for i in 0..m.locals.len() { let v = m.locals[m.locals.len() - 1u64 - i]; if v.name == name { return .Some(v.value) } }
+    for i in 0..m.shared.len() { let v = m.shared[m.shared.len() - 1u64 - i]; if v.name == name { return .Some(v.value) } }
+    .None
+}
+
+/// How many a list holds, or 0 if `name` isn't one.
+fn Maker.length_of(m: Maker, name: str) -> u32 {
+    for i in 0..m.locals.len() { let v = m.locals[m.locals.len() - 1u64 - i]; if v.name == name { return v.length } }
+    for i in 0..m.shared.len() { let v = m.shared[m.shared.len() - 1u64 - i]; if v.name == name { return v.length } }
+    0u32
+}
+
+// Functions. The person's own come before BreadBox's with the same name.
+
+fn Maker.find_function(m: Maker, name: str, count: u64) -> Option<u64> {
+    for i in 0..m.functions.len() {
+        let k = m.functions.len() - 1u64 - i
+        if m.functions[k].name == name && m.functions[k].takes.len() == count { return .Some(k) }
+    }
+    .None
+}
+
+/// Begins a function's code. Its memory is only known at the end, so the number for it is filled in there.
+fn Maker.open_function(mut m: Maker) -> u64 {
+    let start = m.code.len()
+    m.frame = 0
+    m.frame_most = 0
+    m.returns.clear()
+    m.put(add_number(SP, SP, 0xFF8u32))
+    m.put(op_store(2u32, RA, SP, 4u32))
+    m.put(op_store(2u32, S0, SP, 0u32))
+    m.put(copy(S0, SP))
+    m.put(op_upper(T0, 0u32))
+    m.put(add_number(T0, T0, 0u32))
+    m.put(op_r(0x20u32, T0, SP, 0u32, SP))
+    start
+}
+
+fn Maker.close_function(mut m: Maker, start: u64) {
+    let (upper, lower) = halves(m.frame_most)
+    m.code[start + 4u64] = op_upper(T0, upper)
+    m.code[start + 5u64] = add_number(T0, T0, lower)
+    let jumps = std.mem.take(mut m.returns)
+    for jump in jumps { m.land(jump) }
+    m.put(copy(SP, S0))
+    m.put(load_word(RA, SP, 4u32))
+    m.put(load_word(S0, SP, 0u32))
+    m.put(add_number(SP, SP, 8u32))
+    m.put(RETURN)
+}

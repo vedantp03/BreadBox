@@ -1,0 +1,75 @@
+/// What someone reads when their program has a mistake in it: the right line, and words that help.
+namespace sketch
+
+priv const REST: str = "\nvoid setup() { }\nvoid loop() { }"
+
+/// The mistake in a program, as "line: why", or "" if it can be built.
+priv fn told(source: str) -> str {
+    let _file: Vec<u8> = build(source) catch { Mistake { line, why } => return "$line: $why" }
+    ""
+}
+
+/// The mistake in `line`, written as line 2 of `loop`.
+priv fn told_in_loop(line: str) -> str { told("void setup() { } void loop() { int x = 1;\n$line\n}") }
+
+test "the program BreadBox begins with has no mistake" { assert told(EXAMPLE) == "" }
+
+test "the slips a beginner makes point at their own line" {
+    let cases = [
+        ("delay(500)", "2: A ; is missing at the end of this line.")
+        ("int y = x", "2: A ; is missing at the end of this line.")
+        ("if (x = 2) { }", "2: A single = puts a value into a variable. To compare two values, use ==.")
+        ("if (x == 2); { }", "2: The ; right after the brackets ends this if, so it would do nothing. Take the ; away.")
+        ("else { }", "2: This else has no if before it. Maybe there is a ; or a } too many above.")
+        ("delay(500));", "2: There is one ) too many here.")
+        ("delay(500;", "2: The ( on this line is never closed with a ).")
+        ("for (int i = 0, i < 3, i++) { }", "2: A for needs three parts with a ; between them, such as for (int i = 0; i < 3; i++).")
+        ("int a[-1];", "2: A list needs room for at least one value.")
+        ("break;", "2: break only works inside a loop or a switch.")
+        ("return 5;", "2: This function is void, so it gives nothing back. Write only return; here.")
+    ]
+    for (line, want) in cases { assert told_in_loop(line) == want }
+}
+
+test "a missing bracket is told where it was opened" {
+    assert told("void setup() {\n  delay(1);\n\nvoid loop() { }") == "1: The { on this line is never closed with a }."
+}
+
+test "a misspelt name comes with the right one" {
+    for (line, right) in [("digitalwrite(4, HIGH);", "digitalWrite"), ("dely(500);", "delay"), ("Serial.prinln(1);", "println"), ("digitalWrite(4, HIHG);", "HIGH")] {
+        let why = told_in_loop(line)
+        assert why.starts_with("2: ") && why.contains("Did you mean $right?")
+    }
+}
+
+test "what doesn't work yet says so, and what to use instead" {
+    let cases = [
+        ("float y = 0.5;", "whole numbers"), ("String s = \"hi\";", "const char*"), ("x = 0.5;", "whole numbers"), ("Serial.printf(\"%d\", x);", "Serial.print")
+        ("Serial.read();", "Nothing can be sent"), ("x = analogRead(0);", "sensors"), ("pinMode(9, INPUT_PULLUP);", "OUTPUT"), ("digitalWrite(LED_BUILTIN, HIGH);", "pin 4")
+    ]
+    for (line, words) in cases {
+        let why = told_in_loop(line)
+        assert why.starts_with("2: ") && why.contains(words)
+    }
+    assert told("#include <WiFi.h>$REST").starts_with("1: ")
+}
+
+test "a program needs both of its parts" {
+    assert told("void loop() { }").contains("setup") && told("void setup() { }").contains("loop")
+    assert told("").contains("There is no program yet")
+    assert told("  \n// only a comment\n").contains("There is no program yet")
+}
+
+test "numbers that can never work are found before the program runs" {
+    for line in ["x = 5 / 0;", "x %= 0;", "int a[3]; a[3] = 1;", "int a[-1];"] { assert told_in_loop(line).starts_with("2: ") }
+    assert told("int a[4000000];$REST").contains("memory") && told("int a[60000]; int b[60000];$REST").contains("more memory than the chip has")
+}
+
+test "no text at all makes the compiler stop without an answer" {
+    // Every beginning of a program, and every program with one letter taken out, is either built or has a mistake.
+    for n in 0..EXAMPLE.len() {
+        let _ = told(EXAMPLE[..n])
+        let _ = told("${EXAMPLE[..n]}${EXAMPLE[n + 1u64..]}")
+    }
+    for text in ["\u{e9}", "\"", "'", "/*", "#", "#define", "#define A A\nint x = A;", "((((((((", "}{", "\\", "void setup() { x[[[ }", "int a[] = {", "enum {", "0x", "1e9", "99999999999999999999"] { assert told(text) != "" }
+}

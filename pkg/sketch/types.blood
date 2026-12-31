@@ -1,0 +1,76 @@
+/// The kinds of values a program can use.
+namespace sketch
+
+@derive(Copy, Eq)
+enum Base { Void, Bool, Char, Byte, Tiny, Short, UShort, Int, Unsigned }
+
+/// `many` is a list of them, or text, which is a list of characters.
+@derive(Copy, Eq)
+struct Type { base: Base, many: bool = false }
+
+priv const NO_TYPE: Type = Type { base: .Void, many: false }
+priv const INT: Type = Type { base: .Int, many: false }
+priv const UNSIGNED: Type = Type { base: .Unsigned, many: false }
+priv const BOOL: Type = Type { base: .Bool, many: false }
+priv const CHAR: Type = Type { base: .Char, many: false }
+priv const TEXT: Type = Type { base: .Char, many: true }
+
+fn Base.size(b: Base) -> u32 {
+    match b {
+        .Void | .Bool | .Char | .Byte | .Tiny => 1
+        .Short | .UShort => 2
+        .Int | .Unsigned => 4
+    }
+}
+
+/// 0, 1 or 2 for 1, 2 or 4 bytes, as the instructions want it.
+fn Base.size_code(b: Base) -> u32 { b.size() >> 1u32 }
+
+fn Base.is_signed(b: Base) -> bool { b is .Tiny | .Short | .Int }
+
+/// The kind that a calculation with both of them gives, as in C: at least an int.
+priv fn joined(a: Type, b: Type) -> Type { if a.base == .Unsigned || b.base == .Unsigned { UNSIGNED } else { INT } }
+
+/// `value` cut down to what fits `b`.
+priv fn narrow(value: u32, b: Base) -> u32 {
+    match b {
+        .Bool => if value == 0u32 { 0u32 } else { 1u32 }
+        .Char | .Byte => value & 0xFFu32
+        .Tiny => if value & 0x80u32 != 0u32 { value | 0xFFFF_FF00u32 } else { value & 0xFFu32 }
+        .Short => if value & 0x8000u32 != 0u32 { value | 0xFFFF_0000u32 } else { value & 0xFFFFu32 }
+        .UShort => value & 0xFFFFu32
+        .Void | .Int | .Unsigned => value
+    }
+}
+
+/// `a op b` when both are known while building, or `.None` if it has no answer. The chip's own rules, so that it
+/// makes no difference when something is worked out.
+@overflow(wrap) priv fn fold(op: str, signed: bool, a: u32, b: u32) -> Option<u32> {
+    let below = if signed { a.cast_signed() < b.cast_signed() } else { a < b }
+    match op {
+        "+" => .Some(a + b)
+        "-" => .Some(a - b)
+        "*" => .Some(a * b)
+        "/" | "%" => {
+            if b == 0u32 { return .None }
+            let whole = op == "/"
+            if !signed { return .Some(if whole { a / b } else { a % b }) }
+            // The one division that doesn't fit gives the same number again.
+            if a == 0x8000_0000u32 && b == 0xFFFF_FFFFu32 { return .Some(if whole { a } else { 0u32 }) }
+            let (x, y) = (a.cast_signed(), b.cast_signed())
+            .Some((if whole { x / y } else { x % y }).cast_unsigned())
+        }
+        "&" => .Some(a & b)
+        "|" => .Some(a | b)
+        "^" => .Some(a ^ b)
+        "<<" => .Some(a << (b & 31u32))
+        ">>" => .Some(if signed { (a.cast_signed() >> (b & 31u32).cast_signed()).cast_unsigned() } else { a >> (b & 31u32) })
+        "==" => .Some(if a == b { 1u32 } else { 0u32 })
+        "!=" => .Some(if a != b { 1u32 } else { 0u32 })
+        "<" => .Some(if below { 1u32 } else { 0u32 })
+        ">=" => .Some(if below { 0u32 } else { 1u32 })
+        ">" => .Some(if below || a == b { 0u32 } else { 1u32 })
+        "<=" => .Some(if below || a == b { 1u32 } else { 0u32 })
+        _ => .None
+    }
+}
