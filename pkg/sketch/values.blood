@@ -102,7 +102,7 @@ priv fn Maker.choice(mut m: Maker) -> Value fails { Mistake } {
     let other = m.choice()?
     m.depth -= 1u64
     if one.ty.many != other.ty.many || one.ty.many && one.ty.base != other.ty.base { fail Mistake { line: m.line_before(), why: "Both sides of the : have to be the same kind of value." } }
-    let ty = if one.ty == other.ty { one.ty } else { joined(one.ty, other.ty) }
+    let ty = if one.ty == other.ty { one.ty } else { joined(one.ty, other.ty, m.line_before())? }
     // With everything known already, there is nothing left to do while it runs.
     if question.held is .Known { value: t } && one.held is .Known { value: a } && other.held is .Known { value: b } {
         m.code.truncate(start)
@@ -163,7 +163,8 @@ priv fn Maker.match_up(m: Maker, op: str, left: Value, right: Value, line: u64) 
         fail Mistake { line, why: "Lists and text can't be used with $op. Use one of it, such as text[0]." }
     }
     if right.held is .Known { value: 0 } && (op == "/" || op == "%") { fail Mistake { line, why: "Nothing can be divided by zero." } }
-    if op == "<<" || op == ">>" { joined(left.ty, INT) } else { joined(left.ty, right.ty) }
+    let ty = joined(left.ty, right.ty, line)?
+    if op == "<<" || op == ">>" { left.ty.promoted() } else { ty }
 }
 
 /// Works out `left op right`. If the left one isn't known already, it waits on the stack, and `waiting` is where
@@ -239,7 +240,13 @@ priv fn Maker.before_it(mut m: Maker) -> Value fails { Mistake } {
         m.at += 1u64
         let v = m.single()?
         if v.ty.many || v.held is .Nothing { fail Mistake { line, why: "$op needs a number after it." } }
-        let ty = if op == "!" { BOOL } else { joined(v.ty, INT) }
+        if v.ty.wide && (op == "-" || op == "~") {
+            if v.ty == LOWEST { fail Mistake { line, why: LOWEST_ALONE.clone() } }
+            if op == "~" { fail Mistake { line, why: "A number above 2147483647 needs a U after it to be used with ~, such as ~3000000000U." } }
+            if v.held is .Known { value } && value == 0x8000_0000u32 { return known(value, LOWEST) }
+            fail Mistake { line, why: "A - can't stand in front of a number this large, because the lowest number is -2147483648." }
+        }
+        let ty = if op == "!" { BOOL } else { v.ty.promoted() }
         if v.held is .Known { value } {
             return known(match op {
                 "-" => value.wrapping_neg()
@@ -332,7 +339,7 @@ priv fn Maker.one_of(mut m: Maker, v: Value, start: u64) -> Value fails { Mistak
 priv fn Maker.name_or_number(mut m: Maker) -> Value fails { Mistake } {
     let line = m.line()
     match m.words[m.at].kind {
-        .Number { value, unsigned } => { m.at += 1u64; return known(value, if unsigned { UNSIGNED } else { INT }) }
+        .Number { value, ty } => { m.at += 1u64; return known(value, ty) }
         .Letter { value } => { m.at += 1u64; return known(value.to_u32(), CHAR) }
         .Text => {
             let at = m.texts.len().to_u32()

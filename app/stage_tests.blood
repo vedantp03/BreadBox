@@ -3,12 +3,13 @@ namespace app
 priv const SMALL: ui.Size = ui.Size { w: 160.0, h: 120.0 }
 priv const FRAME_NS: u64 = 16_000_000
 
-/// Draws until there is nothing left to do, and says how many frames that took.
-priv fn settle(mut s: Stage, size: ui.Size, light: f32, mut now: u64) -> u64 needs { std.tasks.Tasks } {
+/// Draws until there is nothing left to do, and says how many frames that took. Where only the camera matters, a
+/// small `scale` makes every picture a quick one.
+priv fn settle(mut s: Stage, size: ui.Size, light: f32, mut now: u64, scale: f32 = 1.0) -> u64 needs { std.tasks.Tasks } {
     let frames: u64 = 0
     while frames < 500u64 {
         now += FRAME_NS
-        let _ = s.update(size, 1.0, light, now)
+        let _ = s.update(size, scale, light, now)
         if !s.busy { return frames }
         frames += 1u64
     }

@@ -204,6 +204,7 @@ priv fn Maker.enumeration(mut m: Maker) fails { Mistake } {
         if m.take("=") {
             let v = m.value()?
             let .Known { value } = v.held else { fail Mistake { line, why: "$name needs a number that is known already." } }
+            if v.ty.base == .Unsigned && value > 0x7FFF_FFFFu32 { fail Mistake { line, why: "$name is too large. The numbers in an enum go up to 2147483647." } }
             next = value
         }
         m.shared.push(Variable { name, value: Value { ty: INT, held: .Known { value: next }, fixed: true } })

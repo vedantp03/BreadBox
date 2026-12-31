@@ -4,9 +4,10 @@ namespace sketch
 @derive(Copy, Eq)
 enum Base { Void, Bool, Char, Byte, Tiny, Short, UShort, Int, Unsigned }
 
-/// `many` is a list of them, or text, which is a list of characters.
+/// `many` is a list of them, or text, which is a list of characters. `wide` is a number that C++ keeps in 64 bits,
+/// because of how it is written. Here it has 32 like all the others, so it can't be used with every other one.
 @derive(Copy, Eq)
-struct Type { base: Base, many: bool = false }
+struct Type { base: Base, many: bool = false, wide: bool = false }
 
 priv const NO_TYPE: Type = Type { base: .Void, many: false }
 priv const INT: Type = Type { base: .Int, many: false }
@@ -14,6 +15,11 @@ priv const UNSIGNED: Type = Type { base: .Unsigned, many: false }
 priv const BOOL: Type = Type { base: .Bool, many: false }
 priv const CHAR: Type = Type { base: .Char, many: false }
 priv const TEXT: Type = Type { base: .Char, many: true }
+/// A decimal number above 2147483647 without a U.
+priv const LARGE: Type = Type { base: .Unsigned, many: false, wide: true }
+/// -2147483648, which is such a number with a - in front of it.
+priv const LOWEST: Type = Type { base: .Int, many: false, wide: true }
+priv const LOWEST_ALONE: str = "-2147483648 only works on its own. Write (-2147483647 - 1) here instead."
 
 fn Base.size(b: Base) -> u32 {
     match b {
@@ -28,8 +34,17 @@ fn Base.size_code(b: Base) -> u32 { b.size() >> 1u32 }
 
 fn Base.is_signed(b: Base) -> bool { b is .Tiny | .Short | .Int }
 
-/// The kind that a calculation with both of them gives, as in C: at least an int.
-priv fn joined(a: Type, b: Type) -> Type { if a.base == .Unsigned || b.base == .Unsigned { UNSIGNED } else { INT } }
+/// The kind that a calculation with it gives, as in C: at least an int.
+fn Type.promoted(t: Type) -> Type { Type { base: if t.base == .Unsigned { .Unsigned } else { .Int }, wide: t.wide } }
+
+/// The kind that a calculation with both of them gives. With a wide one and one that can be negative, 32 bits could
+/// give another answer than C++, so that is refused.
+priv fn joined(a: Type, b: Type, line: u64) -> Type fails { Mistake } {
+    let wide = a.wide || b.wide
+    if a == LOWEST || b == LOWEST { fail Mistake { line, why: LOWEST_ALONE.clone() } }
+    if wide && (a.base.is_signed() || b.base.is_signed()) { fail Mistake { line, why: "A number above 2147483647 can't be used together with one that can be negative. If nothing here is ever below zero, put a U after the large one, such as 3000000000U. If not, use smaller numbers." } }
+    Type { base: if a.base == .Unsigned || b.base == .Unsigned { .Unsigned } else { .Int }, wide }
+}
 
 /// `value` cut down to what fits `b`.
 priv fn narrow(value: u32, b: Base) -> u32 {

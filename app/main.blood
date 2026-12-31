@@ -78,6 +78,13 @@ fn Workshop.turn(mut w: Workshop, mut talk: Talk, mut r: ui.app.Runner<ui.app.Ma
     open
 }
 
+/// Shows the whole board again.
+priv fn Workshop.go_home(mut w: Workshop) {
+    w.stage.go_home()
+    w.b.ui.moved = false
+    w.pointer.clear()
+}
+
 /// Does what the person asked for, or what is due.
 fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     match msg {
@@ -89,6 +96,7 @@ fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.
                 w.pointer.go(mut w.stage, w.places, i, false)
                 w.b.ui.moved = true
             }
+            if talk.goes_back(now) { w.go_home() }
             w.frame = true
         }
         .Pause => app.pause(mut w.b)
@@ -98,7 +106,7 @@ fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.
         .Turn { dx, dy } => if w.stage.turn(dx, dy) { talk.leave_tour(); w.b.ui.moved = true }
         .Nudge { dx, dy } => { talk.leave_tour(); w.stage.nudge(dx, dy); w.b.ui.moved = true }
         .Zoom { by, x, y } => if w.stage.zoom(by, x, y) { talk.leave_tour(); w.b.ui.moved = true }
-        .Home => { talk.leave_tour(); w.stage.go_home(); w.b.ui.moved = false; w.pointer.clear() }
+        .Home => { talk.leave_tour(); w.go_home() }
         .Release { x, y } => if !w.stage.was_dragged() { talk.leave_tour(); w.pointer.touch(w.stage, w.places, x, y) }
         .Show { place } => {
             talk.leave_tour()

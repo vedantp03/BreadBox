@@ -85,11 +85,12 @@ test "the walk goes through every step and then back to the first view" {
 test "every place is seen the way its view was planned, and nothing pushes the camera away" {
     provide { std.tasks.PoolTasks } {
         let s = Stage.new()
-        let now: u64 = 0
-        let _ = settle(mut s, SMALL, 0.0, mut now)
+        let _ = s.update(SMALL, 1.0, 0.0, FRAME_NS)
         for p in board.places() {
             s.visit(p)
-            let _ = settle(mut s, SMALL, 0.0, mut now)
+            // Only where the camera ends up matters here, so nothing is drawn on the way.
+            let frames: u64 = 0
+            while s.camera.glide(USUAL_FRAME) && frames < 500u64 { frames += 1u64 }
             let .Some((x, y, _)) = s.ring(p.at, p.reach) else { assert false; return }
             let .Some((want_x, want_y, _)) = p.view().shows(SMALL.w, SMALL.h, p.at) else { assert false; return }
             assert std.f32.hypot(x - want_x, y - want_y) < 1.0

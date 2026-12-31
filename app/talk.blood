@@ -22,6 +22,8 @@ linear struct Talk {
     priv pointed: u64 = 0
     /// Whether the person looked at something else since the question. The rest of the answer leaves the view alone.
     priv left: bool = false
+    /// Whether the tour ends at the whole board, because a new program runs there.
+    priv back: bool = false
     /// What was said before a program had to be put right. The new words go below it.
     priv earlier: Vec<view.Piece> = []
     priv repairs: u64 = 0
@@ -30,7 +32,7 @@ linear struct Talk {
 }
 
 /// Whether it has to be looked after, even if nothing else happens.
-fn Talk.busy(t: Talk) -> bool { t.stopped > 0u64 || !t.tour.is_empty() }
+fn Talk.busy(t: Talk) -> bool { t.stopped > 0u64 || !t.tour.is_empty() || t.back }
 
 /// Asks `asked`. Claude starts with the first question, so that nothing runs until someone wants it.
 fn Talk.ask(mut t: Talk, mut b: Bench, places: Vec<board.Place>, asked: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -58,6 +60,7 @@ fn Talk.ask(mut t: Talk, mut b: Bench, places: Vec<board.Place>, asked: str) nee
     t.begin_answer()
     t.tour.clear()
     t.left = false
+    t.back = false
     t.next_ns = 0
 }
 
@@ -127,6 +130,8 @@ priv fn Talk.try_out(mut t: Talk, mut b: Bench, code: str, now_ns: u64) -> bool 
     b.ui.code.put(code)
     let ok = app.build(mut b, now_ns)
     set_stage(mut b.ui, if ok { .Ready } else { .Broken })
+    // Close to a part, the light may be out of sight.
+    t.back = ok && !t.left
     // The editor may have tidied it, and the window tells by the text whether it is still running.
     let last = b.ui.talk.len() - 1u64
     if b.ui.talk[last].made is .Some(made) { b.ui.talk[last].made = .Some(view.Made { name: made.name.clone(), code: b.ui.code.value.clone(), stage: made.stage }) }
@@ -180,9 +185,17 @@ fn Talk.next_stop(mut t: Talk, now_ns: u64) -> Option<u64> {
     .Some(next)
 }
 
+/// Whether it is time to go back to the whole board, to see what a new program does. True only once.
+fn Talk.goes_back(mut t: Talk, now_ns: u64) -> bool {
+    if !t.back || !t.tour.is_empty() || now_ns < t.next_ns { return false }
+    t.back = false
+    true
+}
+
 /// The person looks at something else now.
 fn Talk.leave_tour(mut t: Talk) {
     t.tour.clear()
+    t.back = false
     t.left = true
 }
 

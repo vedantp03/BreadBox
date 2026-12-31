@@ -287,7 +287,7 @@ priv fn Maker.switch_step(mut m: Maker) fails { Mistake } {
     m.at += 1u64
     m.need("(")?
     let v = m.value()?
-    m.fetch_as(v, joined(v.ty, INT))?
+    m.fetch_as(v, v.ty.promoted())?
     m.need(")")?
     let (outer, frame, count) = (m.outer, m.frame, m.locals.len())
     m.outer = count
@@ -307,6 +307,7 @@ priv fn Maker.switch_step(mut m: Maker) fails { Mistake } {
             let here = m.line()
             let c = m.value()?
             let .Known { value } = c.held else { fail Mistake { line: here, why: "A case needs a number that never changes." } }
+            let _ = joined(v.ty, c.ty, here)?
             if used.contains(value) { fail Mistake { line: here, why: "This switch has the same case twice." } }
             used.push(value)
             m.need(":")?
@@ -440,7 +441,7 @@ priv fn Maker.list(mut m: Maker, name: str, base: Base, extra: Extra, shared: bo
         let v = m.value()?
         let .Known { value } = v.held else { fail Mistake { line, why: "How long a list is has to be known already. Use a number or a const." } }
         m.code.truncate(start)
-        if value == 0u32 || value > MOST_VARIABLES { fail Mistake { line, why: if value.cast_signed() <= 0i32 { "A list needs room for at least one value." } else { "This list is too long for the chip's memory." } } }
+        if value == 0u32 || value > MOST_VARIABLES { fail Mistake { line, why: if value == 0u32 || v.ty.base.is_signed() && value.cast_signed() < 0i32 { "A list needs room for at least one value." } else { "This list is too long for the chip's memory." } } }
         length = .Some(value)
     }
     m.need("]")?

@@ -3,6 +3,10 @@
 #include <Arduino.h>
 #define LED 4
 #define TWICE_LED (LED * 2)
+#define PAUSE 2 /* minutes */ * 60 * 1000
+#define LIGHT /* the pin */ 4 // and more
+#define LONG_PAUSE 3 /* this one
+  goes on below */ * PAUSE /**/
 const int SIZE = 5;
 const unsigned long BIG = 4000000000;
 int counter = 10, other = -3;
@@ -112,10 +116,20 @@ void choices() {
   Serial.println(constrain(large, 0, 10)); Serial.println(constrain(-5, 0, 10u)); Serial.println(constrain(-5, 0u, 10)); Serial.println(constrain(5, 10u, -1)); Serial.println(constrain(-5, 0, 10)); Serial.println(constrain(c, 'b', 'z')); Serial.println(constrain(b, 10, less));
 }
 
+void large() {
+  unsigned long big = 4000000000; unsigned u = 5; byte b = 200; int x = 3000000000; int low = -2147483648;
+  Serial.println(3000000000); Serial.println(big); Serial.println(x); Serial.println(low); Serial.println(-2147483648);
+  Serial.println(big > 3999999999); Serial.println(u < 3000000000); Serial.println(b >= 3000000000); Serial.println(big - 3000000000); Serial.println(3000000000 / u); Serial.println(big % 3000000000);
+  Serial.println(b > 100 ? 3000000000 : 4000000000); Serial.println(max(u, 3000000000)); Serial.println(min(3000000000, b)); Serial.println(constrain(big, 10u, 3000000000));
+  big -= 3000000000; Serial.println(big); big |= 2147483648; Serial.println(big); switch (big + 852516352u) { case 4000000000: Serial.println("four"); }
+  Serial.println(x < (int)3000000001); Serial.println(4000000000U / 2); Serial.println(!3000000000); Serial.println(3000000000 && u);
+}
+
 void setup() {
   Serial.begin(115200); while (!Serial) {}
   pinMode(LED, OUTPUT); digitalWrite(LED, HIGH); Serial.println(digitalRead(LED)); digitalWrite(LED, !digitalRead(LED)); Serial.println(digitalRead(LED));
-  kinds(); flow(); Serial.println(); logic(); lists(); order(); choices();
+  kinds(); flow(); Serial.println(); logic(); lists(); order(); choices(); large();
+  Serial.println(PAUSE); Serial.println(LIGHT); Serial.println(LONG_PAUSE);
   Serial.println(from_call); Serial.println(total); Serial.println(counter + other); Serial.println(TWICE_LED); Serial.println(mode); Serial.println(FASTER);
   Serial.println(add(1, add(0, 0, 2), twice(2))); Serial.println(fib(15)); Serial.println(mix(12345)); next(); next(); Serial.println(next());
   Serial.println(constrain(50, 0, 20)); Serial.println(map(512, 0, 1023, 0, 255)); Serial.println(abs(-5)); Serial.println(min(3, -4)); Serial.println(max(3, -4));

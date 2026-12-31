@@ -52,13 +52,6 @@ priv fn quoted(text: str) -> str { std.json.Value.encode(.Str { value: text.clon
 pub fn Claude.listen(mut c: Claude) -> Vec<Event> {
     let events: Vec<Event> = []
     if c.ended { return events }
-    // Its complaints are only worth something if it stops, so there being none for now is fine.
-    let _ = c.child.read_stderr_within(mut c.complaint, 0u64) catch { std.sys.IoError { .. } => 0u64 }
-    if c.complaint.len() > LONGEST_COMPLAINT {
-        let end = std.bytes.Bytes.new()
-        end.push_bytes(c.complaint.view_of()[c.complaint.len() - LONGEST_COMPLAINT..])
-        c.complaint = move end
-    }
     let news = std.bytes.Bytes.new()
     loop {
         let n = c.child.read_stdout_within(mut news, 0u64) catch { std.sys.IoError { kind, .. } => {
@@ -67,6 +60,16 @@ pub fn Claude.listen(mut c: Claude) -> Vec<Event> {
             0u64
         } }
         if n == 0u64 { c.ended = true; break }
+    }
+    loop {
+        // Its complaints are only worth something if it stops, so there being none for now is fine.
+        let n = c.child.read_stderr_within(mut c.complaint, 0u64) catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0u64 { break }
+    }
+    if c.complaint.len() > LONGEST_COMPLAINT {
+        let end = std.bytes.Bytes.new()
+        end.push_bytes(c.complaint.view_of()[c.complaint.len() - LONGEST_COMPLAINT..])
+        c.complaint = move end
     }
     for byte in news.view_of() {
         if byte != '\n' { c.line.push_byte(byte); continue }

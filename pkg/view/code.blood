@@ -58,6 +58,7 @@ priv fn code_page(mut v: ui.View<Msg>, s: State, height: f32) {
     let note_h = if why.is_empty() { 0.0 } else { why.len().to_f32() * ROW_H + 20.0 + (if s.has_claude { 32.0 } else { 0.0 }) }
     let room = std.f32.max(height - FOOT_H - note_h, CODE_LINE)
     let sheet = lay_sheet(mut v, s.code, SIDE_W - GUTTER_W - CODE_PAD, room - 2.0 * CODE_TOP)
+    for (mods, act) in [(ui.Mods { cmd: true }, Edit.Undo), (ui.Mods { cmd: true, shift: true }, Edit.Redo)] { v.key(.Char { ch: 'z' }, mods, .Write { change: Change { act: act.clone(), top: sheet.first.to_f32() } }) }
     editor(mut v, s, sheet, room)
     if !why.is_empty() { mistake(mut v, s, why, note_h) }
     foot(mut v, s)

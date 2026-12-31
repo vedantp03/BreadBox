@@ -40,12 +40,13 @@ fn Maker.call(mut m: Maker, name: str, line: u64) -> Value fails { Mistake } {
         if i > 0u64 { m.need(",")? }
         let v = m.value()?
         given.push(v.ty)
+        if name == "abs" && !m.functions[f].mine { let _ = joined(v.ty, INT, line)? }
         let to = m.functions[f].takes[i]
         m.fetch_as(v, to)?
         if i + 1u64 < count { m.push() }
     }
     m.need(")")?
-    if !m.functions[f].mine && (name == "min" || name == "max" || name == "constrain") { return m.put_pick(f, given) }
+    if !m.functions[f].mine && (name == "min" || name == "max" || name == "constrain") { return m.put_pick(f, given, line)? }
     m.put_call(f, count)
     let gives = m.functions[f].gives
     Value { ty: gives, held: if gives == NO_TYPE { .Nothing } else { .Here } }
@@ -53,17 +54,18 @@ fn Maker.call(mut m: Maker, name: str, line: u64) -> Value fails { Mistake } {
 
 /// `min`, `max` or `constrain`. As in C++, two values are compared as unsigned if one of them is, and what comes out
 /// is of the kind they share.
-priv fn Maker.put_pick(mut m: Maker, f: u64, given: Vec<Type>) -> Value {
+priv fn Maker.put_pick(mut m: Maker, f: u64, given: Vec<Type>, line: u64) -> Value fails { Mistake } {
     let ty = given[0]
     let unsigned = false
     for g in given {
-        if g != ty { ty = joined(ty, g) }
-        unsigned = unsigned || g == UNSIGNED
+        for other in given { if other != g { let _ = joined(g, other, line)? } }
+        if g != ty { ty = joined(ty, g, line)? }
+        unsigned = unsigned || g.base == .Unsigned
     }
     if !unsigned { m.put_call(f, given.len()) } else if given.len() == 2u64 { m.call_own("__${m.functions[f].name}", 2u64) } else {
         for i in 1..3u64 {
             m.push()
-            m.put_number(A0, if joined(given[0], given[i]) == UNSIGNED { 1u32 } else { 0u32 })
+            m.put_number(A0, if joined(given[0], given[i], line)?.base == .Unsigned { 1u32 } else { 0u32 })
         }
         m.call_own("__constrain", 5u64)
     }

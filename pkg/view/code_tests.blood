@@ -97,6 +97,31 @@ test "undo takes back a word at a time, a paste at once, and another program at 
     assert d.s.code.value == "ab cd"
 }
 
+test "undo and redo work wherever the keyboard is, and count once" {
+    let d = Desk { s: State {} }
+    for way in ["nothing", "the text", "a button"] {
+        d.s = State { program: "Blink", run: .Paused, tab: .Code, code: Draft.of("int one;"), running: "int three;", has_code: true, has_claude: true }
+        d.s.code.put("int two;")
+        d.s.code.put("int three;")
+        let w = open_scene(d)
+        assert w.a11y.speak(side().child("foot").child("about")).contains("Command+Z brings the old program back")
+        if way == "the text" { assert click_side(mut w, mut d, side().child("editor").child("field")) }
+        if way == "a button" { assert click_side(mut w, mut d, side().child("head").child("example")) }
+        assert d.s.code.focused == (way == "the text")
+        press(mut w, mut d, .Char { ch: 'z' }, CMD)
+        assert d.s.code.value == "int two;"
+        press(mut w, mut d, .Char { ch: 'z' }, CMD)
+        assert d.s.code.value == "int one;"
+        press(mut w, mut d, .Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+        assert d.s.code.value == "int two;"
+        // Beside the chat, the program isn't in sight.
+        d.s.tab = .Chat
+        show(mut w, d)
+        press(mut w, mut d, .Char { ch: 'z' }, CMD)
+        assert d.s.code.value == "int two;"
+    }
+}
+
 /// Where a letter is on screen: the left edge of the one at `column` in the line on row `row`.
 priv fn spot(w: ui.Scene<Msg>, row: u64, column: u64) -> (f32, f32) {
     let r = w.rect_of(side().child("editor").child("lines").index(row).child("text").child("words")) ?? ui.Rect.zero()

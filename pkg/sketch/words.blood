@@ -8,7 +8,7 @@ pub struct Mistake { pub line: u64, pub why: str }
 @derive(Copy, Eq)
 enum Kind {
     Name
-    Number { value: u32, unsigned: bool }
+    Number { value: u32, ty: Type }
     /// One character in single quotes.
     Letter { value: u8 }
     Text
@@ -47,23 +47,8 @@ priv fn split(source: str) -> Vec<Word> fails { Mistake } {
         if c == '\n' { line += 1u64; i += 1u64; continue }
         if c == ' ' || c == '\t' || c == '\r' { i += 1u64; continue }
         if starts(source, i, "//") { i = line_end(source, i); continue }
-        if starts(source, i, "/*") {
-            let began = line
-            let end = i + 2u64
-            while end < source.len() && !starts(source, end, "*/") {
-                if source.byte(end) == '\n' { line += 1u64 }
-                end += 1u64
-            }
-            if end >= source.len() { fail Mistake { line: began, why: "This comment never ends. It needs a */ at its end." } }
-            i = end + 2u64
-            continue
-        }
-        if c == '#' {
-            let end = line_end(source, i)
-            directive(source[i..end], line, mut defines)?
-            i = end
-            continue
-        }
+        if starts(source, i, "/*") { i = comment_end(source, i, mut line)?; continue }
+        if c == '#' { i = directive(source, i, mut line, mut defines)?; continue }
         let (word, end) = word_at(source, i, line)?
         i = end
         place(mut words, defines, word, line, 0u64)?
@@ -99,35 +84,52 @@ priv fn line_end(source: str, at: u64) -> u64 {
     end
 }
 
-/// A line that begins with `#`.
-priv fn directive(text: str, line: u64, mut defines: Vec<Define>) fails { Mistake } {
-    let rest = text[1u64..].trim()
-    if rest.starts_with("include") {
-        if rest.contains("Arduino.h") { return }
-        fail Mistake { line, why: "Libraries don't work yet, so nothing can be included. Leave this line out." }
+/// Where the comment that begins at `at` ends. `line` goes along when that is further down.
+priv fn comment_end(source: str, at: u64, mut line: u64) -> u64 fails { Mistake } {
+    let began = line
+    let end = at + 2u64
+    while end < source.len() && !starts(source, end, "*/") {
+        if source.byte(end) == '\n' { line += 1u64 }
+        end += 1u64
     }
-    if rest.starts_with("pragma") { return }
-    if !rest.starts_with("define") { fail Mistake { line, why: "This kind of # line doesn't work yet. Only #define does." } }
+    if end >= source.len() { fail Mistake { line: began, why: "This comment never ends. It needs a */ at its end." } }
+    end + 2u64
+}
+
+/// Reads the line that begins with the `#` at `at`, and gives where it ends. As in C++, a comment in it is only a
+/// space, so the line goes on after one that ends further down.
+priv fn directive(source: str, at: u64, mut line: u64, mut defines: Vec<Define>) -> u64 fails { Mistake } {
+    let began = line
+    let rest = source[at + 1u64..line_end(source, at)].trim()
+    let is_define = rest.starts_with("define")
+    if rest.starts_with("include") {
+        let file = rest[7u64..].trim()
+        if !file.starts_with("<Arduino.h>") && !file.starts_with("\"Arduino.h\"") { fail Mistake { line, why: "Libraries don't work yet, so nothing can be included. Leave this line out." } }
+    } else if !is_define && !rest.starts_with("pragma") { fail Mistake { line, why: "This kind of # line doesn't work yet. Only #define does." } }
+    // For a #define: the word `define`, its name, and what it stands for.
     let words: Vec<Word> = []
-    let i: u64 = 6
     // A name with a bracket right after it takes values, and that is more than a name for a value.
     let takes_values = false
-    while i < rest.len() {
-        let c = rest.byte(i)
-        if c == ' ' || c == '\t' || c == '\r' { i += 1u64; continue }
-        if starts(rest, i, "//") || starts(rest, i, "/*") { break }
-        let (word, end) = word_at(rest, i, line)?
+    let i = at + 1u64
+    while i < source.len() && source.byte(i) != '\n' {
+        let c = source.byte(i)
+        if starts(source, i, "//") { i = line_end(source, i); break }
+        if starts(source, i, "/*") { i = comment_end(source, i, mut line)?; continue }
+        if !is_define || c == ' ' || c == '\t' || c == '\r' { i += 1u64; continue }
+        let (word, end) = word_at(source, i, line)?
         i = end
-        if words.is_empty() && i < rest.len() && rest.byte(i) == '(' { takes_values = true }
+        if words.len() == 1u64 && i < source.len() && source.byte(i) == '(' { takes_values = true }
         words.push(word)
     }
-    if words.is_empty() || words[0].kind != .Name { fail Mistake { line, why: "A #define needs a name and a value, such as #define LED 4." } }
-    if takes_values { fail Mistake { line, why: "A #define with brackets after its name doesn't work yet. Write a function instead." } }
-    let name = words[0].text.clone()
-    for d in defines { if d.name == name { fail Mistake { line, why: "There are two #defines called $name. Take one of them away, or give it another name." } } }
-    words.drop_front(1u64)
-    for w in words { if w.text == ";" && w.kind == .Mark { fail Mistake { line, why: "A #define has no ; at its end." } } }
+    if !is_define { return i }
+    if words.len() < 2u64 || words[0].text != "define" || words[1].kind != .Name { fail Mistake { line: began, why: "A #define needs a name and a value, such as #define LED 4." } }
+    if takes_values { fail Mistake { line: began, why: "A #define with brackets after its name doesn't work yet. Write a function instead." } }
+    let name = words[1].text.clone()
+    for d in defines { if d.name == name { fail Mistake { line: began, why: "There are two #defines called $name. Take one of them away, or give it another name." } } }
+    words.drop_front(2u64)
+    for w in words { if w.text == ";" && w.kind == .Mark { fail Mistake { line: began, why: "A #define has no ; at its end." } } }
     defines.push(Define { name, words })
+    i
 }
 
 /// The word that begins at `at`, and where it ends.
@@ -176,9 +178,10 @@ priv fn number_at(source: str, at: u64, line: u64) -> (Word, u64) fails { Mistak
         i += 1u64
     }
     if i < text.len() || digits == 0u64 { fail Mistake { line, why: "$text isn't a number. A name can't begin with a digit." } }
-    // As in C: a decimal number that doesn't fit an int is a longer kind there, and unsigned is the closest here.
-    if value > 0x7FFF_FFFFu64 { unsigned = true }
-    (Word { kind: .Number { value: value.to_u32(), unsigned }, text: text.clone(), line }, end)
+    // As in C: what doesn't fit an int is unsigned, but a longer kind if it is a decimal number.
+    let fits = value <= 0x7FFF_FFFFu64
+    let ty = if unsigned || !fits && base != 10u64 { UNSIGNED } else if fits { INT } else { LARGE }
+    (Word { kind: .Number { value: value.to_u32(), ty }, text: text.clone(), line }, end)
 }
 
 /// Text in double quotes. The word holds what it means, without the quotes.

@@ -61,8 +61,8 @@ test "a program that ends says why, once" {
         for (script, said) in [
             ("echo 'something broke' >&2; exit 1", "Claude Code stopped: something broke"),
             ("echo \"error: unknown option '--restricted'\" >&2; exit 1", "This version of Claude Code is too old. Update it, and then ask again."),
-            // Much of it may come before the reason.
-            ("i=0; while [ $$i -lt 200 ]; do echo '    at a place deep inside the program' >&2; i=$$((i+1)); done; echo 'out of memory' >&2; exit 1", "Claude Code stopped: out of memory"),
+            // Much of it may come before the reason, and all of it at once.
+            ("{ i=0; while [ $$i -lt 1000 ]; do echo '    at a place deep inside the program'; i=$$((i+1)); done; echo 'out of memory'; } > \"$$0.log\"; cat \"$$0.log\" >&2; exit 1", "Claude Code stopped: out of memory"),
             ("exit 0", "Claude Code stopped. Ask again to start it."),
         ] {
             let dir = std.test.TempDir.new()?

@@ -152,3 +152,37 @@ test "restart never takes away what was changed in a file that can't be built" {
         assert w.b.ui.code.value == SOS && w.b.ui.running == SOS
     }
 }
+
+test "the view goes back to the whole board to show a new program, unless the person looks at something else" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let w = workshop(desk())
+        let first = spot(w, "light")
+        let talk = Talk {}
+        defer talk.close()
+        talk.start(stand_in(dir, "Look at [pin 4](pin-4).\n```cpp\n$SOS\n```")?, w.places)?
+        for leaves in [false, true] {
+            talk.ask(mut w.b, w.places, "SOS please")
+            hear_out(mut talk, mut w.b, w.places)
+            let .Some(i) = talk.next_stop(SECOND) else { assert false; return }
+            w.pointer.go(mut w.stage, w.places, i, false)
+            if leaves { w.on(mut talk, .Nudge { dx: 40.0, dy: 0.0 }) }
+            // The place gets its time first.
+            assert talk.busy() == !leaves && !talk.goes_back(2u64 * SECOND)
+            assert talk.goes_back(4u64 * SECOND) == !leaves
+            assert !talk.goes_back(9u64 * SECOND) && !talk.busy()
+        }
+        // An answer without a place goes back at the next frame.
+        w.on(mut talk, .Zoom { by: 2.0, x: 10.0, y: 10.0 })
+        let now: u64 = 0
+        let _ = settle(mut w.stage, DESK, 0.0, mut now, 0.1)
+        assert spot(w, "light") != first && w.b.ui.moved
+        talk.ask(mut w.b, w.places, "Again")
+        hear_out(mut talk, mut w.b, w.places)
+        talk.tour.clear()
+        w.on(mut talk, .Tick)
+        let _ = settle(mut w.stage, DESK, 0.0, mut now, 0.1)
+        assert spot(w, "light") == first && !w.b.ui.moved && w.b.ui.shown is .None
+    }
+}
