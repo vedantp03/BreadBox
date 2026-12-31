@@ -27,15 +27,15 @@ priv fn example() -> str needs { std.sys.Fs, std.sys.Process } {
 priv fn run(path: str) -> u8 needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost } {
     let b = Bench {}
     b.ui.program = std.path.file_name(path) ?? path.clone()
-    load(mut b, path)
     let stage = Stage.new()
     let r = ui.app.Runner.open<ui.app.Main, view.Msg>()
+    load(mut b, path)
     let open = true
     let frame = true
     while open {
         if r.window(ui.app.MAIN) is .Some(w) {
             let size = view.stage_size(w.w, w.h)
-            if frame || !stage.fits(size, b.ui.light) {
+            if frame || !stage.fits(size, w.scale, b.ui.light) {
                 if stage.update(size, w.scale, b.ui.light, std.perf.now_ns()) { show(mut r, stage, mut b.ui) }
             }
         }
@@ -59,7 +59,7 @@ priv fn run(path: str) -> u8 needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost 
                     .Restart => load(mut b, path)
                     .Grab => stage.grab()
                     .Turn { dx, dy } => { stage.turn(dx, dy); b.ui.moved = true }
-                    .Nudge { dx, dy } => { stage.grab(); stage.turn(dx, dy); b.ui.moved = true }
+                    .Nudge { dx, dy } => { stage.nudge(dx, dy); b.ui.moved = true }
                     .Zoom { by, x, y } => { stage.zoom(by, x, y); b.ui.moved = true }
                     .Home => { stage.go_home(); b.ui.moved = false }
                 }

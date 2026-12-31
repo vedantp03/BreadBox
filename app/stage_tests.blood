@@ -19,13 +19,13 @@ test "the picture comes to rest, and then only the light changes it" {
     provide { std.tasks.PoolTasks } {
         let s = Stage.new()
         let now: u64 = 0
-        assert s.busy && !s.fits(SMALL, 0.0)
+        assert s.busy && !s.fits(SMALL, 1.0, 0.0)
         assert settle(mut s, SMALL, 0.0, mut now) < 30u64
-        assert s.fits(SMALL, 0.0) && s.width() == 160u64 && s.height() == 120u64
+        assert s.fits(SMALL, 1.0, 0.0) && s.width() == 160u64 && s.height() == 120u64
         assert s.pixels.len() == 160u64 * 120u64 * 4u64
         let dark = s.pixels.clone()
         assert !s.update(SMALL, 1.0, 0.0, now + FRAME_NS)
-        assert !s.fits(SMALL, 1.0) && s.update(SMALL, 1.0, 1.0, now + 2u64 * FRAME_NS)
+        assert !s.fits(SMALL, 1.0, 1.0) && s.update(SMALL, 1.0, 1.0, now + 2u64 * FRAME_NS)
         assert s.pixels != dark && !s.busy
         assert s.update(SMALL, 1.0, 0.0, now + 3u64 * FRAME_NS)
         assert s.pixels == dark
@@ -51,6 +51,60 @@ test "turning it all the way back gives the first picture again" {
         s.zoom(1.5, 80.0, 60.0)
         let _ = settle(mut s, SMALL, 0.0, mut now)
         assert s.pixels != first
+    }
+}
+
+test "on a sharper screen the picture is drawn again with more dots" {
+    provide { std.tasks.PoolTasks } {
+        let s = Stage.new()
+        let now: u64 = 0
+        let _ = settle(mut s, SMALL, 0.0, mut now)
+        assert !s.fits(SMALL, 2.0, 0.0)
+        assert s.update(SMALL, 2.0, 0.0, now + FRAME_NS)
+        assert s.width() == 320u64 && s.height() == 240u64 && s.fits(SMALL, 2.0, 0.0)
+    }
+}
+
+test "an arrow key turns it just as far during a drag" {
+    provide { std.tasks.PoolTasks } {
+        let s = Stage.new()
+        let now: u64 = 0
+        let _ = settle(mut s, SMALL, 0.0, mut now)
+        let first = s.camera.now
+        s.nudge(40.0, 10.0)
+        let _ = settle(mut s, SMALL, 0.0, mut now)
+        let second = s.camera.now
+        assert second.yaw != first.yaw && second.pitch != first.pitch
+        // The pointer ends where it took hold, so only the key's turn is left.
+        s.grab()
+        s.turn(300.0, 20.0)
+        s.nudge(40.0, 10.0)
+        s.turn(0.0, 0.0)
+        let _ = settle(mut s, SMALL, 0.0, mut now)
+        let third = s.camera.now
+        assert std.f32.abs((third.yaw - second.yaw) - (second.yaw - first.yaw)) < 1e-4
+        assert std.f32.abs((third.pitch - second.pitch) - (second.pitch - first.pitch)) < 1e-4
+    }
+}
+
+test "a move after a long rest starts as smoothly as it goes on" {
+    provide { std.tasks.PoolTasks } {
+        let s = Stage.new()
+        let now: u64 = 0
+        let _ = settle(mut s, SMALL, 0.0, mut now)
+        let from = s.camera.now.yaw
+        now += 10_000_000_000u64
+        s.nudge(40.0, 0.0)
+        let _ = s.update(SMALL, 1.0, 0.0, now)
+        let first = s.camera.now.yaw
+        now += FRAME_NS
+        let _ = s.update(SMALL, 1.0, 0.0, now)
+        let second = s.camera.now.yaw
+        let _ = settle(mut s, SMALL, 0.0, mut now)
+        let to = s.camera.now.yaw
+        // Frames of the same length each leave the same share of the way.
+        assert first != from && second != first
+        assert std.f32.abs((to - first) / (to - from) - (to - second) / (to - first)) < 0.01
     }
 }
 

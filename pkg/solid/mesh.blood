@@ -60,8 +60,6 @@ pub fn Mesh.picture(mut m: Mesh, move p: Picture) -> u32 {
     m.pictures.len().to_u32()
 }
 
-pub fn Mesh.triangle_count(m: Mesh) -> u64 { m.tris.len() }
-
 fn Mesh.corner(mut m: Mesh, at: simd<f32, 4>, normal: simd<f32, 4>, lit: f32) -> u32 {
     m.corners.push(Corner { at: at + std.simd.f32x4.from_array([0.0, 0.0, 0.0, lit]), normal })
     m.corners.len().to_u32() - 1u32

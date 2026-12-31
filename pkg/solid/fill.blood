@@ -27,7 +27,10 @@ fn flatten(m: Mesh, e: Eye, w: u64, h: u64, glass: bool) -> Vec<Flat> {
         let t = m.tris[i]
         if m.surfaces[t.surface.to_u64()].glass != glass { continue }
         let (a, b, c) = (seen[t.a.to_u64()], seen[t.b.to_u64()], seen[t.c.to_u64()])
-        if std.f32.min(z_of(a), std.f32.min(z_of(b), z_of(c))) <= 0.0 { continue }
+        if std.f32.min(z_of(a), std.f32.min(z_of(b), z_of(c))) <= 0.0 {
+            if !e.flat && std.f32.max(z_of(a), std.f32.max(z_of(b), z_of(c))) > 0.0 { cut(m, e, i, right, bottom, mut out) }
+            continue
+        }
         let (ax, ay, bx, by, cx, cy) = (x_of(a), y_of(a), x_of(b), y_of(b), x_of(c), y_of(c))
         // Down is positive in a picture, so a triangle that faces the eye turns the other way round.
         let area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay)
@@ -54,6 +57,48 @@ fn flatten(m: Mesh, e: Eye, w: u64, h: u64, glass: bool) -> Vec<Flat> {
         })
     }
     out
+}
+
+/// Adds the part in front of the eye of a triangle that starts beside or behind it. Its corners have no place in
+/// the picture there, so how much each one counts comes from the lines of sight instead.
+priv fn cut(m: Mesh, e: Eye, i: u64, right: f32, bottom: f32, mut out: Vec<Flat>) {
+    let t = m.tris[i]
+    let p = [m.corners[t.a.to_u64()].at - e.at, m.corners[t.b.to_u64()].at - e.at, m.corners[t.c.to_u64()].at - e.at]
+    let (bc, ca, ab) = (cross(p[1], p[2]), cross(p[2], p[0]), cross(p[0], p[1]))
+    // Six times the space between the triangle and the eye. It is below zero when the triangle faces the eye.
+    let space = dot(p[0], bc)
+    if space > -1e-6 { return }
+    let deep = [dot(p[0], e.ahead), dot(p[1], e.ahead), dot(p[2], e.ahead)]
+    let (x0, y0, x1, y1) = (right, bottom, 0.0f32, 0.0f32)
+    for k in 0..3u64 {
+        for j in 0..3u64 {
+            if deep[j] <= CLOSEST { continue }
+            // A corner that is too close moves along the edge until it is just far enough away.
+            let part = if deep[k] > CLOSEST { 0.0f32 } else { (CLOSEST - deep[k]) / (deep[j] - deep[k]) }
+            let q = blend(p[k], p[j], part)
+            let size = e.zoom / std.f32.max(deep[k], CLOSEST)
+            let (x, y) = (e.middle.0 + dot(q, e.right) * size, e.middle.1 - dot(q, e.up) * size)
+            x0 = std.f32.min(x0, x)
+            y0 = std.f32.min(y0, y)
+            x1 = std.f32.max(x1, x)
+            y1 = std.f32.max(y1, y)
+        }
+    }
+    let (left, top) = (std.f32.max(0.0, x0).floor(), std.f32.max(0.0, y0).floor())
+    let (last, low) = (std.f32.min(right, x1.ceil()), std.f32.min(bottom, y1.ceil()))
+    if last <= left || low <= top { return }
+    // Measured against the farthest corner, so that `EDGE` stays a hair here too.
+    let far = std.f32.max(deep[0], std.f32.max(deep[1], deep[2]))
+    let near = v3(1.0 / far, 1.0 / far, 1.0 / far)
+    let one = far / space
+    let way = e.towards(left + 0.5, top + 0.5)
+    let across = v3(dot(bc, e.right), dot(ca, e.right), dot(ab, e.right)) * all(one / e.zoom)
+    let down = v3(dot(bc, e.up), dot(ca, e.up), dot(ab, e.up)) * all(-one / e.zoom)
+    let start = v3(dot(bc, way), dot(ca, way), dot(ab, way)) * all(one)
+    out.push(Flat {
+        start: with_near(start, near), across: with_near(across, near), down: with_near(down, near), near
+        x0: left.to_u32(), y0: top.to_u32(), x1: last.to_u32(), y1: low.to_u32(), tri: i.to_u32(), patch: t.patch
+    })
 }
 
 @inline(always)

@@ -51,6 +51,34 @@ test "the nearest surface is the one that shows, whichever was added first" {
     }
 }
 
+test "a wall that starts behind the eye shows as far as it is in front" {
+    provide { std.tasks.PoolTasks } {
+        // It is 10 to the right of the eye, from 40 behind it to 200 ahead, and gets lighter along the way.
+        let m = Mesh.new()
+        let white = m.surface(Surface { color: all(1.0) })
+        m.shaded([v3(10.0, -90.0, -5.0), v3(10.0, -90.0, 5.0), v3(10.0, 150.0, 5.0), v3(10.0, 150.0, -5.0)], white, 0.0, 1.0)
+        let s = Scene.new(move m, Lamp { at: v3(0.0, 0.0, 5.0), color: v3(1.0, 0.0, 0.0) }, 0x15161A)
+        let e = Camera { target: v3(0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0, distance: 50.0 }.eye(400.0, 300.0)
+        let flats = flatten(s.mesh, e, 400, 300, false)
+        let c = Cover.empty(120_000)
+        c.fill(flats, 400, 0)
+        let places: u64 = 0
+        for who in c.who { for id in std.simd.u32x4.to_array(who) { if id > 0u32 { places += 1u64 } } }
+        // It is as high as it is far from the middle: 25.5 dots at its end, and 200 at the picture's edge.
+        let exact: f32 = (200.0 * 200.0 - 25.5 * 25.5) / 2.0
+        assert close(places.to_f32() / 4.0, exact, exact * 0.005)
+        for x in [240u64, 300u64, 390u64] {
+            let id = std.simd.u32x4.lane(c.who[150u64 * 400u64 + x], 0u64)
+            assert id > 0u32
+            let found = s.spot(e, flats[(id - 1u32).to_u64()], x.to_f32() + 0.5, 150.5)
+            // One millimetre is 510 dots wide at a distance of one millimetre.
+            let y = 5100.0 / (x.to_f32() + 0.5 - 200.0) - 50.0
+            assert close(x_of(found.0.at), 10.0, 0.01) && close(y_of(found.0.at), y, 0.02)
+            assert close(found.0.lit, (y + 90.0) / 240.0, 0.001)
+        }
+    }
+}
+
 test "a place in the picture leads back to the place it shows" {
     let c = Camera { target: v3(3.0, -4.0, 6.0), yaw: 0.7, pitch: 0.6, distance: 150.0 }
     let e = c.eye(900.0, 600.0)

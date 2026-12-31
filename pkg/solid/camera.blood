@@ -37,6 +37,9 @@ struct Eye {
     flat: bool
 }
 
+/// A point has a place in the picture when it is further ahead of the eye than this, in millimetres.
+priv const CLOSEST: f32 = 1.0
+
 /// In a flat view, this less the distance from the middle of the scene is how near something is.
 priv const FLAT_FAR: f32 = 100.0
 
@@ -62,7 +65,7 @@ fn Eye.along(ahead: simd<f32, 4>, wide: f32, side: u64) -> Eye {
 fn Eye.see(e: Eye, p: simd<f32, 4>) -> simd<f32, 4> {
     let d = p - e.at
     let deep = dot(d, e.ahead)
-    let near = if e.flat { FLAT_FAR - deep } else if deep > 1.0 { 1.0 / deep } else { 0.0 }
+    let near = if e.flat { FLAT_FAR - deep } else if deep > CLOSEST { 1.0 / deep } else { 0.0 }
     let size = if e.flat { e.zoom } else { e.zoom * near }
     v3(e.middle.0 + dot(d, e.right) * size, e.middle.1 - dot(d, e.up) * size, near)
 }
