@@ -30,6 +30,13 @@ fn Maker.deeper(mut m: Maker) fails { Mistake } {
 
 /// A whole value, with `=` and the like in it.
 fn Maker.value(mut m: Maker) -> Value fails { Mistake } {
+    let v = m.value_to_cut()?
+    v.ty.in_32_bits(m.line_before())?
+    v
+}
+
+/// A value for a place with a kind of its own, such as a variable. It is cut down to that right away.
+fn Maker.value_to_cut(mut m: Maker) -> Value fails { Mistake } {
     m.deeper()?
     let start = m.at
     let code_start = m.code.len()
@@ -63,7 +70,7 @@ fn Maker.may_change(m: Maker, v: Value, start: u64) fails { Mistake } {
 priv fn Maker.change(mut m: Maker, left: Value, op: str, start: u64) -> Value fails { Mistake } {
     let line = m.line_before()
     let middle = m.code.len()
-    let right = m.value()?
+    let right = if op.is_empty() { m.value_to_cut()? } else { m.value()? }
     let plain = Value { ty: left.ty, held: .Here }
     if left.held is .There { spot } {
         m.fetch_as(if op.is_empty() { right } else { m.combine(op, left, .None, right, line)? }, left.ty)?
@@ -89,6 +96,7 @@ priv fn Maker.change(mut m: Maker, left: Value, op: str, start: u64) -> Value fa
 priv fn Maker.choice(mut m: Maker) -> Value fails { Mistake } {
     let question = m.between(1u64)?
     if !m.is_mark("?") { return question }
+    question.ty.in_32_bits(m.line_before())?
     let start = m.code.len()
     m.fetch_as(question, BOOL)?
     m.at += 1u64
@@ -100,9 +108,10 @@ priv fn Maker.choice(mut m: Maker) -> Value fails { Mistake } {
     m.need(":")?
     m.deeper()?
     let other = m.choice()?
+    other.ty.in_32_bits(m.line_before())?
     m.depth -= 1u64
     if one.ty.many != other.ty.many || one.ty.many && one.ty.base != other.ty.base { fail Mistake { line: m.line_before(), why: "Both sides of the : have to be the same kind of value." } }
-    let ty = if one.ty == other.ty { one.ty } else { joined(one.ty, other.ty, m.line_before())? }
+    let ty = if one.ty == other.ty { one.ty } else { joined(one.ty, other.ty) }
     // With everything known already, there is nothing left to do while it runs.
     if question.held is .Known { value: t } && one.held is .Known { value: a } && other.held is .Known { value: b } {
         m.code.truncate(start)
@@ -121,6 +130,7 @@ priv fn Maker.between(mut m: Maker, least: u64) -> Value fails { Mistake } {
         let op = if m.words[m.at].kind == .Mark { m.words[m.at].text.clone() } else { return left }
         let tight = strength(op)
         if tight == 0u64 || tight < least { return left }
+        left.ty.in_32_bits(line)?
         m.at += 1u64
         if op == "&&" || op == "||" { left = m.both(left, op == "&&", tight)?; continue }
         let waiting: Option<u64> = .None
@@ -131,6 +141,7 @@ priv fn Maker.between(mut m: Maker, least: u64) -> Value fails { Mistake } {
             waiting = .Some(m.code.len())
         }
         let right = m.between(tight + 1u64)?
+        right.ty.in_32_bits(line)?
         left = m.combine(op, left, waiting, right, line)?
     }
 }
@@ -143,6 +154,7 @@ priv fn Maker.both(mut m: Maker, left: Value, is_and: bool, tight: u64) -> Value
     if !is_and { m.put_not() }
     let to_end = m.put_jump_unless()
     let right = m.between(tight + 1u64)?
+    right.ty.in_32_bits(m.line_before())?
     if left.held is .Known { value: a } && right.held is .Known { value: b } {
         m.code.truncate(start)
         let yes = if is_and { a != 0u32 && b != 0u32 } else { a != 0u32 || b != 0u32 }
@@ -163,8 +175,7 @@ priv fn Maker.match_up(m: Maker, op: str, left: Value, right: Value, line: u64) 
         fail Mistake { line, why: "Lists and text can't be used with $op. Use one of it, such as text[0]." }
     }
     if right.held is .Known { value: 0 } && (op == "/" || op == "%") { fail Mistake { line, why: "Nothing can be divided by zero." } }
-    let ty = joined(left.ty, right.ty, line)?
-    if op == "<<" || op == ">>" { left.ty.promoted() } else { ty }
+    if op == "<<" || op == ">>" { joined(left.ty, INT) } else { joined(left.ty, right.ty) }
 }
 
 /// Works out `left op right`. If the left one isn't known already, it waits on the stack, and `waiting` is where
@@ -240,13 +251,12 @@ priv fn Maker.before_it(mut m: Maker) -> Value fails { Mistake } {
         m.at += 1u64
         let v = m.single()?
         if v.ty.many || v.held is .Nothing { fail Mistake { line, why: "$op needs a number after it." } }
-        if v.ty.wide && (op == "-" || op == "~") {
-            if v.ty == LOWEST { fail Mistake { line, why: LOWEST_ALONE.clone() } }
-            if op == "~" { fail Mistake { line, why: "A number above 2147483647 needs a U after it to be used with ~, such as ~3000000000U." } }
+        if v.ty == LARGE && op == "-" {
             if v.held is .Known { value } && value == 0x8000_0000u32 { return known(value, LOWEST) }
             fail Mistake { line, why: "A - can't stand in front of a number this large, because the lowest number is -2147483648." }
         }
-        let ty = if op == "!" { BOOL } else { v.ty.promoted() }
+        v.ty.in_32_bits(line)?
+        let ty = if op == "!" { BOOL } else { joined(v.ty, INT) }
         if v.held is .Known { value } {
             return known(match op {
                 "-" => value.wrapping_neg()
@@ -351,7 +361,7 @@ priv fn Maker.name_or_number(mut m: Maker) -> Value fails { Mistake } {
         .End => fail Mistake { line: m.line_before(), why: "The program ends in the middle of something." }
         .Mark => {
             if m.take("(") {
-                let v = m.value()?
+                let v = m.value_to_cut()?
                 m.need(")")?
                 return v
             }
@@ -365,7 +375,7 @@ priv fn Maker.name_or_number(mut m: Maker) -> Value fails { Mistake } {
         // `int(x)` is another way to write `(int)x`.
         let (base, _) = m.type_here()?
         if !m.take("(") { fail Mistake { line, why: "A new variable can't begin here." } }
-        let v = m.value()?
+        let v = m.value_to_cut()?
         m.need(")")?
         return m.turned_into(v, base)?
     }

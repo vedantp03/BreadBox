@@ -61,7 +61,7 @@ fn Maker.type_here(mut m: Maker) -> (Base, Extra) fails { Mistake } {
         if base is .Some(_) { fail Mistake { line, why: "There are two kinds of value here, and a variable has only one." } }
         base = found
     }
-    if longs > 1u64 { fail Mistake { line: m.line_before(), why: "long long is larger than what works yet. Use unsigned long." } }
+    if longs > 1u64 { fail Mistake { line: m.line_before(), why: NO_LONG_LONG.clone() } }
     let plain = base ?? .Int
     if is_short { plain = .Short }
     if signed && plain == .Char { plain = .Tiny }
@@ -137,7 +137,7 @@ priv fn Maker.step_inside(mut m: Maker) fails { Mistake } {
                 if !m.is_mark(";") { fail Mistake { line, why: "This function is void, so it gives nothing back. Write only return; here." } }
             } else {
                 if m.is_mark(";") { fail Mistake { line, why: "This function has to give a value back, so return needs one after it." } }
-                let v = m.value()?
+                let v = m.value_to_cut()?
                 m.fetch_as(v, m.gives)?
             }
             let jump = m.put_jump()
@@ -287,7 +287,7 @@ priv fn Maker.switch_step(mut m: Maker) fails { Mistake } {
     m.at += 1u64
     m.need("(")?
     let v = m.value()?
-    m.fetch_as(v, v.ty.promoted())?
+    m.fetch_as(v, joined(v.ty, INT))?
     m.need(")")?
     let (outer, frame, count) = (m.outer, m.frame, m.locals.len())
     m.outer = count
@@ -307,7 +307,6 @@ priv fn Maker.switch_step(mut m: Maker) fails { Mistake } {
             let here = m.line()
             let c = m.value()?
             let .Known { value } = c.held else { fail Mistake { line: here, why: "A case needs a number that never changes." } }
-            let _ = joined(v.ty, c.ty, here)?
             if used.contains(value) { fail Mistake { line: here, why: "This switch has the same case twice." } }
             used.push(value)
             m.need(":")?
@@ -376,12 +375,12 @@ priv fn Maker.early(mut m: Maker, stays: bool, ty: Type) -> (Value, Option<u64>)
     let line = m.line()
     let start = m.code.len()
     if m.in_function {
-        let v = m.value()?
+        let v = m.value_to_cut()?
         if v.held is .Known { .. } | .Quoted { .. } { return (v, .None) }
         fail Mistake { line, why: if stays { "A static variable has to start with a number that is known already." } else { "This has to be a number that is known already." } }
     }
     let piece = m.open_function()
-    let v = m.value()?
+    let v = m.value_to_cut()?
     if v.held is .Known { .. } && v.ty.many == ty.many { m.code.truncate(start); return (v, .None) }
     (v, .Some(piece))
 }
@@ -399,7 +398,7 @@ priv fn Maker.variable(mut m: Maker, name: str, ty: Type, extra: Extra, shared: 
     }
     if m.is_mark("{") { fail Mistake { line, why: "Only a list gets its values in { }. Write $name[] to make it one." } }
     if !shared && !extra.stays {
-        let v = m.value()?
+        let v = m.value_to_cut()?
         if fixed && v.held is .Known { value } && !v.ty.many {
             m.add_variable(shared, Variable { name: name.clone(), value: Value { ty, held: .Known { value: narrow(value, ty.base) }, fixed } })
             return
@@ -514,7 +513,7 @@ priv fn Maker.fill(mut m: Maker, spot: Spot, base: Base, stays: bool, in_static:
             let (v, piece) = m.early(in_static, Type { base })?
             m.fill_one(spot, base, i, v, piece, true)?
         } else {
-            let v = m.value()?
+            let v = m.value_to_cut()?
             m.fill_one(spot, base, i, v, .None, false)?
         }
         i += 1u32

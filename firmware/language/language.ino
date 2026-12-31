@@ -116,13 +116,18 @@ void choices() {
   Serial.println(constrain(large, 0, 10)); Serial.println(constrain(-5, 0, 10u)); Serial.println(constrain(-5, 0u, 10)); Serial.println(constrain(5, 10u, -1)); Serial.println(constrain(-5, 0, 10)); Serial.println(constrain(c, 'b', 'z')); Serial.println(constrain(b, 10, less));
 }
 
+unsigned same(unsigned long number) { return number; }
+unsigned long most() { return 4294967295; }
+int least() { return -2147483648; }
+
 void large() {
-  unsigned long big = 4000000000; unsigned u = 5; byte b = 200; int x = 3000000000; int low = -2147483648;
-  Serial.println(3000000000); Serial.println(big); Serial.println(x); Serial.println(low); Serial.println(-2147483648);
-  Serial.println(big > 3999999999); Serial.println(u < 3000000000); Serial.println(b >= 3000000000); Serial.println(big - 3000000000); Serial.println(3000000000 / u); Serial.println(big % 3000000000);
-  Serial.println(b > 100 ? 3000000000 : 4000000000); Serial.println(max(u, 3000000000)); Serial.println(min(3000000000, b)); Serial.println(constrain(big, 10u, 3000000000));
-  big -= 3000000000; Serial.println(big); big |= 2147483648; Serial.println(big); switch (big + 852516352u) { case 4000000000: Serial.println("four"); }
-  Serial.println(x < (int)3000000001); Serial.println(4000000000U / 2); Serial.println(!3000000000); Serial.println(3000000000 && u);
+  unsigned long big = 4000000000; unsigned u = 5; byte b = 200; int x = 3000000000; int low = -2147483648; bool any = 3000000000; static unsigned long kept = 2147483648;
+  unsigned long all[3] = { 3000000000, (4000000000) }; all[2] = 2147483649; byte small = 4000000001;
+  Serial.println(big); Serial.println(x); Serial.println(low); Serial.println(any); Serial.println(kept); Serial.println(all[0]); Serial.println(all[1]); Serial.println(all[2]); Serial.println(small);
+  Serial.println(same(3000000000)); Serial.println(most()); Serial.println(least()); Serial.println((int)3000000000); Serial.println(unsigned(4000000000) / 7); Serial.println((unsigned)-2147483648); Serial.println(x < (int)3000000001);
+  Serial.println(big > 3999999999U); Serial.println(u < 3000000000U); Serial.println(b >= 3000000000U); Serial.println(u - 3000000000U); Serial.println((big + 4294967000U) / 2u); Serial.println(3000000000U * 3u / 3u); Serial.println(max(u - 3000000000U, 5u));
+  Serial.println(b > 100 ? 3000000000U : 4000000000U); Serial.println(constrain(big, 10u, 3000000000U)); Serial.println(!3000000000U); Serial.println(3000000000U && u);
+  big -= 3000000000U; Serial.println(big); big = 3000000000; Serial.println(big); switch (big) { case 3000000000U: Serial.println("three"); }
 }
 
 void setup() {

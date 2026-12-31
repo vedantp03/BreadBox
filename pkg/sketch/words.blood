@@ -172,12 +172,10 @@ priv fn number_at(source: str, at: u64, line: u64) -> (Word, u64) fails { Mistak
         digits += 1u64
         i += 1u64
     }
-    let unsigned = false
-    while i < text.len() && (text.byte(i) == 'u' || text.byte(i) == 'U' || text.byte(i) == 'l' || text.byte(i) == 'L') {
-        if text.byte(i) == 'u' || text.byte(i) == 'U' { unsigned = true }
-        i += 1u64
-    }
-    if i < text.len() || digits == 0u64 { fail Mistake { line, why: "$text isn't a number. A name can't begin with a digit." } }
+    let ending = std.text.ascii_lower_str(text[i..].clone())
+    if ending == "ll" || ending == "ull" || ending == "llu" { fail Mistake { line, why: NO_LONG_LONG.clone() } }
+    let unsigned = ending == "u" || ending == "ul" || ending == "lu"
+    if digits == 0u64 || !unsigned && !ending.is_empty() && ending != "l" { fail Mistake { line, why: "$text isn't a number. A name can't begin with a digit." } }
     // As in C: what doesn't fit an int is unsigned, but a longer kind if it is a decimal number.
     let fits = value <= 0x7FFF_FFFFu64
     let ty = if unsigned || !fits && base != 10u64 { UNSIGNED } else if fits { INT } else { LARGE }

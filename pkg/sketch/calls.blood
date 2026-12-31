@@ -35,18 +35,19 @@ fn Maker.call(mut m: Maker, name: str, line: u64) -> Value fails { Mistake } {
     let count = m.count_values()
     let .Some(f) = m.find_function(name, count) else { fail Mistake { line, why: m.no_such_call(name, count) } }
     m.at += 1u64
+    // In C++, these take any kind of value as it is.
+    let takes_any = !m.functions[f].mine && (name == "abs" || name == "min" || name == "max" || name == "constrain")
     let given: Vec<Type> = []
     for i in 0..count {
         if i > 0u64 { m.need(",")? }
-        let v = m.value()?
+        let v = if takes_any { m.value()? } else { m.value_to_cut()? }
         given.push(v.ty)
-        if name == "abs" && !m.functions[f].mine { let _ = joined(v.ty, INT, line)? }
         let to = m.functions[f].takes[i]
         m.fetch_as(v, to)?
         if i + 1u64 < count { m.push() }
     }
     m.need(")")?
-    if !m.functions[f].mine && (name == "min" || name == "max" || name == "constrain") { return m.put_pick(f, given, line)? }
+    if takes_any && name != "abs" { return m.put_pick(f, given) }
     m.put_call(f, count)
     let gives = m.functions[f].gives
     Value { ty: gives, held: if gives == NO_TYPE { .Nothing } else { .Here } }
@@ -54,18 +55,17 @@ fn Maker.call(mut m: Maker, name: str, line: u64) -> Value fails { Mistake } {
 
 /// `min`, `max` or `constrain`. As in C++, two values are compared as unsigned if one of them is, and what comes out
 /// is of the kind they share.
-priv fn Maker.put_pick(mut m: Maker, f: u64, given: Vec<Type>, line: u64) -> Value fails { Mistake } {
+priv fn Maker.put_pick(mut m: Maker, f: u64, given: Vec<Type>) -> Value {
     let ty = given[0]
     let unsigned = false
     for g in given {
-        for other in given { if other != g { let _ = joined(g, other, line)? } }
-        if g != ty { ty = joined(ty, g, line)? }
-        unsigned = unsigned || g.base == .Unsigned
+        if g != ty { ty = joined(ty, g) }
+        unsigned = unsigned || g == UNSIGNED
     }
     if !unsigned { m.put_call(f, given.len()) } else if given.len() == 2u64 { m.call_own("__${m.functions[f].name}", 2u64) } else {
         for i in 1..3u64 {
             m.push()
-            m.put_number(A0, if joined(given[0], given[i], line)?.base == .Unsigned { 1u32 } else { 0u32 })
+            m.put_number(A0, if joined(given[0], given[i]) == UNSIGNED { 1u32 } else { 0u32 })
         }
         m.call_own("__constrain", 5u64)
     }
@@ -169,7 +169,7 @@ fn Maker.serial(mut m: Maker, line: u64) -> Value fails { Mistake } {
     if count > most { fail Mistake { line, why: if most == 2u64 { "Serial.$name prints one thing at a time. Use it once for each part." } else { "Serial.$name gets more values than it takes." } } }
     if name == "begin" || name == "end" || name == "flush" {
         // The port is ready from the start, whatever speed the program asks for.
-        if count == 1u64 { let speed = m.value()?; m.fetch(speed, A0)? }
+        if count == 1u64 { let speed = m.value_to_cut()?; m.fetch(speed, A0)? }
         m.need(")")?
         return nothing
     }

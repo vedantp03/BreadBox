@@ -97,26 +97,45 @@ test "a comment in a # line is only a space, even when it goes on below" {
     assert told("#include <Servo.h> // goes on top of Arduino.h$REST") == "1: Libraries don't work yet, so nothing can be included. Leave this line out."
 }
 
-test "a number above 2147483647 is refused beside one that can be negative" {
+test "a number that ends in LL is refused like a long long" {
     for line in [
-        "if (x < 3000000000) { }", "if (3000000000 >= x) { }", "x = x + 3000000000;", "x += 3000000000;", "x /= 3000000000;", "x = 4000000000 / 2;", "x = 3000000000 >> x;", "int a[3]; a[0] %= 3000000000;"
-        "x = x ? 3000000000 : x;", "x = max(x, 3000000000);", "x = min(3000000000, -1);", "x = constrain(millis(), -5, 4000000000);", "x = constrain(x, 0u, 4000000000);", "x = abs(3000000000);"
-        "switch (x) { case 3000000000: break; }", "if (millis() - 3000000000 > x) { }", "short s = 1; if (s < +(3000000000L)) { }"
-    ] {
-        assert told_in_loop(line) == "2: A number above 2147483647 can't be used together with one that can be negative. If nothing here is ever below zero, put a U after the large one, such as 3000000000U. If not, use smaller numbers."
-    }
-    for line in ["x = -3000000000;", "x = -(millis() - 3000000000);", "x = -2147483649;"] { assert told_in_loop(line) == "2: A - can't stand in front of a number this large, because the lowest number is -2147483648." }
-    assert told_in_loop("x = ~3000000000;") == "2: A number above 2147483647 needs a U after it to be used with ~, such as ~3000000000U."
-    for line in ["x = x > -2147483648;", "x = -2147483648 - 1;", "x = -(-2147483648);", "x = ~-2147483648;", "x = abs(-2147483648);", "x = millis() > -2147483648;"] { assert told_in_loop(line) == "2: -2147483648 only works on its own. Write (-2147483647 - 1) here instead." }
-    assert told("enum { LARGE = 3000000000 };$REST") == "1: LARGE is too large. The numbers in an enum go up to 2147483647."
+        "long long y = 5;", "x = 5LL;", "x = 5ll;", "x = 5ULL;", "x = 5uLL;", "x = 5LLU;", "x = 0x10ull;", "Serial.println(1LL);", "x = x * 1000000000LL / 1000000000LL;", "unsigned long ms = 5000000; ms = ms * 1000ULL / 1000ULL;"
+    ] { assert told_in_loop(line) == "2: long long is larger than what works yet. Use unsigned long." }
+    for line in ["x = 5L;", "x = 5u;", "x = 5UL;", "x = 5lu;"] { assert told_in_loop(line) == "" }
+    for line in ["x = 5uu;", "x = 5lul;", "x = 5LLL;"] { assert told_in_loop(line).contains("isn't a number") }
 }
 
-test "a number above 2147483647 works on its own, and with numbers that are never negative" {
+test "a number that C++ keeps in 64 bits is refused where it isn't cut to 32 at once" {
+    let big = "unsigned long big = 1000;"
     for line in [
-        "unsigned long big = 4000000000;", "int y = 3000000000;", "delay(3000000000);", "Serial.println(4000000000, HEX);", "if (millis() > 4000000000) { }", "unsigned long big = millis() + 3000000000 / 7u;", "byte b = 1; if (b < 3000000000) { }"
-        "unsigned long big = x ? 3000000000 : 4000000000;", "unsigned long big = max(millis(), 3000000000);", "unsigned long big = 1; big += 3000000000; big %= 3000000000;", "switch (millis()) { case 3000000000: break; }"
-        "x = 4000000000U / 2;", "x = x < (int)3000000000;", "x = -2147483648;", "x = (-2147483647 - 1) < x;", "x = 0xFFFFFFFF & x;"
+        "$big Serial.println(big - 3000000000);", "$big Serial.println((big + 4294967000) / 2u);", "Serial.println(3000000000 * 3u / 3u);", "$big if (big - 3000000000 > 5u) { }", "$big Serial.println(max(big - 3000000000, 5u));"
+        "if (x < 3000000000) { }", "$big if (3000000000 >= big) { }", "$big big += 3000000000;", "int a[3]; a[0] %= 3000000000;", "$big big = big << 3000000000;", "x = (3000000000) + 1;", "x = 3000000000L / 2;"
+        "x = ~3000000000;", "x = +3000000000;", "x = !3000000000;", "x = x && 3000000000;", "x = 3000000000 || x;", "if (3000000000) { }", "while (3000000000) { }", "for (; 3000000000; ) { }", "do { } while (3000000000);"
+        "$big big = x ? 3000000000 : 4000000000;", "$big big = x ? 1u : 3000000000;", "x = 3000000000 ? 1 : 2;", "$big big = min(big, 3000000000);", "$big big = max(3000000000, big);", "$big big = constrain(big, 0u, 3000000000);", "x = abs(3000000000);"
+        "switch (3000000000) { }", "$big switch (big) { case 3000000000: break; }", "Serial.print(3000000000);", "Serial.println(3000000000, HEX);", "Serial.println(5, 3000000000);", "Serial.write(3000000000);", "int a[3]; a[3000000000] = 1;", "int a[3000000000];"
+    ] { assert told_in_loop(line) == "2: A number above 2147483647 needs a U after it here, such as 3000000000U. With the U, it only goes together with numbers that are never below zero." }
+    assert told("enum { LARGE = 3000000000 };$REST").starts_with("1: A number above 2147483647 needs a U")
+    assert told("#define BIG 3000000000\nunsigned long half = BIG / 2;$REST").starts_with("2: A number above 2147483647 needs a U")
+    for line in ["x = -3000000000;", "x = -2147483649;"] { assert told_in_loop(line) == "2: A - can't stand in front of a number this large, because the lowest number is -2147483648." }
+    for line in [
+        "x = x > -2147483648;", "x = -2147483648 - 1;", "x = -(-2147483648);", "x = ~-2147483648;", "x = abs(-2147483648);", "x = min(x, -2147483648);", "x = x ? -2147483648 : 1;", "switch (x) { case -2147483648: break; }"
+        "Serial.println(-2147483648);", "Serial.println(-2147483648, HEX);"
+    ] { assert told_in_loop(line) == "2: -2147483648 can't be used here. Write (-2147483647 - 1) instead." }
+}
+
+test "a number that C++ keeps in 64 bits works where it is cut to 32 at once" {
+    for line in [
+        "unsigned long big = 4000000000;", "int y = 3000000000;", "static unsigned long big = 3000000000;", "const unsigned long BIG = 3000000000; if (millis() / 2 > BIG) { }", "unsigned long all[2] = { 3000000000, (4000000000) };"
+        "unsigned long big; big = 3000000000;", "unsigned long all[2]; all[1] = 3000000000;", "delay(3000000000);", "Serial.begin(3000000000);", "x = (int)3000000000;", "x = int(3000000000) < x;", "int y = -2147483648;", "x = (long)-2147483648 < x;"
+        "x = 3000000000U / 2;", "Serial.println(3000000000U);", "x = 0xFFFFFFFF & x;", "x = (-2147483647 - 1) < x;"
     ] { assert told_in_loop(line) == "" }
+    assert told("unsigned long most() { return 3000000000; }\nint least() { return -2147483648; }\n#define BIG 3000000000\nunsigned long big = BIG;$REST") == ""
+}
+
+test "an enum never counts further than its numbers go" {
+    for code in ["enum { LAST = 2147483647, MORE };", "enum { MORE = 3000000000U };", "enum { MORE = 0x80000000, NEXT };"] { assert told("$code$REST") == "1: MORE is too large. The numbers in an enum go up to 2147483647." }
+    // The place past the end of the list shows what the names stand for.
+    assert told("enum { LOWER = -2, UPPER, NONE, ONE, LAST = 2147483646, END };\nint a[ONE + 1];\nint x = a[END - LAST + ONE];$REST") == "3: a holds 2 values, and counting starts at 0, so the last one is [1]."
 }
 
 test "a value for when a call leaves one out is told as what it is" {
@@ -133,7 +152,7 @@ test "a program needs both of its parts" {
 
 test "numbers that can never work are found before the program runs" {
     for line in ["x = 5 / 0;", "x %= 0;", "int a[3]; a[3] = 1;", "int a[-1];"] { assert told_in_loop(line).starts_with("2: ") }
-    for length in ["3000000000", "4000000000U", "0xFFFFFFFF"] { assert told("int a[$length];$REST") == "1: This list is too long for the chip's memory." }
+    for length in ["4000000000U", "0xFFFFFFFF"] { assert told("int a[$length];$REST") == "1: This list is too long for the chip's memory." }
     assert told("int a[4000000];$REST").contains("memory") && told("int a[60000]; int b[60000];$REST").contains("more memory than the chip has")
 }
 

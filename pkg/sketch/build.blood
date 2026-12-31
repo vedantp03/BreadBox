@@ -196,7 +196,7 @@ priv fn Maker.enumeration(mut m: Maker) fails { Mistake } {
     m.at += 1u64
     if m.words[m.at].kind == .Name { m.at += 1u64 }
     m.need("{")?
-    let next: u32 = 0
+    let next: i64 = 0
     while !m.is_mark("}") {
         let line = m.line()
         let name = m.new_name()?
@@ -204,11 +204,11 @@ priv fn Maker.enumeration(mut m: Maker) fails { Mistake } {
         if m.take("=") {
             let v = m.value()?
             let .Known { value } = v.held else { fail Mistake { line, why: "$name needs a number that is known already." } }
-            if v.ty.base == .Unsigned && value > 0x7FFF_FFFFu32 { fail Mistake { line, why: "$name is too large. The numbers in an enum go up to 2147483647." } }
-            next = value
+            next = if v.ty == UNSIGNED { value.to_i64() } else { value.cast_signed().to_i64() }
         }
-        m.shared.push(Variable { name, value: Value { ty: INT, held: .Known { value: next }, fixed: true } })
-        next = next.wrapping_add(1u32)
+        if next > 0x7FFF_FFFFi64 { fail Mistake { line, why: "$name is too large. The numbers in an enum go up to 2147483647." } }
+        m.shared.push(Variable { name, value: Value { ty: INT, held: .Known { value: next.to_i32().cast_unsigned() }, fixed: true } })
+        next += 1i64
         if !m.is_mark("}") { m.need(",")? }
     }
     m.at += 1u64

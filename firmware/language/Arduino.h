@@ -1,6 +1,5 @@
 // What a program needs from Arduino, for the Mac. Numbers are as large as they are on the chip.
 #pragma once
-#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -33,7 +32,6 @@ struct Port {
   void print(int v) { printf("%d", v); }
   void print(unsigned v) { printf("%u", v); }
   void print(size_t v) { printf("%zu", v); }
-  void print(ptrdiff_t v) { printf("%td", v); }
   void print(bool v) { print((int)v); } void print(uint8_t v) { print((int)v); } void print(int8_t v) { print((int)v); } void print(short v) { print((int)v); } void print(uint16_t v) { print((int)v); }
   void print(int v, int b) { if (b == 10 && v < 0) { putchar('-'); v = -v; } digits(v, b); }
   void print(unsigned v, int b) { digits(v, b); } void print(size_t v, int b) { digits(v, b); }
