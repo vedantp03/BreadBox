@@ -241,8 +241,11 @@ test "smoothing changes edges, not surfaces, and comes to an end" {
     }
 }
 
+/// Nothing the camera has to stay out of.
+priv const NO_BLOCK: Block = Block { half: (0.0, 0.0), height: 0.0 }
+
 test "a camera moved by hand stays above the desk and near it" {
-    let o = Orbit.new(Camera { target: v3(0.0, 0.0, 7.0), yaw: 0.3, pitch: 0.7, distance: 150.0 }, Block {})
+    let o = Orbit.new(Camera { target: v3(0.0, 0.0, 7.0), yaw: 0.3, pitch: 0.7, distance: 150.0 }, NO_BLOCK)
     assert !o.glide(0.016)
     for _i in 0..200u64 { o.turn(31.0, -900.0); let _ = o.zoom(1.4, 600.0, 400.0, 590.0, 20.0); let _ = o.glide(0.016) }
     assert o.now.pitch > 0.1 && o.now.distance > 30.0
@@ -264,7 +267,7 @@ test "the eye goes over a block, and stays where it is beside one" {
 
 test "home is the first view again, without spinning round" {
     let home = Camera { target: v3(1.0, 2.0, 7.0), yaw: 0.3, pitch: 0.7, distance: 150.0 }
-    let o = Orbit.new(home, Block {})
+    let o = Orbit.new(home, NO_BLOCK)
     // Three times round.
     for _i in 0..30u64 { o.turn(-85.0, 3.0); let _ = o.glide(0.05) }
     assert o.zoom(2.0, 600.0, 400.0, 100.0, 100.0)
@@ -280,7 +283,7 @@ test "home is the first view again, without spinning round" {
 
 test "zooming in keeps hold of the place under the pointer" {
     let home = Camera { target: v3(0.0, 0.0, 7.0), yaw: 0.2, pitch: 0.8, distance: 150.0 }
-    let o = Orbit.new(home, Block {})
+    let o = Orbit.new(home, NO_BLOCK)
     let .Some(there) = home.touch(600.0, 400.0, 420.0, 150.0, 7.0) else { assert false; return }
     assert o.zoom(1.5, 600.0, 400.0, 420.0, 150.0)
     while o.glide(0.016) {}

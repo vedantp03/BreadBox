@@ -15,7 +15,7 @@ pub struct Camera {
 
 /// A block in the middle of the desk: half its size along x and y, and its height.
 @derive(Copy)
-pub struct Block { pub half: (f32, f32) = (0.0, 0.0), pub height: f32 = 0.0 }
+pub struct Block { pub half: (f32, f32), pub height: f32 }
 
 /// How far from a block the eye starts to climb over it, in millimetres.
 priv const CLIMB: f32 = 8.0
