@@ -1,0 +1,14 @@
+namespace rv32
+
+/// Everything the processor can reach. The chip around it decides what is at each address.
+pub trait Bus {
+    /// The instruction bytes at `address`, which is even: 4 of them, or the last 2 of a region with zeros
+    /// above. `.None` if there is nothing to run there.
+    fn fetch(mut b: Self, address: u32) -> Option<u32>
+    /// `size` bytes (1, 2 or 4) from `address`, with zeros above them. `.None` if nothing is there.
+    fn load(mut b: Self, address: u32, size: u32) -> Option<u32>
+    /// Writes the low `size` bytes of `value`. False if nothing there can be written.
+    fn store(mut b: Self, address: u32, size: u32, value: u32) -> bool
+    /// A control register that belongs to the chip and not to every RISC-V processor.
+    fn read_control(mut b: Self, number: u32) -> Option<u32>
+}

@@ -1,0 +1,315 @@
+/// The chip around the processor, driven through the same addresses a program uses. They come from
+/// Espressif's headers.
+namespace c3
+
+priv const GPIO_OUT: u32 = 0x6000_4004
+priv const GPIO_OUT_SET: u32 = 0x6000_4008
+priv const GPIO_OUT_CLEAR: u32 = 0x6000_400C
+priv const GPIO_ENABLE_SET: u32 = 0x6000_4024
+priv const GPIO_ENABLE_CLEAR: u32 = 0x6000_4028
+priv const GPIO_IN: u32 = 0x6000_403C
+priv const UART_FIFO: u32 = 0x6000_0000
+priv const UART_STATUS: u32 = 0x6000_001C
+priv const USB_CONF0: u32 = 0x6004_3018
+
+priv fn io_mux(pin: u32) -> u32 { 0x6000_9004u32 + 4u32 * pin }
+
+priv fn route(pin: u32) -> u32 { 0x6000_4554u32 + 4u32 * pin }
+
+/// Writes a register or a word of memory. Fails the test if nothing is there.
+priv fn poke(mut h: Hardware, address: u32, value: u32) {
+    let ok = h.store(address, 4u32, value)
+    assert ok
+}
+
+priv fn peek(mut h: Hardware, address: u32) -> u32 { h.load(address, 4u32) ?? 0xDEAD_BEEFu32 }
+
+/// A direct boot file with `code` as its instructions.
+priv fn file(code: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(0xAEDB_041Du32)
+    out.push_u32_le(0xAEDB_041Du32)
+    for word in code { out.push_u32_le(word) }
+    out
+}
+
+test "a pin is high once it is on and an output" {
+    let h = Hardware {}
+    poke(mut h, GPIO_OUT_SET, 1u32 << 8u32)
+    assert !h.pins.is_high(8)
+    poke(mut h, GPIO_ENABLE_SET, 1u32 << 8u32)
+    assert h.pins.is_high(8)
+    assert peek(mut h, GPIO_IN) == 1u32 << 8u32
+    poke(mut h, GPIO_OUT_CLEAR, 1u32 << 8u32)
+    assert !h.pins.is_high(8)
+}
+
+test "a debugger pin only follows the program once it is a plain pin" {
+    let h = Hardware {}
+    poke(mut h, GPIO_OUT_SET, 1u32 << 4u32)
+    poke(mut h, GPIO_ENABLE_SET, 1u32 << 4u32)
+    assert !h.pins.is_high(4)
+    poke(mut h, io_mux(4u32), 1u32 << 12u32)
+    assert h.pins.is_high(4)
+}
+
+test "pins 18 and 19 are the USB port's until the program takes them" {
+    let h = Hardware {}
+    poke(mut h, GPIO_OUT_SET, 3u32 << 18u32)
+    poke(mut h, GPIO_ENABLE_SET, 3u32 << 18u32)
+    // Making it a plain pin isn't enough while the USB port has it.
+    poke(mut h, io_mux(18u32), 1u32 << 12u32)
+    assert !h.pins.is_high(18)
+    assert !h.pins.is_high(19)
+    // Bit 14 gives the pins to the USB port. It and a pull-up, bit 9, are on when the chip starts.
+    assert peek(mut h, USB_CONF0) == 0x4200u32
+    poke(mut h, USB_CONF0, 0x200u32)
+    assert h.pins.is_high(18)
+    assert h.pins.is_high(19)
+    assert peek(mut h, USB_CONF0) == 0x200u32
+    // The USB port can have them back.
+    poke(mut h, USB_CONF0, 0x4200u32)
+    assert !h.pins.is_high(18)
+    assert !h.pins.is_high(19)
+    assert h.not_modelled().is_empty()
+}
+
+test "a pin given to a peripheral doesn't follow the program" {
+    let h = Hardware {}
+    poke(mut h, GPIO_OUT_SET, 1u32 << 8u32)
+    poke(mut h, GPIO_ENABLE_SET, 1u32 << 8u32)
+    // 45 is a PWM channel, which isn't modelled yet.
+    poke(mut h, route(8u32), 45u32)
+    assert !h.pins.is_high(8)
+}
+
+test "a pin's route can turn its level and its output around" {
+    let h = Hardware {}
+    poke(mut h, GPIO_OUT_SET, 1u32 << 8u32)
+    poke(mut h, GPIO_ENABLE_SET, 1u32 << 8u32)
+    // The program's level, with the enable from the pins' own register.
+    poke(mut h, route(8u32), 0x280u32)
+    assert h.pins.is_high(8)
+    assert peek(mut h, route(8u32)) == 0x280u32
+    // The level turned around.
+    poke(mut h, route(8u32), 0x180u32)
+    assert !h.pins.is_high(8)
+    poke(mut h, GPIO_OUT_CLEAR, 1u32 << 8u32)
+    assert h.pins.is_high(8)
+    // The enable turned around: the pin is an output while its enable bit is 0.
+    poke(mut h, route(8u32), 0x480u32)
+    poke(mut h, GPIO_OUT_SET, 1u32 << 8u32)
+    assert !h.pins.is_high(8)
+    poke(mut h, GPIO_ENABLE_CLEAR, 1u32 << 8u32)
+    assert h.pins.is_high(8)
+}
+
+test "every pin that one write switches is handed out, lowest first" {
+    // lui a0, 0x60004 / li a1, 0x500 / sw a1, 36(a0) / sw a1, 8(a0) / sw a1, 12(a0) / j .
+    let chip = Chip.start(file([0x6000_4537u32, 0x5000_0593u32, 0x02B5_2223u32, 0x00B5_2423u32, 0x00B5_2623u32, 0x0000_006Fu32]))?
+    // The time is up right after the pins go high.
+    let changes: Vec<Change> = []
+    while chip.run(4u64 * TICKS_PER_INSTRUCTION) is .PinChanged { change } { changes.push(change) }
+    let up = 3u64 * TICKS_PER_INSTRUCTION
+    assert changes == [Change { pin: 8, high: true, at: up }, Change { pin: 10, high: true, at: up }]
+    assert chip.instructions == 4u64
+    changes.clear()
+    while chip.run(100u64 * TICKS_PER_INSTRUCTION) is .PinChanged { change } { changes.push(change) }
+    let down = 4u64 * TICKS_PER_INSTRUCTION
+    assert changes == [Change { pin: 8, high: false, at: down }, Change { pin: 10, high: false, at: down }]
+}
+
+test "the time a pin was high adds up" {
+    let h = Hardware {}
+    poke(mut h, GPIO_ENABLE_SET, 1u32 << 8u32)
+    // High for 25 of every 100 ticks.
+    for i in 0..10u64 {
+        h.now = 100u64 * i
+        poke(mut h, GPIO_OUT_SET, 1u32 << 8u32)
+        h.now += 25u64
+        poke(mut h, GPIO_OUT_CLEAR, 1u32 << 8u32)
+    }
+    assert h.pins.high_time(8, 1000) == 250u64
+    h.now = 1000u64
+    poke(mut h, GPIO_OUT_SET, 1u32 << 8u32)
+    assert h.pins.high_time(8, 1040) == 290u64
+}
+
+test "the serial port holds 128 bytes and sends one in 87 microseconds" {
+    let h = Hardware {}
+    for i in 0..200u32 { poke(mut h, UART_FIFO, i) }
+    assert peek(mut h, UART_STATUS) >> 16u32 == 128u32
+    let sent = h.serial.take()
+    assert sent.len() == 128u64
+    assert sent.view_of()[127] == 127u8
+    // 10 bits at 115200 baud are 86.8 microseconds, so 87 later there is room for one more.
+    h.now = 87u64 * TICKS_PER_SECOND / 1_000_000u64
+    assert peek(mut h, UART_STATUS) >> 16u32 == 127u32
+    poke(mut h, UART_FIFO, 65u32)
+    assert h.serial.take().len() == 1u64
+}
+
+test "the timer counts 16 million times a second" {
+    let h = Hardware {}
+    h.now = 3u64 * TICKS_PER_SECOND
+    poke(mut h, 0x6002_3004u32, 1u32 << 30u32)
+    // It keeps the value it had when it was asked.
+    h.now += TICKS_PER_SECOND
+    assert peek(mut h, 0x6002_3004u32) >> 29u32 & 1u32 == 1u32
+    assert peek(mut h, 0x6002_3044u32) == 48_000_000u32
+    assert peek(mut h, 0x6002_3040u32) == 0u32
+}
+
+test "main memory is the same through both of its addresses" {
+    let h = Hardware {}
+    poke(mut h, 0x3FC8_0010u32, 0x1122_3344u32)
+    assert peek(mut h, 0x4038_0010u32) == 0x1122_3344u32
+    assert h.load(0x3FC8_0011u32, 2u32) == .Some(0x2233u32)
+    // The last word is there, and one byte further isn't.
+    poke(mut h, 0x3FCD_FFFCu32, 7u32)
+    assert h.load(0x3FCD_FFFDu32, 4u32) is .None
+    assert h.load(0x3FCE_0000u32, 1u32) is .None
+}
+
+test "part of a register can be read" {
+    let h = Hardware {}
+    poke(mut h, 0x6000_4004u32, 0x1234_5678u32)
+    assert h.load(0x6000_4004u32, 1u32) == .Some(0x78u32)
+    assert h.load(0x6000_4006u32, 2u32) == .Some(0x1234u32)
+}
+
+test "part of a register can be written" {
+    let h = Hardware {}
+    // One that is modelled and one that isn't.
+    for address in [GPIO_OUT, 0x6001_9000u32] {
+        poke(mut h, address, 0x1234_5678u32)
+        // Only the low bytes of the value are written, and the rest of the register stays.
+        assert h.store(address + 1u32, 1u32, 0xFFFF_FFABu32)
+        assert peek(mut h, address) == 0x1234_AB78u32
+        assert h.store(address + 2u32, 2u32, 0xFFFF_CDEFu32)
+        assert peek(mut h, address) == 0xCDEF_AB78u32
+    }
+}
+
+test "writing part of a set or clear register leaves the other pins alone" {
+    let h = Hardware {}
+    poke(mut h, GPIO_OUT, 0x101u32)
+    assert h.store(GPIO_OUT_SET + 1u32, 1u32, 4u32)
+    assert peek(mut h, GPIO_OUT) == 0x501u32
+    assert h.store(GPIO_OUT_CLEAR, 2u32, 0xFFFF_0001u32)
+    assert peek(mut h, GPIO_OUT) == 0x500u32
+    assert h.store(GPIO_ENABLE_SET + 1u32, 1u32, 1u32)
+    assert h.pins.is_high(8)
+    assert !h.pins.is_high(10)
+}
+
+test "a set or clear register can be read before it is written" {
+    let h = Hardware {}
+    // Each one is read and written back with pin 8 added, as `|=` does in C.
+    let steps = [(GPIO_ENABLE_SET, false), (GPIO_OUT_SET, true), (GPIO_OUT_CLEAR, false), (GPIO_OUT_SET, true), (GPIO_ENABLE_CLEAR, false)]
+    for (address, high) in steps {
+        let old = peek(mut h, address)
+        poke(mut h, address, old | 1u32 << 8u32)
+        assert h.pins.is_high(8) == high
+    }
+    // They all work, so none is reported.
+    assert h.not_modelled().is_empty()
+}
+
+test "a word can start in one register and end in the next" {
+    let h = Hardware {}
+    poke(mut h, 0x6001_9000u32, 0x1122_3344u32)
+    poke(mut h, 0x6001_9004u32, 0x5566_7788u32)
+    assert h.load(0x6001_9002u32, 4u32) == .Some(0x7788_1122u32)
+    assert h.store(0x6001_9003u32, 4u32, 0xAABB_CCDDu32)
+    assert peek(mut h, 0x6001_9000u32) == 0xDD22_3344u32
+    assert peek(mut h, 0x6001_9004u32) == 0x55AA_BBCCu32
+    // There is nothing after the last register.
+    assert h.load(0x600F_FFFEu32, 4u32) is .None
+    assert !h.store(0x600F_FFFEu32, 4u32, 1u32)
+}
+
+test "registers that aren't modelled keep their value and are reported" {
+    let h = Hardware {}
+    poke(mut h, 0x6001_9000u32, 42u32)
+    assert peek(mut h, 0x6001_9000u32) == 42u32
+    // Turning a watchdog off works, so it isn't worth a warning.
+    poke(mut h, 0x6000_8090u32, 0u32)
+    assert h.not_modelled() == [0x6001_9000u32]
+}
+
+test "a watchdog is reported once the program turned it on" {
+    let cases = [
+        (0x6000_8090u32, 0u32, 1u32 << 31u32)
+        // The super watchdog is off while it feeds itself.
+        (0x6000_80ACu32, 1u32 << 31u32, 0u32)
+        (0x6001_F048u32, 0u32, 1u32 << 31u32)
+        (0x6002_0048u32, 0u32, 1u32 << 14u32)
+    ]
+    for (address, off, on) in cases {
+        let h = Hardware {}
+        // Reading it first, as a program does to change one bit, turns nothing on.
+        assert peek(mut h, address) == 0u32
+        poke(mut h, address, off)
+        assert h.not_modelled().is_empty()
+        poke(mut h, address, on)
+        assert h.not_modelled() == [address]
+        // The chip might have restarted by the time it is turned off again.
+        poke(mut h, address, off)
+        assert h.not_modelled() == [address]
+    }
+    // The others stay out of it.
+    let h = Hardware {}
+    poke(mut h, 0x6000_8090u32, 0u32)
+    poke(mut h, 0x6001_F064u32, 0x50D8_3AA1u32)
+    poke(mut h, 0x6001_F048u32, 1u32 << 31u32)
+    assert h.not_modelled() == [0x6001_F064u32, 0x6001_F048u32]
+}
+
+test "only files for direct boot start" {
+    assert (try Chip.start([])) is .Err(.Empty)
+    assert (try Chip.start(b"hello, this is text")) is .Err(.NotAProgram)
+    assert (try Chip.start([0xE9u8, 1u8, 2u8, 3u8])) is .Err(.NeedsBootloader)
+    assert (try Chip.start(Vec.filled<u8>(0x40_0001u64, 0x1Du8))) is .Err(.TooBig)
+    assert (try Chip.start(file([0u32]))) is .Ok(_)
+}
+
+test "a crash with no handler stops the chip and is remembered" {
+    // sw s1, 4(zero)
+    let chip = Chip.start(file([0x0090_2223u32]))?
+    let pause = chip.run(TICKS_PER_SECOND)
+    assert pause == .Stopped
+    assert chip.crash == .Some(rv32.Trap { cause: .StoreFault, at: 0x4200_0008u32, value: 4u32 })
+}
+
+test "asking for a trap is only a crash when nothing is at the handler" {
+    // ecall
+    let alone = Chip.start(file([0x0000_0073u32]))?
+    let pause = alone.run(TICKS_PER_SECOND)
+    assert pause == .Stopped
+    assert alone.crash == .Some(rv32.Trap { cause: .EnvironmentCall, at: 0x4200_0008u32, value: 0u32 })
+    // lui t0, 0x42000 / addi t0, t0, 0x100 / csrw mtvec, t0 / ecall, and j . at the handler
+    let code: Vec<u32> = [0x4200_02B7u32, 0x1002_8293u32, 0x3052_9073u32, 0x0000_0073u32]
+    while code.len() < 62u64 { code.push(0u32) }
+    code.push(0x0000_006Fu32)
+    let answered = Chip.start(file(code))?
+    let end = answered.run(100u64 * TICKS_PER_INSTRUCTION)
+    assert end == .OnTime
+    assert answered.crash is .None
+}
+
+test "programs can't write to flash as if it were memory" {
+    let chip = Chip.start(file([0u32]))?
+    assert !chip.hardware.store(0x4200_0008u32, 4u32, 1u32)
+    assert peek(mut chip.hardware, 0x3C00_0000u32) == 0xAEDB_041Du32
+    // Nothing was written past the end of the file.
+    assert peek(mut chip.hardware, 0x3C00_1000u32) == 0xFFFF_FFFFu32
+}
+
+test "time passes at 20 million instructions a second" {
+    // j .
+    let chip = Chip.start(file([0xA001u32]))?
+    let pause = chip.run(TICKS_PER_SECOND / 100u64)
+    assert pause == .OnTime
+    assert chip.instructions == 200_000u64
+}

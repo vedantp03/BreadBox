@@ -1,0 +1,68 @@
+/// The window loop. `app FILE` runs a program. Without a file it runs the blink example.
+namespace app
+
+/// How often the chip is moved on: about once for each frame on screen.
+priv const FRAME_MS: i64 = 16
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        if args.len() > 1u64 {
+            std.sys.Stdio.eprintln("usage: app [FILE]")
+            return 2u8
+        }
+        run(if args.is_empty() { example() } else { args[0].clone() })
+    }
+}
+
+/// The blink example: inside the app when there is one, and otherwise where this repository keeps it.
+priv fn example() -> str needs { std.sys.Fs, std.sys.Process } {
+    let here = "firmware/blink/blink.bin"
+    let me = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return here }
+    let folder = std.path.parent(me) catch { NotFound { .. } => return here }
+    let bundled = std.path.normalize(std.path.join(folder, "../Resources/blink.bin"))
+    if std.sys.Fs.exists(bundled) ?? false { bundled } else { here }
+}
+
+priv fn run(path: str) -> u8 needs { std.sys.Fs, ui.WindowHost } {
+    let b = Bench {}
+    b.ui.program = std.path.file_name(path) ?? path.clone()
+    load(mut b, path)
+    let r = ui.app.Runner.open<ui.app.Main, view.Msg>()
+    let open = true
+    while open {
+        let running = b.ui.run is .Running { .. }
+        open = r.next(
+            mut b,
+            { _, mut sh =>
+                sh.window_with(ui.app.MAIN, "Cochlea", window_spec())
+                if running { sh.every("frame", std.time.millis(FRAME_MS), .Tick) }
+            },
+            { _, b, mut v => view.draw(b.ui, mut v) },
+            { mut b, move msg, mut _cmds =>
+                match msg {
+                    .Tick => app.advance(mut b, std.perf.now_ns())
+                    .Pause => app.pause(mut b)
+                    .Resume => app.resume(mut b, std.perf.now_ns())
+                    .Restart => load(mut b, path)
+                }
+            },
+        )
+    }
+    r.close()
+    0u8
+}
+
+/// Reads the file again each time, so a rebuilt program is picked up by pressing Restart.
+priv fn load(mut b: Bench, path: str) needs { std.sys.Fs } {
+    let program = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => {
+        clear(mut b)
+        b.ui.problem = "$path can't be read."
+        return
+    } }
+    start(mut b, program, std.perf.now_ns())
+}
+
+priv fn window_spec() -> ui.app.WindowSpec {
+    ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(900.0, 560.0), min: .Some(ui.app.Size.new(840.0, 520.0)), toolbar: .Unified {} } }
+}

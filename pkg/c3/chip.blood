@@ -1,0 +1,76 @@
+namespace c3
+
+/// A whole ESP32-C3 with a program in its flash.
+pub struct Chip {
+    pub hardware: Hardware
+    priv cpu: rv32.Cpu
+    /// Instructions run since the chip started.
+    pub instructions: u64 = 0
+    /// The first thing that went wrong in the program, if anything did.
+    pub crash: Option<rv32.Trap> = .None
+}
+
+/// Why a file can't be started.
+@derive(Copy, Eq, Show)
+pub enum BadProgram {
+    Empty
+    TooBig
+    /// An ordinary ESP-IDF or Arduino file. It starts through a bootloader, which isn't supported yet.
+    NeedsBootloader
+    /// Not a program for this chip at all.
+    NotAProgram
+}
+
+/// The reason in words, for the person who picked the file.
+pub fn BadProgram.explain(b: BadProgram) -> str {
+    match b {
+        .Empty => "the file is empty"
+        .TooBig => "it is larger than the 4 MB of flash it has to fit in"
+        .NeedsBootloader => "it is an ordinary ESP-IDF or Arduino program, and only programs built for direct boot work so far"
+        .NotAProgram => "it isn't an ESP32-C3 program"
+    }
+}
+
+/// Written twice at the start of flash to ask for direct boot.
+priv const DIRECT_BOOT: u32 = 0xAEDB_041D
+priv const ORDINARY_IMAGE: u8 = 0xE9
+
+/// A chip that is about to run `program`, a file as it would be written to the start of flash.
+pub fn Chip.start(program: [u8]) -> Chip fails { BadProgram } {
+    if program.is_empty() { fail .Empty }
+    if program.len() > FLASH_BYTES { fail .TooBig }
+    if program[0] == ORDINARY_IMAGE { fail .NeedsBootloader }
+    if program.len() < 10u64 || std.bytes.load_u32_le(program, 0u64) != DIRECT_BOOT || std.bytes.load_u32_le(program, 4u64) != DIRECT_BOOT { fail .NotAProgram }
+    // Flash that nothing was written to reads as all ones.
+    let flash = Vec.filled<u8>(FLASH_BYTES, 0xFFu8)
+    flash.copy_from_slice(0u64, program, 0u64, program.len())
+    Chip { hardware: Hardware { flash }, cpu: rv32.Cpu.starting_at(0x4200_0008u32) }
+}
+
+/// Why `run` came back.
+@derive(Copy, Eq, Show)
+pub enum Pause {
+    /// The time it was asked to run until has come.
+    OnTime
+    /// A pin changed level. Call `run` again to go on. When one write changes several pins, each gets its own
+    /// pause before the program goes on, even if the time has come.
+    PinChanged { change: Change }
+    /// The program crashed and there is nothing at its trap handler, so it can't go on.
+    Stopped
+}
+
+/// Runs the program until `until`, in ticks since the chip started.
+pub fn Chip.run(mut c: Chip, until: u64) -> Pause {
+    while c.hardware.pins.changed == 0u32 && c.hardware.now < until {
+        let trap = rv32.step(mut c.cpu, mut c.hardware)
+        c.hardware.now += TICKS_PER_INSTRUCTION
+        c.instructions += 1u64
+        if trap is .Some(t) {
+            // Asking for a trap on purpose isn't a crash, as long as there is something at the handler.
+            let answered = t.cause == .EnvironmentCall && c.hardware.fetch(c.cpu.handler()) is .Some(_)
+            if !answered && c.crash is .None { c.crash = .Some(t) }
+            if t.cause == .FetchFault && t.at == c.cpu.handler() { return .Stopped }
+        }
+    }
+    if take_change(mut c.hardware.pins) is .Some(change) { .PinChanged { change } } else { .OnTime }
+}

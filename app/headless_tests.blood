@@ -1,0 +1,45 @@
+/// What `headless` prints, kept in memory.
+namespace app.headless
+
+test "every pin that one write switches gets a line" {
+    // lui a0, 0x60004 / li a1, 0x500 / sw a1, 36(a0) / sw a1, 8(a0) / j .
+    let program = app.direct_boot([0x6000_4537u32, 0x5000_0593u32, 0x02B5_2223u32, 0x00B5_2423u32, 0x0000_006Fu32])
+    // Once with time to spare, and once with the time up right after the pins change: 4 instructions of 24 ticks.
+    for until in [48_000u64, 96u64] {
+        let chip = c3.Chip.start(program)?
+        provide { std.sys.Stdio.Capture } {
+            follow(mut chip, until)?
+            assert std.sys.Stdio.Capture.stdout_text()? == "0.000000  pin 8   high\n0.000000  pin 10   high\n"
+        }
+    }
+}
+
+test "text the program didn't end comes before the crash" {
+    // lui a1, 0x60000 / li a0, 'h' / sw a0, 0(a1) / sw zero, 4(zero)
+    let chip = c3.Chip.start(app.direct_boot([0x6000_05B7u32, 0x0680_0513u32, 0x00A5_A023u32, 0x0000_2223u32]))?
+    provide { std.sys.Stdio.Capture } {
+        follow(mut chip, 48_000u64)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "0.000000  serial  h\n0.000000  stopped\n"
+    }
+}
+
+test "a crash is told in words, with the address and value after it" {
+    let cases: Vec<(Vec<u32>, str)> = [
+        // csrr a0, 0x7e2: the chip counts cycles there.
+        ([0x7E20_2573u32], "The program crashed: 0x7e202573 at 0x42000008 isn't supported yet or isn't an instruction. (at 0x42000008, value 0x7e202573)")
+        // lui t0, 0x40000 / jr 0x50(t0)
+        ([0x4000_02B7u32, 0x0502_8067u32], "The program crashed: it called 0x40000050 in the chip's ROM, which isn't supported yet. (at 0x40000050, value 0x40000050)")
+        // sw s1, 4(zero)
+        ([0x0090_2223u32], "The program crashed: it wrote to 0x00000004, where nothing can be written. (at 0x42000008, value 0x00000004)")
+    ]
+    for (code, want) in cases {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            std.sys.Fs.write("crash.bin", app.direct_boot(code))?
+            assert run(["crash.bin", "1"]) == 1u8
+            let said = std.sys.Stdio.Capture.stderr_text()?
+            // How fast it ran comes first.
+            assert said.lines().len() == 2u64
+            assert said.lines()[1] == want
+        }
+    }
+}

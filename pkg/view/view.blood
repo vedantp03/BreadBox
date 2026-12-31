@@ -1,0 +1,73 @@
+/// The window: the board on the left, and what the program says on the right.
+namespace view
+
+priv const SIDE_W: f32 = 270.0
+priv const BAR_H: f32 = 54.0
+/// Where the top bar's content starts, because the Mac draws the window's own buttons to the left of it.
+priv const WINDOW_BUTTONS_W: f32 = 96.0
+priv const LINE_H: f32 = 20.0
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let stage = v.style(ui.Style { bg: .Some(ink(C_STAGE)) })
+    let side = v.style(ui.Style { bg: .Some(ink(C_SIDE)) })
+    let rule = v.style(ui.Style { bg: .Some(ink(C_LINE)) })
+    v.row("window", ui.Box { w: .Fill, h: .Fill, style: stage }) { mut v =>
+        v.col("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            top_bar(mut v, s)
+            v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => scene(mut v, s.light) }
+            bottom_bar(mut v, s)
+        }
+        v.rect("rule", ui.Box { w: .Fixed(1.0), h: .Fill, style: rule })
+        v.col("side", ui.Box { w: .Fixed(SIDE_W), h: .Fill, style: side }) { mut v => serial(mut v, s) }
+    }
+}
+
+priv fn top_bar(mut v: ui.View<Msg>, s: State) {
+    let name = type_style(mut v, 15.0, ui.FACE_SEMIBOLD, C_TEXT)
+    v.row("top", ui.Box { w: .Fill, h: .Fixed(BAR_H), pad: ui.Insets { left: WINDOW_BUTTONS_W, right: 20.0 }, gap: 8.0, align: .Center }) { mut v =>
+        v.text_box("name", s.program, .Fill, .Fixed(20.0), name)
+        if s.run is .Paused { button(mut v, "resume", "Resume", true, .Resume) } else { button(mut v, "pause", "Pause", s.run is .Running { .. }, .Pause) }
+        button(mut v, "restart", "Restart", true, .Restart)
+    }
+}
+
+priv fn bottom_bar(mut v: ui.View<Msg>, s: State) {
+    let text = type_style(mut v, 13.0, ui.FACE_REGULAR, if s.problem.is_empty() { C_MUTED } else { C_WARN })
+    let clock = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_TABULAR_MONO), color: .Some(ink(C_MUTED)), text_align: .Some(.Right) })
+    v.row("bottom", ui.Box { w: .Fill, h: .Fixed(BAR_H), pad: ui.Insets.xy(20.0, 0.0), gap: 12.0, align: .Center }) { mut v =>
+        v.text_box("status", status(s), .Fill, .Hug, text)
+        v.text_box("clock", "${seconds(s.tenths)} s", .Fixed(90.0), .Fixed(18.0), clock)
+    }
+}
+
+/// One sentence about how the program is doing.
+priv fn status(s: State) -> str {
+    if !s.problem.is_empty() { return s.problem.clone() }
+    match s.run {
+        .Running { percent } => if percent >= 95u64 { "Running in real time" } else { "Running at $percent% of real time" }
+        .Paused => "Paused"
+        .Stopped => "Stopped"
+    }
+}
+
+priv fn seconds(tenths: u64) -> str { "${tenths / 10u64}.${tenths % 10u64}" }
+
+/// The newest lines the program sent, as many as fit.
+priv fn serial(mut v: ui.View<Msg>, s: State) {
+    let title = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, C_MUTED)
+    let faint = type_style(mut v, 13.0, ui.FACE_REGULAR, C_FAINT)
+    let time = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO), color: .Some(ink(C_FAINT)) })
+    let text = type_style(mut v, 12.0, ui.FACE_TABULAR_MONO, C_TEXT)
+    v.row("heading", ui.Box { w: .Fill, h: .Fixed(BAR_H), pad: ui.Insets.xy(18.0, 0.0), align: .Center }) { mut v => v.text_box("title", "Serial output", .Fill, .Fixed(18.0), title) }
+    let room = ((v.height() - BAR_H - 14.0) / LINE_H).max(1.0).to_u64()
+    let first = s.lines.len().saturating_sub(room)
+    v.col("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+        if s.lines.is_empty() { v.text_box("none", "Nothing yet", .Fill, .Fixed(LINE_H), faint) }
+        for i in first..s.lines.len() {
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(LINE_H), gap: 12.0, align: .Center }) { mut v =>
+                v.text_box("at", seconds(s.lines[i].at), .Fixed(44.0), .Fixed(16.0), time)
+                v.text_box("text", s.lines[i].text, .Fill, .Fixed(16.0), text)
+            }
+        }
+    }
+}

@@ -1,0 +1,127 @@
+/// The workbench: a chip, how far it has got, and what the window shows of it. No I/O.
+namespace app
+
+/// The pin the light is wired to.
+const LIGHT_PIN: u64 = 4
+
+/// Real time that is let go when the window falls behind, so it never freezes to catch up.
+priv const LONGEST_STEP_NS: u64 = 50_000_000
+
+/// Older lines are dropped, so a program that prints forever doesn't fill the memory.
+priv const MOST_LINES: u64 = 2_000
+priv const DROPPED_AT_ONCE: u64 = 500
+/// A line is cut once it is this long, if the program doesn't end it.
+priv const LONGEST_LINE: u64 = 400
+
+struct Bench {
+    ui: view.State = view.State {}
+    chip: Option<c3.Chip> = .None
+    /// When the chip was last moved on, on the Mac's clock.
+    at_ns: u64 = 0
+    /// What the program has sent of a line it hasn't ended. The last line on screen shows it.
+    priv unfinished: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// How fast it has been running, for the last second or so: 1 is real time.
+    priv pace: f64 = 1.0
+}
+
+/// Puts `program` on a new chip and starts it.
+fn start(mut b: Bench, program: [u8], now_ns: u64) {
+    clear(mut b)
+    b.chip = .Some(c3.Chip.start(program) catch { bad => {
+        b.ui.problem = "${b.ui.program} can't run: ${bad.explain()}."
+        return
+    } })
+    b.ui.run = .Running { percent: 100 }
+    b.at_ns = now_ns
+}
+
+/// Empties the bench: no chip, nothing printed, the light off.
+fn clear(mut b: Bench) {
+    b.chip = .None
+    b.unfinished.clear()
+    b.pace = 1.0
+    b.ui = view.State { program: b.ui.program.clone(), run: .Stopped }
+}
+
+fn pause(mut b: Bench) { if b.ui.run is .Running { .. } { b.ui.run = .Paused } }
+
+fn resume(mut b: Bench, now_ns: u64) {
+    if b.ui.run is .Paused {
+        b.ui.run = .Running { percent: 100 }
+        b.at_ns = now_ns
+    }
+}
+
+/// Lets the chip run for as long as has passed since the last call.
+fn advance(mut b: Bench, now_ns: u64) {
+    if !(b.ui.run is .Running { .. }) || now_ns <= b.at_ns { return }
+    let passed = now_ns - b.at_ns
+    b.at_ns = now_ns
+    let step = std.num.min(passed, LONGEST_STEP_NS)
+    b.pace += (step.to_f64() / passed.to_f64() - b.pace) * std.num.min(1.0, passed.to_f64() / 1e9)
+    // 480 ticks are 1,000 nanoseconds.
+    let .Some(chip) = std.mem.take(mut b.chip) else { return }
+    move_on(mut b.ui, mut b.unfinished, mut chip, step * 12u64 / 25u64)
+    b.chip = .Some(move chip)
+    if b.ui.run is .Running { .. } { b.ui.run = .Running { percent: (b.pace * 100.0 + 0.5).to_u64() } }
+}
+
+priv fn move_on(mut s: view.State, mut unfinished: std.bytes.Bytes, mut chip: c3.Chip, ticks: u64) {
+    if ticks == 0u64 { return }
+    let from = chip.hardware.now
+    let bright = chip.hardware.pins.high_time(LIGHT_PIN, from)
+    let stopped = false
+    while !stopped && chip.hardware.now < from + ticks { stopped = chip.run(from + ticks) == .Stopped }
+    s.tenths = tenths(chip.hardware.now)
+    listen(mut s, mut unfinished, chip.hardware.serial.take().view_of())
+    // A light that blinks too fast to see looks dimmer instead.
+    let now = chip.hardware.now
+    if now > from { s.light = ((chip.hardware.pins.high_time(LIGHT_PIN, now) - bright).to_f64() / (now - from).to_f64()).to_f32() }
+    if chip.crash is .Some(trap) {
+        s.run = .Stopped
+        s.problem = crash_sentence(trap)
+        // From here on the pin stays as it is.
+        s.light = if chip.hardware.pins.is_high(LIGHT_PIN) { 1.0 } else { 0.0 }
+    }
+}
+
+priv fn tenths(ticks: u64) -> u64 { ticks / (c3.TICKS_PER_SECOND / 10u64) }
+
+/// Adds what the program sent to the lines on screen. A line it hasn't ended is the last one, and grows.
+priv fn listen(mut s: view.State, mut unfinished: std.bytes.Bytes, sent: [u8]) {
+    let at = s.tenths
+    // The unfinished line comes off, and goes back on with what was added to it.
+    if !unfinished.is_empty() && s.lines.try_pop() is .Some(line) { at = line.at }
+    for byte in sent {
+        if byte != '\n' && byte != '\r' { unfinished.push_byte(byte) }
+        if byte == '\n' || unfinished.len() >= LONGEST_LINE {
+            s.lines.push(view.Line { at, text: std.text.from_utf8_lossy(unfinished.view_of()) })
+            unfinished.clear()
+            at = s.tenths
+        }
+    }
+    if !unfinished.is_empty() { s.lines.push(view.Line { at, text: std.text.from_utf8_lossy(unfinished.view_of()) }) }
+    if s.lines.len() > MOST_LINES { s.lines.drop_front(DROPPED_AT_ONCE) }
+}
+
+/// A crash in words. What the chip has and this emulator doesn't isn't the program's fault.
+fn crash_sentence(t: rv32.Trap) -> str {
+    let did = match t.cause {
+        .FetchFault if c3.is_rom(t.value) => "it called ${hex(t.value)} in the chip's ROM, which isn't supported yet"
+        .LoadFault if c3.is_rom(t.value) => "it read from ${hex(t.value)} in the chip's ROM, which isn't supported yet"
+        .FetchFault => "it jumped to ${hex(t.value)}, where there is no code"
+        .IllegalInstruction => "${hex(t.value)} at ${hex(t.at)} isn't supported yet or isn't an instruction"
+        .Breakpoint => "it stopped itself at ${hex(t.at)}"
+        .LoadFault => "it read from ${hex(t.value)}, where there is nothing"
+        .StoreFault => "it wrote to ${hex(t.value)}, where nothing can be written"
+        .EnvironmentCall => "it asked for an operating system at ${hex(t.at)}"
+    }
+    "The program crashed: $did."
+}
+
+fn hex(x: u32) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("0x")
+    out.push_hex(x.to_u64(), 8u64, .Lower)
+    std.text.from_utf8_lossy(out.view_of())
+}

@@ -1,0 +1,61 @@
+/// Usage: `blood run gallery.main -- OUT_FOLDER`.
+namespace gallery
+
+priv struct Shot { name: str, state: view.State, w: f32 = 900.0, h: f32 = 560.0 }
+
+priv fn blinking(light: f32) -> view.State {
+    let lines: Vec<view.Line> = [view.Line { at: 0, text: "blink: light on pin 4" }]
+    for i in 0..9u64 { lines.push(view.Line { at: 5u64 * i, text: if i % 2u64 == 0u64 { "on" } else { "off" } }) }
+    view.State { program: "blink.bin", run: .Running { percent: 100 }, light, tenths: 42, lines }
+}
+
+priv fn shots() -> Vec<Shot> {
+    let long = blinking(1.0)
+    for i in 0..100u64 { long.lines.push(view.Line { at: 45u64 + 5u64 * i, text: "a line that is too long to fit beside the board, number $i" }) }
+    long.tenths = 12_345
+    long.run = .Running { percent: 62 }
+    let paused = blinking(1.0)
+    paused.run = .Paused
+    [
+        Shot { name: "on", state: blinking(1.0) }
+        Shot { name: "half", state: blinking(0.4) }
+        Shot { name: "off", state: blinking(0.0) }
+        Shot { name: "paused", state: move paused }
+        Shot { name: "long", state: move long, w: 1200.0, h: 760.0 }
+        Shot { name: "small", state: blinking(1.0), w: 840.0, h: 520.0 }
+        Shot { name: "problem", state: view.State { program: "sketch.bin", run: .Stopped, problem: "This is an ordinary ESP-IDF or Arduino program, and only programs built for direct boot work so far." } }
+    ]
+}
+
+priv fn keep(mut _s: view.State, move _m: view.Msg, move cmds: ui.Cmds<view.Msg>) -> ui.Cmds<view.Msg> { cmds }
+
+/// Draws until the picture settles, then writes it. False when there is no graphics device.
+priv fn shoot(shot: Shot, path: str) -> bool needs { ui.WindowHost } {
+    let sh = ui.Window.open(shot.w, shot.h, "gallery", .Dark, .Headless { scale: .Retina2x })
+    if !sh.is_open() { return false }
+    defer { sh.close() }
+    let scene = ui.Scene.open<view.Msg>(256, shot.w, shot.h)
+    for _i in 0..3u64 {
+        let kind = scene.step_host_with(shot.state, mut sh, view.draw)
+        if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present_offscreen(mut scene, kind, scene.wants_frame()) }
+        scene.invalidate()
+    }
+    sh.screenshot(path)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1u64 {
+        std.sys.Stdio.eprintln("usage: gallery OUT_FOLDER")
+        return 2u8
+    }
+    let failed: u64 = 0
+    provide { ui.WindowHost } {
+        for shot in shots() {
+            let ok = shoot(shot, std.path.join(args[0], "${shot.name}.png"))
+            std.sys.Stdio.eprintln("${shot.name}: ${if ok { "ok" } else { "failed" }}")
+            if !ok { failed += 1u64 }
+        }
+    }
+    if failed == 0u64 { 0u8 } else { 1u8 }
+}

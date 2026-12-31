@@ -1,0 +1,207 @@
+/// The workbench, run by a pretend clock.
+namespace app
+
+priv const MS: u64 = 1_000_000
+
+/// A bench running a real program from `firmware`, at time 0.
+priv fn bench_with(name: str) -> Bench needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = Bench {}
+    b.ui.program = "$name.bin"
+    start(mut b, std.sys.Fs.read("firmware/$name/$name.bin")?, 0u64)
+    b
+}
+
+/// A direct boot file with `code` as its instructions.
+fn direct_boot(code: [u32]) -> Vec<u8> {
+    let program: Vec<u8> = []
+    program.push_u32_le(0xAEDB_041Du32)
+    program.push_u32_le(0xAEDB_041Du32)
+    for word in code { program.push_u32_le(word) }
+    program
+}
+
+/// A bench running `code` at time 0.
+priv fn bench_running(code: [u32]) -> Bench {
+    let b = Bench {}
+    start(mut b, direct_boot(code), 0u64)
+    b
+}
+
+/// Instructions that make pin 4 a plain output and switch it on.
+priv fn light_on() -> Vec<u32> {
+    // lui a0, 0x60004 / lui a2, 1 / lui a3, 0x60009 / sw a2, 20(a3) / li a1, 0x10 / sw a1, 36(a0) / sw a1, 8(a0)
+    [0x6000_4537u32, 0x0000_1637u32, 0x6000_96B7u32, 0x00C6_AA23u32, 0x0100_0593u32, 0x02B5_2223u32, 0x00B5_2423u32]
+}
+
+/// Moves the clock from `from` to `to` milliseconds in frames of 16.
+priv fn play(mut b: Bench, from: u64, to: u64) {
+    let at = from
+    while at < to {
+        at = std.num.min(at + 16u64, to)
+        advance(mut b, at * MS)
+    }
+}
+
+test "the light and the lines follow the program in real time" {
+    provide { std.sys.Host } {
+        let b = bench_with("blink")?
+        play(mut b, 0, 400)
+        assert b.ui.light == 1.0f32
+        assert b.ui.run == .Running { percent: 100 }
+        assert b.ui.lines.len() == 2u64
+        play(mut b, 400, 800)
+        assert b.ui.light == 0.0f32
+        assert b.ui.lines.len() == 3u64
+        assert b.ui.lines[2].text == "off"
+        assert b.ui.lines[2].at == 5u64
+        assert b.ui.tenths == 8u64
+    }
+}
+
+test "nothing moves while it is paused, and no time is caught up afterwards" {
+    provide { std.sys.Host } {
+        let b = bench_with("blink")?
+        play(mut b, 0, 400)
+        pause(mut b)
+        play(mut b, 400, 5000)
+        assert b.ui.run == .Paused
+        assert b.ui.tenths == 4u64
+        assert b.ui.light == 1.0f32
+        resume(mut b, 5000u64 * MS)
+        play(mut b, 5000, 5300)
+        assert b.ui.tenths == 7u64
+        assert b.ui.light == 0.0f32
+    }
+}
+
+test "after a long gap the window goes on instead of catching up" {
+    provide { std.sys.Host } {
+        let b = bench_with("blink")?
+        advance(mut b, 60_000u64 * MS)
+        assert b.ui.tenths == 0u64
+        let .Running { percent } = b.ui.run else { assert false; return }
+        assert percent < 95u64
+    }
+}
+
+test "restarting starts over" {
+    provide { std.sys.Host } {
+        let b = bench_with("blink")?
+        play(mut b, 0, 1200)
+        start(mut b, std.sys.Fs.read("firmware/blink/blink.bin")?, 1200u64 * MS)
+        assert b.ui.program == "blink.bin"
+        assert b.ui.tenths == 0u64
+        assert b.ui.lines.is_empty()
+        play(mut b, 1200, 1300)
+        assert b.ui.lines.len() == 2u64
+    }
+}
+
+test "a file that isn't a program says so and doesn't run" {
+    let b = Bench {}
+    b.ui.program = "sketch.bin"
+    start(mut b, [0xE9u8, 0u8, 0u8, 0u8], 0u64)
+    assert b.ui.run == .Stopped
+    assert b.ui.problem == "sketch.bin can't run: it is an ordinary ESP-IDF or Arduino program, and only programs built for direct boot work so far."
+    // Time and the buttons do nothing to it.
+    pause(mut b)
+    resume(mut b, 5u64 * MS)
+    play(mut b, 5, 100)
+    assert b.ui.run == .Stopped
+}
+
+test "a crash stops the program and says what it did" {
+    let cases: Vec<(Vec<u32>, str)> = [
+        // sw s1, 4(zero)
+        ([0x0090_2223u32], "it wrote to 0x00000004, where nothing can be written")
+        // ecall
+        ([0x0000_0073u32], "it asked for an operating system at 0x42000008")
+        // csrr a0, 0x7e2: the chip counts cycles there.
+        ([0x7E20_2573u32], "0x7e202573 at 0x42000008 isn't supported yet or isn't an instruction")
+        // lui t0, 0x40000 / jr 0x50(t0)
+        ([0x4000_02B7u32, 0x0502_8067u32], "it called 0x40000050 in the chip's ROM, which isn't supported yet")
+        // lui t0, 0x40000 / lw a0, 0x50(t0)
+        ([0x4000_02B7u32, 0x0502_A503u32], "it read from 0x40000050 in the chip's ROM, which isn't supported yet")
+    ]
+    for (code, did) in cases {
+        let b = bench_running(code)
+        play(mut b, 0, 50)
+        assert b.ui.run == .Stopped
+        assert b.ui.problem == "The program crashed: $did."
+    }
+}
+
+test "a light that is on when the program crashes stays on" {
+    let code = light_on()
+    // ebreak
+    code.push(0x0010_0073u32)
+    let b = bench_running(code)
+    play(mut b, 0, 50)
+    assert b.ui.run == .Stopped
+    assert b.ui.light == 1.0f32
+}
+
+test "a light that is off when the program crashes stays off" {
+    let code = light_on()
+    // sw a1, 12(a0) / ebreak
+    code.push(0x00B5_2623u32)
+    code.push(0x0010_0073u32)
+    let b = bench_running(code)
+    play(mut b, 0, 50)
+    assert b.ui.run == .Stopped
+    assert b.ui.light == 0.0f32
+}
+
+test "text shows before the program ends its line" {
+    // lui a1, 0x60000 / li a0, 'h' / sw a0, 0(a1) / li a0, 'i' / sw a0, 0(a1) / j .
+    let b = bench_running([0x6000_05B7u32, 0x0680_0513u32, 0x00A5_A023u32, 0x0690_0513u32, 0x00A5_A023u32, 0x0000_006Fu32])
+    play(mut b, 0, 50)
+    assert b.ui.run is .Running { .. }
+    assert b.ui.lines.len() == 1u64
+    assert b.ui.lines[0].text == "hi"
+}
+
+test "text before a crash stays on screen" {
+    // lui a1, 0x60000 / li a0, 'h' / sw a0, 0(a1) / sw zero, 4(zero)
+    let b = bench_running([0x6000_05B7u32, 0x0680_0513u32, 0x00A5_A023u32, 0x0000_2223u32])
+    play(mut b, 0, 50)
+    assert b.ui.run == .Stopped
+    assert b.ui.lines.len() == 1u64
+    assert b.ui.lines[0].text == "h"
+}
+
+test "an unfinished line grows until the program ends it" {
+    let s = view.State { tenths: 3 }
+    let unfinished = std.bytes.Bytes.new()
+    listen(mut s, mut unfinished, b"read")
+    s.tenths = 7
+    listen(mut s, mut unfinished, b"")
+    assert s.lines.len() == 1u64
+    assert s.lines[0].text == "read"
+    listen(mut s, mut unfinished, b"ing\r\nnext")
+    assert s.lines.len() == 2u64
+    // It keeps the time it began at.
+    assert s.lines[0].text == "reading"
+    assert s.lines[0].at == 3u64
+    assert s.lines[1].text == "next"
+    assert s.lines[1].at == 7u64
+    listen(mut s, mut unfinished, b"\r\n")
+    assert s.lines.len() == 2u64
+    // An empty line is a line too.
+    listen(mut s, mut unfinished, b"\n")
+    assert s.lines.len() == 3u64
+    assert s.lines[2].text == ""
+}
+
+test "a program that never stops printing doesn't fill the memory" {
+    let s = view.State {}
+    let unfinished = std.bytes.Bytes.new()
+    for _i in 0..5000u64 { listen(mut s, mut unfinished, b"line\r\n") }
+    assert s.lines.len() <= MOST_LINES
+    assert s.lines[s.lines.len() - 1u64].text == "line"
+    // One endless line is cut into pieces of 400, and the last piece is still growing.
+    for _i in 0..1000u64 { listen(mut s, mut unfinished, b"x") }
+    let last = s.lines.len() - 1u64
+    assert s.lines[last - 1u64].text.len() == LONGEST_LINE
+    assert s.lines[last].text.len() == 1000u64 - 2u64 * LONGEST_LINE
+}

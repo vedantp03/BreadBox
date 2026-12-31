@@ -1,0 +1,2 @@
+/// The processor: runs RISC-V instructions one at a time. Knows nothing about the chip around it.
+Package { name: "rv32", caps: [] }

@@ -1,0 +1,39 @@
+namespace c3
+
+/// How many bytes the serial port can hold while it sends them.
+priv const SERIAL_ROOM: u64 = 128
+
+/// Serial port 0, sending only. The chip's startup code sets it to 115200 baud before a program runs.
+pub struct Serial {
+    /// What the program printed and nobody has taken yet.
+    priv sent: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// When the last byte that is waiting will be gone.
+    priv busy_until: u64 = 0
+}
+
+/// Takes what was printed since the last call.
+pub fn Serial.take(mut s: Serial) -> std.bytes.Bytes { std.mem.take(mut s.sent) }
+
+/// How many bytes are still waiting to be sent.
+priv fn waiting(s: Serial, now: u64) -> u64 {
+    if s.busy_until <= now { 0u64 } else { (s.busy_until - now + TICKS_PER_SERIAL_BYTE - 1u64) / TICKS_PER_SERIAL_BYTE }
+}
+
+priv fn read_serial(s: Serial, offset: u32, now: u64) -> Option<u32> {
+    match offset {
+        // Nothing was received.
+        0x00 => .Some(0u32)
+        0x1C => .Some(waiting(s, now).to_u32() << 16u32)
+        _ => .None
+    }
+}
+
+priv fn write_serial(mut s: Serial, offset: u32, value: u32, now: u64) -> bool {
+    if offset != 0u32 { return false }
+    // A program that doesn't wait for room loses what it prints.
+    if waiting(s, now) < SERIAL_ROOM {
+        s.sent.push_byte(value.to_u8())
+        s.busy_until = std.num.max(s.busy_until, now) + TICKS_PER_SERIAL_BYTE
+    }
+    true
+}

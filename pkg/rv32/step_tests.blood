@@ -1,0 +1,177 @@
+/// What the processor does around the calculations: jumps, control registers and traps. The calculations
+/// themselves are checked by `firmware/selftest`. Encodings are from LLVM's assembler, and the expected
+/// results from the RISC-V specifications.
+namespace rv32
+
+priv const BASE: u32 = 0x1000
+
+/// 64 bytes of memory at `BASE`, and nothing else.
+priv struct Tiny { bytes: Vec<u8> }
+
+priv fn Tiny.at(address: u32, size: u64) -> Option<u64> {
+    let from = address.wrapping_sub(BASE).to_u64()
+    if from + size <= 64u64 { .Some(from) } else { .None }
+}
+
+impl Bus for Tiny {
+    fn fetch(mut b: Tiny, address: u32) -> Option<u32> {
+        let .Some(from) = Tiny.at(address, 4u64) else { return .None }
+        .Some(std.bytes.load_u32_le(b.bytes, from))
+    }
+
+    fn load(mut b: Tiny, address: u32, size: u32) -> Option<u32> {
+        let .Some(from) = Tiny.at(address, size.to_u64()) else { return .None }
+        let value: u32 = 0
+        for i in 0..size.to_u64() { value = value | b.bytes[from + i].to_u32() << 8u32 * i.to_u32() }
+        .Some(value)
+    }
+
+    fn store(mut b: Tiny, address: u32, size: u32, value: u32) -> bool {
+        let .Some(from) = Tiny.at(address, size.to_u64()) else { return false }
+        for i in 0..size.to_u64() { b.bytes[from + i] = (value >> 8u32 * i.to_u32()).to_u8() }
+        true
+    }
+
+    fn read_control(mut b: Tiny, number: u32) -> Option<u32> { if number == 0xF14u32 { .Some(9u32) } else { .None } }
+}
+
+/// A processor about to run `program`, with 0x1234 in x5 and its trap handler at 0x2000.
+priv fn ready(program: [u32]) -> (Cpu, Tiny) {
+    let bytes = Vec.filled<u8>(64u64, 0u8)
+    for i in 0..program.len() { bytes.put_u32_le(4u64 * i, program[i]) }
+    let c = Cpu.starting_at(BASE)
+    c.x[5] = 0x1234u32
+    let _ = write_control(mut c, 0x305u32, 0x2000u32)
+    (move c, Tiny { bytes })
+}
+
+/// Runs `program` to its end and returns the processor. Fails the test if anything traps.
+priv fn finish(program: [u32]) -> Cpu {
+    let (c, b) = ready(program)
+    for _i in 0..program.len() {
+        let trap = step(mut c, mut b)
+        assert trap is .None
+    }
+    c
+}
+
+/// Runs the single instruction `word` and returns the trap it causes, with the processor after it.
+priv fn fault(word: u32) -> (Option<Trap>, Cpu) {
+    let (c, b) = ready([word])
+    let trap = step(mut c, mut b)
+    (trap, move c)
+}
+
+test "the zero register stays zero" {
+    // li zero, 5 / add t2, zero, zero
+    let c = finish([0x0050_0013u32, 0x0000_03B3u32])
+    assert c.x[0] == 0u32
+    assert c.x[7] == 0u32
+}
+
+test "jumps save where to come back to" {
+    // jal ra, .+8
+    let c = finish([0x0080_00EFu32])
+    assert c.pc == BASE + 8u32
+    assert c.x[1] == BASE + 4u32
+    // The compressed jump is 2 bytes long, so it comes back 2 bytes on.
+    let short = finish([0x2021u32])
+    assert short.pc == BASE + 8u32
+    assert short.x[1] == BASE + 2u32
+    // jalr t0: to the address in t0, before t0 or ra change.
+    let far = finish([0x9282u32])
+    assert far.pc == 0x1234u32
+    assert far.x[1] == BASE + 2u32
+}
+
+test "auipc adds to the address of the instruction" {
+    let c = finish([0x1234_5317u32])
+    assert c.x[6] == 0x1234_6000u32
+}
+
+test "control registers are read before they change" {
+    // csrrw t2, mscratch, t0 / csrr s0, mscratch / csrrsi s1, mscratch, 10
+    let c = finish([0x3402_93F3u32, 0x3400_2473u32, 0x3405_64F3u32])
+    assert c.x[7] == 0u32
+    assert c.x[8] == 0x1234u32
+    assert c.x[9] == 0x1234u32
+    // csrrci s1, mscratch, 3 / csrr s0, mscratch
+    let (d, b) = ready([0x3402_93F3u32, 0x3405_64F3u32, 0x3401_F4F3u32, 0x3400_2473u32])
+    for _i in 0..4u64 {
+        let trap = step(mut d, mut b)
+        assert trap is .None
+    }
+    assert d.x[9] == 0x123Eu32
+    assert d.x[8] == 0x123Cu32
+}
+
+test "the chip's own control registers can be read and not written" {
+    // csrr s1, mhartid / csrw mhartid, t0 / csrr s1, 0x7c0
+    let c = finish([0xF140_24F3u32])
+    assert c.x[9] == 9u32
+    for word in [0xF142_9073u32, 0x7C00_24F3u32] {
+        let (trap, _c) = fault(word)
+        assert trap == .Some(Trap { cause: .IllegalInstruction, at: BASE, value: word })
+    }
+}
+
+test "a trap goes to the handler and says what happened" {
+    // lw s1, 0(zero) / sw s1, 4(zero) / ecall / ebreak
+    let cases = [
+        (0x0000_2483u32, Trap { cause: .LoadFault, at: BASE, value: 0u32 }, 5u32)
+        (0x0090_2223u32, Trap { cause: .StoreFault, at: BASE, value: 4u32 }, 7u32)
+        (0x0000_0073u32, Trap { cause: .EnvironmentCall, at: BASE, value: 0u32 }, 11u32)
+        (0x0010_0073u32, Trap { cause: .Breakpoint, at: BASE, value: BASE }, 3u32)
+        (0u32, Trap { cause: .IllegalInstruction, at: BASE, value: 0u32 }, 2u32)
+    ]
+    for (word, want, number) in cases {
+        let (trap, c) = fault(word)
+        assert trap == .Some(want)
+        assert c.pc == 0x2000u32
+        assert c.mcause == number
+        assert c.mepc == BASE
+        assert c.mtval == want.value
+    }
+    // The register a failed load was for keeps its value.
+    // lw t0, 0(zero)
+    let (_trap, c) = fault(0x0000_2283u32)
+    assert c.x[5] == 0x1234u32
+}
+
+test "running where there is nothing is a trap too" {
+    let (c, b) = ready([])
+    c.pc = 0x8000u32
+    let trap = step(mut c, mut b)
+    assert trap == .Some(Trap { cause: .FetchFault, at: 0x8000u32, value: 0x8000u32 })
+}
+
+test "mret goes back and turns interrupts back on" {
+    // csrsi mstatus, 8 / ecall
+    let (c, b) = ready([0x3004_6073u32, 0x0000_0073u32, 0x3020_0073u32])
+    let first = step(mut c, mut b)
+    assert first is .None
+    assert c.interrupts_on
+    let trap = step(mut c, mut b)
+    assert trap is .Some(_)
+    assert !c.interrupts_on
+    // mret, from the program's third word, as if the handler were there.
+    c.pc = BASE + 8u32
+    let back = step(mut c, mut b)
+    assert back is .None
+    assert c.pc == BASE + 4u32
+    assert c.interrupts_on
+}
+
+test "encodings that mean nothing are illegal" {
+    // Made with LLVM's `.insn`: each is a valid shape with a function number no instruction uses.
+    for word in [0x0431_00B3u32, 0xFFF0_9093u32, 0x0000_B083u32, 0x0010_B023u32, 0x0000_90E7u32] {
+        let (trap, _c) = fault(word)
+        assert trap == .Some(Trap { cause: .IllegalInstruction, at: BASE, value: word })
+    }
+}
+
+test "waiting and ordering do nothing here" {
+    // wfi / fence / fence.i
+    let c = finish([0x1050_0073u32, 0x0FF0_000Fu32, 0x0000_100Fu32])
+    assert c.pc == BASE + 12u32
+}

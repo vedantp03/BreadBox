@@ -1,0 +1,26 @@
+namespace c3
+
+/// The system timer's first counter. A program asks for its value, waits until it is ready, and reads the
+/// two halves.
+@derive(Copy)
+pub struct Timer {
+    priv captured: u64 = 0
+}
+
+priv const TIMER_VALUE_READY: u32 = 0x2000_0000
+priv const TIMER_ASK: u32 = 0x4000_0000
+
+priv fn read_timer(t: Timer, offset: u32) -> Option<u32> {
+    match offset {
+        0x04 => .Some(TIMER_VALUE_READY)
+        0x40 => .Some((t.captured >> 32u64).to_u32() & 0xF_FFFFu32)
+        0x44 => .Some(t.captured.to_u32())
+        _ => .None
+    }
+}
+
+priv fn write_timer(mut t: Timer, offset: u32, value: u32, now: u64) -> bool {
+    if offset != 4u32 { return false }
+    if value & TIMER_ASK != 0u32 { t.captured = now / TICKS_PER_TIMER_COUNT }
+    true
+}

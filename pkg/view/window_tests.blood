@@ -1,0 +1,88 @@
+/// Clicks the window's buttons the way a person would, and checks the messages that come out.
+namespace view
+
+priv struct Desk { s: State, sent: Vec<Msg> = [] }
+
+priv fn desk_draw(d: Desk, mut v: ui.View<Msg>) { draw(d.s, mut v) }
+
+priv fn desk_on(mut d: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    d.sent.push(msg)
+    cmds
+}
+
+priv fn show(mut w: ui.Scene<Msg>, d: Desk) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, desk_draw)
+}
+
+priv fn open_scene(d: Desk) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(256, 900.0, 560.0)
+    w.prefer(.Instant)
+    show(mut w, d)
+    w
+}
+
+/// Clicks the middle of a button. False if it isn't there.
+priv fn click(mut w: ui.Scene<Msg>, mut d: Desk, key: str) -> bool {
+    let .Some(r) = w.rect_of(ui.key("window").child("stage").child("top").child(key)) else { return false }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    w.input_with(mut d, .Move { x, y }, desk_draw, desk_on)
+    show(mut w, d)
+    w.input_with(mut d, .Down { x, y }, desk_draw, desk_on)
+    w.input_with(mut d, .Up { x, y }, desk_draw, desk_on)
+    show(mut w, d)
+    true
+}
+
+test "pause turns into resume, and restart is always there" {
+    let d = Desk { s: State { program: "blink.bin", run: .Running { percent: 100 } } }
+    let w = open_scene(d)
+    assert click(mut w, mut d, "pause")
+    d.s.run = .Paused
+    show(mut w, d)
+    assert !click(mut w, mut d, "pause")
+    assert click(mut w, mut d, "resume")
+    assert click(mut w, mut d, "restart")
+    assert d.sent == [Msg.Pause, Msg.Resume, Msg.Restart]
+}
+
+test "a stopped program can only be restarted" {
+    let d = Desk { s: State { program: "blink.bin", run: .Stopped, problem: "The program crashed." } }
+    let w = open_scene(d)
+    let _ = click(mut w, mut d, "pause")
+    assert d.sent.is_empty()
+    assert click(mut w, mut d, "restart")
+    assert d.sent == [Msg.Restart]
+}
+
+test "the program's name isn't under the window's own buttons" {
+    let w = open_scene(Desk { s: State { program: "blink.bin" } })
+    let .Some(name) = w.rect_of(ui.key("window").child("stage").child("top").child("name")) else { assert false; return }
+    // With a unified toolbar, macOS puts the last of them 65 to 79 points from the left.
+    assert name.x > 79.0
+}
+
+test "a screen reader says the light is on whenever it glows" {
+    for (light, said) in [(0.0f32, "It is off."), (0.3f32, "It is on."), (1.0f32, "It is on.")] {
+        let w = open_scene(Desk { s: State { light } })
+        assert w.a11y.speak(ui.key("window").child("stage").child("middle").child("scene")).contains(said)
+    }
+}
+
+test "the newest lines are the ones on screen" {
+    let lines = std.Vec.from_fn(500u64) { i => Line { at: i, text: "line $i" } }
+    let d = Desk { s: State { lines, run: .Paused } }
+    let w = open_scene(d)
+    let list = ui.key("window").child("side").child("lines")
+    assert w.rect_of(list.index(0)) is .None
+    let .Some(last) = w.rect_of(list.index(499)) else { assert false; return }
+    assert last.y + last.h <= 560.0
+}
+
+test "colours mix evenly and stay in range" {
+    assert mix(0x000000, 0xFF8040, 0.0) == ink(0x000000)
+    assert mix(0x000000, 0xFF8040, 1.0) == ink(0xFF8040)
+    assert mix(0x000000, 0xFF8040, 7.0) == ink(0xFF8040)
+    assert mix(0x204060, 0x406080, 0.5) == ink(0x305070)
+}
