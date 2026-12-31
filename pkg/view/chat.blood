@@ -102,7 +102,7 @@ priv fn message(mut v: ui.View<Msg>, s: State, i: u64, b: Block) {
             rows(mut v, m.pieces, b.rows, s.shown)
             if m.made is .Some(made) {
                 if !b.rows.is_empty() { v.spacer("gap", .Fill, .Fixed(MADE_GAP)) }
-                program_box(mut v, made, i, made.code == s.running)
+                program_box(mut v, made, i, made.code == s.running && !(s.run is .Stopped))
             }
         }
         return

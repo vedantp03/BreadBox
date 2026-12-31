@@ -160,6 +160,27 @@ fn Maker.pop(mut m: Maker, rd: u32) {
     m.put(add_number(SP, SP, 4u32))
 }
 
+/// Has what was put from `middle` on run before what was put from `start` to there. Jumps only know how far they go,
+/// so they stay right.
+fn Maker.swap(mut m: Maker, start: u64, middle: u64) {
+    let first = m.code[start..middle].to_vec()
+    let second = m.code.len() - middle
+    for i in 0..second { m.code[start + i] = m.code[middle + i] }
+    for i in 0..first.len() { m.code[start + second + i] = first[i] }
+    for i in 0..m.calls.len() {
+        let k = m.calls.len() - 1u64 - i
+        let (at, f) = m.calls[k]
+        if at < start { break }
+        m.calls[k] = (if at < middle { at + second } else { at - first.len() }, f)
+    }
+    for i in 0..m.text_uses.len() {
+        let k = m.text_uses.len() - 1u64 - i
+        let (at, into) = m.text_uses[k]
+        if at < start { break }
+        m.text_uses[k] = (if at < middle { at + second } else { at - first.len() }, into)
+    }
+}
+
 /// Puts where `spot` is in `rd`.
 fn Maker.put_address(mut m: Maker, rd: u32, spot: Spot) {
     match spot {

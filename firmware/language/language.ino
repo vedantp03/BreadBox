@@ -28,6 +28,10 @@ void fill(int* list, int count) { for (int i = 0; i < count; ++i) list[i] = i * 
 unsigned mix(unsigned a) { a ^= a << 13; a ^= a >> 17; a ^= a << 5; return a; }
 int next() { static int n = 5; n++; return n; }
 void nothing() {}
+int hits = 0;
+int hit() { hits++; return 10; }
+int turn() { hits++; return hits; }
+int other_text() { text = "XY"; return 1; }
 char upper(char c) { if (c >= 'a' && c <= 'z') return c - 'a' + 'A'; return c; }
 
 void kinds() {
@@ -47,6 +51,7 @@ void kinds() {
   Serial.println(255, HEX); Serial.println(-1, HEX); Serial.println(10, BIN); Serial.println(64, OCT); Serial.println(9, DEC);
   int ten = 10; Serial.println(-5, DEC); Serial.println(d, ten); Serial.println(negative, DEC); Serial.println(t, DEC); Serial.println(BIG, DEC); Serial.print(-5, DEC); Serial.println(); Serial.println(-5, OCT);
   Serial.println((int('z') - 97) * 2); Serial.println((byte(d) + 1) % 8); Serial.println((int)(byte(d))); Serial.println((unsigned(d) >> 28) + (Mode(7) == FAST));
+  signed char tiny = -5; Serial.println(tiny < 0); Serial.println((int)tiny); Serial.println(tiny); tiny -= 124; Serial.println(tiny); char signed turned = 200; Serial.println(turned);
   Serial.println(0x1F + 0b101 + 010); Serial.println(sizeof(int)); Serial.println(sizeof(squares) / sizeof(squares[0])); Serial.println(sizeof(small));
 }
 
@@ -91,10 +96,26 @@ void lists() {
   char row[12] = "ab"; row[2] = 'c'; Serial.println(row); Serial.println((int)row[7]);
 }
 
+void order() {
+  int here[4] = { 0, 5, 7, 9 }; int i = 1;
+  hits = 1; hits += hit(); Serial.println(hits); hits *= 2 + hit(); Serial.println(hits); i -= i++; Serial.println(i);
+  hits = 0; here[turn()] = turn(); Serial.println(here[1]); Serial.println(here[2]);
+  hits = 0; here[turn()] += turn(); Serial.println(here[1]); Serial.println(here[2]);
+  i = 2; here[i] = i++; Serial.println(here[2]); Serial.println(here[3]);
+  hits = 0; here[here[turn()] = 3] = here[turn()] = 8; for (i = 0; i < 4; i++) { Serial.print(here[i]); Serial.print(' '); } Serial.println();
+  text = "ab"; Serial.println(text[other_text()]);
+}
+
+void choices() {
+  unsigned large = 3000000000; byte b = 200; byte less = 100; char c = 'a';
+  Serial.println(max(large, 5UL)); Serial.println(min(large, 5)); Serial.println(max(-1, 1u)); Serial.println(min(-1, 1u)); Serial.println(max(b, less)); Serial.println(max(c, 'b')); Serial.println(min(c, 98));
+  Serial.println(constrain(large, 0, 10)); Serial.println(constrain(-5, 0, 10u)); Serial.println(constrain(-5, 0u, 10)); Serial.println(constrain(5, 10u, -1)); Serial.println(constrain(-5, 0, 10)); Serial.println(constrain(c, 'b', 'z')); Serial.println(constrain(b, 10, less));
+}
+
 void setup() {
   Serial.begin(115200); while (!Serial) {}
   pinMode(LED, OUTPUT); digitalWrite(LED, HIGH); Serial.println(digitalRead(LED)); digitalWrite(LED, !digitalRead(LED)); Serial.println(digitalRead(LED));
-  kinds(); flow(); Serial.println(); logic(); lists();
+  kinds(); flow(); Serial.println(); logic(); lists(); order(); choices();
   Serial.println(from_call); Serial.println(total); Serial.println(counter + other); Serial.println(TWICE_LED); Serial.println(mode); Serial.println(FASTER);
   Serial.println(add(1, add(0, 0, 2), twice(2))); Serial.println(fib(15)); Serial.println(mix(12345)); next(); next(); Serial.println(next());
   Serial.println(constrain(50, 0, 20)); Serial.println(map(512, 0, 1023, 0, 255)); Serial.println(abs(-5)); Serial.println(min(3, -4)); Serial.println(max(3, -4));

@@ -243,7 +243,7 @@ priv fn report(b: Bench) -> guide.Scene {
     let light = if b.ui.light > 0.95 { "on" } else if b.ui.light > 0.0 { "dimmed" } else { "off" }
     let printed = std.bytes.Bytes.new()
     for i in b.ui.lines.len().saturating_sub(LINES_TOLD)..b.ui.lines.len() { printed.push_str("${seconds(b.ui.lines[i].at)} s: ${b.ui.lines[i].text}\n") }
-    let editing = if !b.ui.has_code || b.ui.code.value == b.ui.running { "" } else if b.ui.mistake is .Some(m) { " The text below isn't what is running. The person is changing it, and it can't be built. Line ${m.line}: ${m.why}" } else { " The text below isn't quite what is running. The person is changing it and hasn't pressed Run yet." }
+    let editing = if !b.ui.has_code || b.ui.code.value == b.ui.running { "" } else if b.ui.mistake is .Some(m) { " The text below isn't that program. The person is changing it, and it can't be built. Line ${m.line}: ${m.why}" } else { " The text below isn't quite that program. The person is changing it and hasn't pressed Run yet." }
     guide.Scene { state: "The program ${b.ui.program} $doing It has run for ${seconds(b.ui.tenths)} seconds.$pins The light is $light at this moment.$editing", printed: std.text.from_utf8_lossy(printed.view_of()), program: if b.ui.has_code { b.ui.code.value.clone() } else { "" } }
 }
 

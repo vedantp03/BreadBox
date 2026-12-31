@@ -19,7 +19,7 @@ inline void pinMode(int, int) {}
 static int levels[32];
 inline void digitalWrite(int p, int v) { levels[p] = v; }
 inline int digitalRead(int p) { return levels[p]; }
-inline int constrain(int x, int l, int h) { return x < l ? l : x > h ? h : x; }
+template<class A, class B, class C> inline auto constrain(A x, B l, C h) { return x < l ? l : x > h ? h : x; }
 template<class A, class B> inline auto max(A a, B b) { return a > b ? a : b; }
 template<class A, class B> inline auto min(A a, B b) { return a < b ? a : b; }
 inline int map(int x, int a, int b, int c, int d) { return (x - a) * (d - c) / (b - a) + c; }

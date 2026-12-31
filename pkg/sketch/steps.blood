@@ -26,6 +26,7 @@ fn Maker.type_here(mut m: Maker) -> (Base, Extra) fails { Mistake } {
     let extra = Extra {}
     let base: Option<Base> = .None
     let unsigned = false
+    let signed = false
     let longs: u64 = 0
     let is_short = false
     while m.is_type_at(m.at) {
@@ -35,7 +36,8 @@ fn Maker.type_here(mut m: Maker) -> (Base, Extra) fails { Mistake } {
         let found: Option<Base> = match text {
             "const" | "constexpr" => { extra.fixed = true; continue }
             "static" => { extra.stays = true; continue }
-            "volatile" | "signed" => continue
+            "volatile" => continue
+            "signed" => { signed = true; continue }
             "unsigned" => { unsigned = true; continue }
             "long" => { longs += 1u64; continue }
             "short" => { is_short = true; continue }
@@ -62,6 +64,7 @@ fn Maker.type_here(mut m: Maker) -> (Base, Extra) fails { Mistake } {
     if longs > 1u64 { fail Mistake { line: m.line_before(), why: "long long is larger than what works yet. Use unsigned long." } }
     let plain = base ?? .Int
     if is_short { plain = .Short }
+    if signed && plain == .Char { plain = .Tiny }
     if unsigned { plain = match plain { .Char | .Tiny => .Byte, .Short => .UShort, .Int => .Unsigned, _ => plain } }
     (plain, extra)
 }
@@ -445,7 +448,10 @@ priv fn Maker.list(mut m: Maker, name: str, base: Base, extra: Extra, shared: bo
     let given: u32 = 0
     let has_values = m.take("=")
     if has_values { given = m.count_given(base)? }
-    if length is .None && has_values { length = .Some(given) }
+    if length is .None && has_values {
+        if given == 0u32 { fail Mistake { line, why: "A list needs room for at least one value." } }
+        length = .Some(given)
+    }
     let .Some(n) = length else { fail Mistake { line, why: "How long is this list? Put a number in the square brackets, or give it values with = { }." } }
     if given > n { fail Mistake { line, why: "This list has room for $n values, and it gets $given." } }
     if !has_values && extra.fixed { fail Mistake { line, why: "$name is a const, so it needs its values right here." } }

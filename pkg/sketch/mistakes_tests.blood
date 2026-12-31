@@ -74,6 +74,19 @@ test "an enum class is told to be a plain enum, and a plain one works" {
     assert told("enum Mode { SLOW, FAST };\nMode mode = FAST;$REST") == ""
 }
 
+test "a list without room for anything is refused, however its length is given" {
+    for list in ["int steps[] = { };", "int steps[0];", "byte steps[] = {};", "static int steps[] = {};"] {
+        assert told("$list$REST") == "1: A list needs room for at least one value."
+        assert told_in_loop(list) == "2: A list needs room for at least one value."
+    }
+    assert told("int steps[4] = { };$REST") == ""
+}
+
+test "a second #define with the same name is refused" {
+    for value in ["5", "4", ""] { assert told("#define N 4\n#define N $value\nint x = N;$REST") == "2: There are two #defines called N. Take one of them away, or give it another name." }
+    assert told("#define N 4\n#define M N\nint x = M;$REST") == ""
+}
+
 test "a value for when a call leaves one out is told as what it is" {
     for (takes, line) in [("int times, int wait = 200", 1u64), ("int times,\nint wait = 200", 2u64), ("const char* text = \"hi\"", 1u64), ("int, int = 200", 1u64)] {
         assert told("void flash($takes) { }$REST") == "$line: Default values, with a = in these brackets, don't work yet. Leave out the = and what follows it, and give the value in every call."

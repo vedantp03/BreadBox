@@ -32,13 +32,14 @@ fn Maker.deeper(mut m: Maker) fails { Mistake } {
 fn Maker.value(mut m: Maker) -> Value fails { Mistake } {
     m.deeper()?
     let start = m.at
+    let code_start = m.code.len()
     let left = m.choice()?
     let mark = if m.words[m.at].kind == .Mark { m.words[m.at].text.clone() } else { "" }
     let changes = match mark { "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => true, _ => false }
     if changes {
         m.may_change(left, start)?
         m.at += 1u64
-        left = m.change(left, mark[0..mark.len() - 1u64])?
+        left = m.change(left, mark[0..mark.len() - 1u64], code_start)?
         if mark == "=" { m.assigned = .Some(start) }
     }
     m.depth -= 1u64
@@ -57,25 +58,30 @@ fn Maker.may_change(m: Maker, v: Value, start: u64) fails { Mistake } {
     if v.fixed { fail Mistake { line, why: "${m.words[start].text} is a const, so it can't be changed." } }
 }
 
-/// `left = value`, or `left op= value`. The new value ends up in a0.
-priv fn Maker.change(mut m: Maker, left: Value, op: str) -> Value fails { Mistake } {
-    let plain = Value { ty: left.ty, held: .Here }
-    let is_item = left.held is .Item
-    if is_item { m.push() }
-    let waiting: Option<u64> = .None
-    if !op.is_empty() {
-        m.fetch(left, A0)?
-        m.push()
-        waiting = .Some(m.code.len())
-    }
+/// `left = value`, or `left op= value`. The right side is worked out first, even before what the left one has in its
+/// square brackets. The code for that begins at `start`. The new value ends up in a0.
+priv fn Maker.change(mut m: Maker, left: Value, op: str, start: u64) -> Value fails { Mistake } {
     let line = m.line_before()
+    let middle = m.code.len()
     let right = m.value()?
-    let result = if waiting is .Some(_) { m.combine(op, plain, waiting, right, line)? } else { right }
-    m.fetch_as(result, left.ty)?
-    if is_item {
-        m.pop(T1)
-        m.put(op_store(left.ty.base.size_code(), A0, T1, 0u32))
-    } else if left.held is .There { spot } { m.store(spot) }
+    let plain = Value { ty: left.ty, held: .Here }
+    if left.held is .There { spot } {
+        m.fetch_as(if op.is_empty() { right } else { m.combine(op, left, .None, right, line)? }, left.ty)?
+        m.store(spot)
+        return plain
+    }
+    let ty = if op.is_empty() { left.ty } else { m.match_up(op, left, right, line)? }
+    if op.is_empty() { m.fetch_as(right, ty)? } else { m.fetch(right, A0)? }
+    m.push()
+    m.swap(start, middle)
+    m.put(copy(T1, A0))
+    if op.is_empty() { m.pop(A0) } else {
+        m.pop(A1)
+        m.put(load_item(left.ty.base, A0, T1))
+        m.operate(op, ty.base == .Int)
+        m.put_narrow(ty, left.ty.base)
+    }
+    m.put(op_store(left.ty.base.size_code(), A0, T1, 0u32))
     plain
 }
 
@@ -149,20 +155,23 @@ priv fn Maker.both(mut m: Maker, left: Value, is_and: bool, tight: u64) -> Value
     Value { ty: BOOL, held: .Here }
 }
 
-/// Works out `left op right`. If the left one isn't known already, it waits on the stack, and `waiting` is where
-/// the code went on after that.
-priv fn Maker.combine(mut m: Maker, op: str, left: Value, waiting: Option<u64>, right: Value, line: u64) -> Value fails { Mistake } {
+/// The kind of value `left op right` is worked out as.
+priv fn Maker.match_up(m: Maker, op: str, left: Value, right: Value, line: u64) -> Type fails { Mistake } {
     if left.held is .Nothing || right.held is .Nothing { fail Mistake { line, why: "This function gives nothing back, so there is no value to use here." } }
     if left.ty.many || right.ty.many {
         if op == "+" { fail Mistake { line, why: "Text can't be joined with +. Print the parts one after the other, with Serial.print for the first ones and Serial.println for the last." } }
         fail Mistake { line, why: "Lists and text can't be used with $op. Use one of it, such as text[0]." }
     }
-    let ty = if op == "<<" || op == ">>" { joined(left.ty, INT) } else { joined(left.ty, right.ty) }
+    if right.held is .Known { value: 0 } && (op == "/" || op == "%") { fail Mistake { line, why: "Nothing can be divided by zero." } }
+    if op == "<<" || op == ">>" { joined(left.ty, INT) } else { joined(left.ty, right.ty) }
+}
+
+/// Works out `left op right`. If the left one isn't known already, it waits on the stack, and `waiting` is where
+/// the code went on after that.
+priv fn Maker.combine(mut m: Maker, op: str, left: Value, waiting: Option<u64>, right: Value, line: u64) -> Value fails { Mistake } {
+    let ty = m.match_up(op, left, right, line)?
     let gives = if strength(op) == 6u64 || strength(op) == 7u64 { BOOL } else { ty }
-    if right.held is .Known { value: b } {
-        if b == 0u32 && (op == "/" || op == "%") { fail Mistake { line, why: "Nothing can be divided by zero." } }
-        if left.held is .Known { value: a } && fold(op, ty.base == .Int, a, b) is .Some(value) { return known(value, gives) }
-    }
+    if left.held is .Known { value: a } && right.held is .Known { value: b } && fold(op, ty.base == .Int, a, b) is .Some(value) { return known(value, gives) }
     if waiting is .Some(at) {
         // Often the right one needed no code, and then the left one is still in a0 and doesn't have to wait.
         if m.code.len() == at {
@@ -305,8 +314,8 @@ priv fn Maker.one_of(mut m: Maker, v: Value, start: u64) -> Value fails { Mistak
     let line = m.line()
     if !v.ty.many { fail Mistake { line, why: "${m.words[start].text} isn't a list, so [ ] can't be used with it." } }
     m.at += 1u64
-    let waits = v.held is .Here
-    if waits { m.push() }
+    let waits = v.held is .Here | .There { .. }
+    if waits { m.fetch(v, A0)?; m.push() }
     let index = m.value()?
     m.need("]")?
     let n = if m.words[start].kind == .Name { m.length_of(m.words[start].text) } else { 0u32 }

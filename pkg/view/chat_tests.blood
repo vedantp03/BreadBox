@@ -183,3 +183,17 @@ test "a program that came with an answer can be opened, and run again once anoth
     assert click_on(mut w, mut d, made.child("again"))
     assert d.sent == [Msg.Open { tab: .Code }, Msg.RunMade { message: 1 }]
 }
+
+test "a program that crashed isn't shown as running, and can be run again" {
+    let d = Desk { s: State { program: "SOS", run: .Running { percent: 100 }, has_claude: true, has_code: true, running: "sos" } }
+    d.s.talk = [person("SOS please"), Said { who: .Guide, pieces: [Piece { text: "Watch it." }], made: .Some(Made { name: "SOS", code: "sos", stage: .Ready }) }]
+    let w = open_scene(d)
+    let made = side().child("talk").child("messages").index(1).child("answer").child("made")
+    assert w.a11y.speak(made.child("words").child("about")).contains("Running on the board")
+    d.s.run = .Stopped
+    d.s.problem = "The program crashed."
+    show(mut w, d)
+    assert w.a11y.speak(made.child("words").child("about")).contains("Not running any more")
+    assert !click_on(mut w, mut d, made.child("show")) && click_on(mut w, mut d, made.child("again"))
+    assert d.sent == [Msg.RunMade { message: 1 }]
+}

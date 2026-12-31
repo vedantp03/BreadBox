@@ -139,6 +139,15 @@ int min(int a, int b) { return a < b ? a : b; }
 int max(int a, int b) { return a > b ? a : b; }
 int constrain(int x, int low, int high) { return x < low ? low : x > high ? high : x; }
 
+// The same if at least one of the values is unsigned.
+unsigned __min(unsigned a, unsigned b) { return a < b ? a : b; }
+unsigned __max(unsigned a, unsigned b) { return a > b ? a : b; }
+unsigned __constrain(int x, int low, int high, bool low_unsigned, bool high_unsigned) {
+  if (low_unsigned ? (unsigned)x < (unsigned)low : x < low) return low;
+  if (high_unsigned ? (unsigned)x > (unsigned)high : x > high) return high;
+  return x;
+}
+
 int map(int x, int from_low, int from_high, int to_low, int to_high) {
   if (from_low == from_high) return -1;
   return (x - from_low) * (to_high - to_low) / (from_high - from_low) + to_low;

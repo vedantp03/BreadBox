@@ -198,6 +198,27 @@ test "a mistake is shown under the program, and Claude can be asked about it" {
     assert !click_side(mut w, mut d, fix)
 }
 
+test "the line beside Run only says that something runs while it does" {
+    let wrong = Mistake { line: 1, why: "A ; is missing at the end of this line." }
+    let cases: Vec<(Run, str, bool, str)> = [
+        (.Running { percent: 100 }, "int x;", false, "This is what the board runs")
+        (.Stopped, "int x;", false, "This isn't running any more")
+        (.Running { percent: 100 }, "int x", true, "The program before it is still running")
+        (.Paused, "int x", true, "The program before it is still running")
+        (.Stopped, "int x", true, "Press Run once it is put right")
+        (.Stopped, "int y;", false, "Press Run to try your changes")
+    ]
+    for (run, code, is_wrong, want) in cases {
+        let d = Desk { s: State {} }
+        let w = editing(mut d, "int x;")
+        d.s.run = run
+        d.s.code = Draft.of(code)
+        if is_wrong { d.s.mistake = .Some(wrong.clone()) }
+        show(mut w, d)
+        assert w.a11y.speak(side().child("foot").child("about")).contains(want)
+    }
+}
+
 test "the tabs switch between Claude and the program, and a finished file offers the example" {
     let d = Desk { s: State {} }
     let w = editing(mut d, "int x;")

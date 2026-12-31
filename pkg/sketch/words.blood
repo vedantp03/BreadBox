@@ -124,6 +124,7 @@ priv fn directive(text: str, line: u64, mut defines: Vec<Define>) fails { Mistak
     if words.is_empty() || words[0].kind != .Name { fail Mistake { line, why: "A #define needs a name and a value, such as #define LED 4." } }
     if takes_values { fail Mistake { line, why: "A #define with brackets after its name doesn't work yet. Write a function instead." } }
     let name = words[0].text.clone()
+    for d in defines { if d.name == name { fail Mistake { line, why: "There are two #defines called $name. Take one of them away, or give it another name." } } }
     words.drop_front(1u64)
     for w in words { if w.text == ";" && w.kind == .Mark { fail Mistake { line, why: "A #define has no ; at its end." } } }
     defines.push(Define { name, words })

@@ -110,6 +110,13 @@ test "a question carries how the workbench is" {
     assert scene.state == "The program own.bin isn't running. It crashed. It has run for 1.2 seconds. The program uses no pin as an output. The light is off at this moment."
     assert scene.printed.starts_with("2.5 s: line 25\n") && scene.printed.ends_with("3.9 s: line 39\n")
     assert scene.program == ""
+    // After a crash nothing runs, whatever is being written.
+    b.ui.has_code = true
+    b.ui.running = "int x;"
+    b.ui.code = view.Draft.of("int y;")
+    assert report(b).state.ends_with(" The text below isn't quite that program. The person is changing it and hasn't pressed Run yet.")
+    b.ui.mistake = .Some(view.Mistake { line: 1, why: "It is wrong." })
+    assert report(b).state.ends_with(" The text below isn't that program. The person is changing it, and it can't be built. Line 1: It is wrong.")
 }
 
 test "if Claude quits after an answer was stopped, the next question isn't left waiting" {

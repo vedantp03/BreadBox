@@ -404,9 +404,13 @@ priv fn mistake(mut v: ui.View<Msg>, s: State, lines: Vec<Row>, height: f32) {
 
 priv fn foot(mut v: ui.View<Msg>, s: State) {
     let changed = s.code.value != s.running
+    let stopped = s.run is .Stopped
+    let about = if !changed {
+        if s.code.replaced { "Command+Z brings the old program back" } else if stopped { "This isn't running any more" } else { "This is what the board runs" }
+    } else if s.running.is_empty() || stopped && s.mistake is .Some(_) { "Press Run once it is put right" } else if s.mistake is .Some(_) { "The program before it is still running" } else { "Press Run to try your changes" }
     let text = type_style(mut v, 12.0, ui.FACE_REGULAR, C_FAINT)
     v.row("foot", ui.Box { w: .Fill, h: .Fixed(FOOT_H), pad: ui.Insets { left: CHAT_PAD, right: 14.0, bottom: 6.0 }, gap: 10.0, align: .Center }) { mut v =>
-        v.text_box("about", if !changed && s.code.replaced { "Command+Z brings the old program back" } else if !changed { "This is what the board runs" } else if s.running.is_empty() { "Press Run once it is put right" } else if s.mistake is .Some(_) { "The program before it is still running" } else { "Press Run to try your changes" }, .Fill, .Hug, text)
+        v.text_box("about", about, .Fill, .Hug, text)
         if changed { bright_button(mut v, "run", "Run", .Fixed(84.0), 32.0, .Run) } else { button(mut v, "run", "Run", true, .Run) }
     }
 }

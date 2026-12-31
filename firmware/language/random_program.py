@@ -5,11 +5,15 @@ import sys
 R = random.Random(int(sys.argv[1]))
 VARIABLES = {
     "i0": "int", "i1": "int", "u0": "unsigned", "u1": "unsigned long", "l0": "long", "b0": "byte", "c0": "char",
-    "t0": "int8_t", "s0": "int16_t", "w0": "uint16_t", "yes": "bool",
+    "t0": "int8_t", "x0": "signed char", "s0": "int16_t", "w0": "uint16_t", "yes": "bool",
 }
 LISTS = {"ai": "int", "ab": "byte", "as": "int16_t"}
 PLAIN = "+ - * & | ^".split()
 COMPARING = "< > <= >= == !=".split()
+KINDS = ["int", "unsigned", "byte", "char", "int8_t", "int16_t", "uint16_t", "bool"]
+CHANGING = "= += -= *= &= |= ^=".split()
+# Each of these has a function that changes it as well.
+CHANGED = ["i0", "u0", "b0", "x0", "s0"]
 
 
 def number():
@@ -30,8 +34,10 @@ def calculation(depth):
         return f"{R.choice(list(LISTS))}[{calculation(max(depth - 1, 0))} & 3]"
     a, b = calculation(depth - 1), calculation(depth - 1)
     kind = R.random()
-    if kind < 0.45:
+    if kind < 0.39:
         return f"({a} {R.choice(PLAIN)} {b})"
+    if kind < 0.45:
+        return R.choice([f"min({a}, {b})", f"max({a}, {b})", f"constrain({a}, {b}, {calculation(depth - 1)})"])
     if kind < 0.55:
         return f"({a} {R.choice(['<<', '>>'])} ({b} & 31))"
     if kind < 0.63:
@@ -45,7 +51,7 @@ def calculation(depth):
     if kind < 0.94:
         return f"({R.choice('-~!')}{a})"
     if kind < 0.97:
-        return f"({R.choice(['int', 'unsigned', 'byte', 'char', 'int8_t', 'int16_t', 'uint16_t', 'bool'])}){a}"
+        return R.choice([f"({R.choice(KINDS)}){a}", f"({R.choice(KINDS)}({a}) {R.choice(PLAIN)} {b})"])
     return f"{R.choice(['minus', 'times'])}({a}, {b})"
 
 
@@ -61,8 +67,14 @@ def step():
     if kind < 0.75:
         return f"Serial.println((unsigned)({without_brackets(R.randint(2, 7))}));"
     target = R.choice([v for v in VARIABLES if v != "yes"] + [f"ai[{R.randint(0, 3)}]", "ab[i0 & 3]", "as[u0 & 3]"])
+    if kind < 0.88:
+        return f"{target} {R.choice(CHANGING)} {calculation(R.randint(0, 3))}; Serial.println((int){target});"
+    if kind < 0.91:
+        name = R.choice(CHANGED)
+        return f"{name} {R.choice(CHANGING)} change_{name}({calculation(R.randint(0, 2))}); Serial.println((int){name});"
     if kind < 0.93:
-        return f"{target} {R.choice(['=', '+=', '-=', '*=', '&=', '|=', '^='])} {calculation(R.randint(0, 3))}; Serial.println((int){target});"
+        name = R.choice(list(LISTS))
+        return f"{name}[turn()] {R.choice(CHANGING)} turn(); " + " ".join(f"Serial.println((int){name}[{i}]);" for i in range(4))
     return f"Serial.println((int){R.choice([target + '++', target + '--', '++' + target, '--' + target])}); Serial.println((int){target});"
 
 
@@ -74,6 +86,9 @@ for name, kind in LISTS.items():
     print(f"{kind} {name}[4];")
 print("int minus(int a, unsigned b) { return a - (int)b; }")
 print("unsigned times(byte a, int b) { return a * b; }")
+for name in CHANGED:
+    print(f"int change_{name}(int by) {{ {name} += by; return {name} ^ by; }}")
+print("int turn() { i1++; return i1 & 3; }")
 PARTS = 9
 for part in range(PARTS):
     print(f"void part{part}() {{")
