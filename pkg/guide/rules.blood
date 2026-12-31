@@ -65,7 +65,8 @@ pub struct Scene {
 /// A question, with how the workbench is at the moment.
 pub fn question(asked: str, scene: Scene) -> str {
     let program = if scene.program.is_empty() { "Only the finished file of this program is here, so its text can't be seen." } else { "<program>\n${unmarked(scene.program)}\n</program>" }
-    "${scene.state}\n$program\n<printed>\n${unmarked(scene.printed)}</printed>\n\nThe person asks: $asked"
+    // The state has the name of the program in it, which comes from its text.
+    "${unmarked(scene.state)}\n$program\n<printed>\n${unmarked(scene.printed)}</printed>\n\nThe person asks: $asked"
 }
 
 /// `text` without anything that could begin or end a marked part.

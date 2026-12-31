@@ -392,6 +392,8 @@ priv fn Maker.variable(mut m: Maker, name: str, ty: Type, extra: Extra, shared: 
     if !m.take("=") {
         if m.is_mark("(") || m.is_mark("{") { fail Mistake { line, why: "Give $name its value with =, such as $name = 0." } }
         if fixed { fail Mistake { line, why: "$name is a const, so it needs its value right here." } }
+        // Text can come later, because nothing can be written into it.
+        if ty.many && !(ty.base == .Char && extra.fixed) { fail Mistake { line, why: "$name has nothing to point at. Give it a list right here, or make it a list itself, such as $name[10]." } }
         let spot = if shared || extra.stays { m.keep(4u32)? } else { m.borrow(4u32)? }
         m.add_variable(shared, Variable { name: name.clone(), value: Value { ty, held: .There { spot }, fixed_inside: extra.fixed } })
         return

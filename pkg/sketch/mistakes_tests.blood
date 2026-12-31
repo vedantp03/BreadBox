@@ -164,3 +164,12 @@ test "no text at all makes the compiler stop without an answer" {
     }
     for text in ["\u{e9}", "\"", "'", "/*", "#", "#define", "#define A A\nint x = A;", "((((((((", "}{", "\\", "void setup() { x[[[ }", "int a[] = {", "enum {", "0x", "1e9", "99999999999999999999"] { assert told(text) != "" }
 }
+
+test "a variable with a * needs something to point at" {
+    for line in ["int *p;", "byte *p;\np[1] = 3;", "const int *p;", "char *p;", "static int *p;"] {
+        assert told_in_loop(line) == "2: p has nothing to point at. Give it a list right here, or make it a list itself, such as p[10]."
+    }
+    assert told("byte *p;$REST") == "1: p has nothing to point at. Give it a list right here, or make it a list itself, such as p[10]."
+    // Text can come later, and a list can be there from the start.
+    for line in ["const char* name;\nif (x) name = \"a\"; else name = \"b\";\nSerial.print(name);", "int all[3];\nint *p = all;\np[1] = 3;"] { assert told_in_loop(line) == "" }
+}
