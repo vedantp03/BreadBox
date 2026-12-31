@@ -92,6 +92,20 @@ test "scrolling the conversation leaves the end and comes back to it, and the wo
     assert d.sent == [Msg.Scroll { to: .Some(up) }, Msg.Scroll { to: .None }]
 }
 
+test "a line of a mouse wheel moves the conversation by twelve points" {
+    let d = drawn_desk()
+    for i in 0..20u64 { d.s.talk.push(person("Question $i")); d.s.talk.push(answer()) }
+    let w = open_scene(d)
+    let last = side().child("talk").child("messages").index(39)
+    let .Some(r) = w.rect_of(last) else { assert false; return }
+    tell(mut w, mut d, .Wheel { x: r.x + 20.0, y: r.y, dy: -3.0, precise: false })
+    let .Scroll { to } = d.sent[0] else { assert false; return }
+    d.s.scroll = to
+    show(mut w, d)
+    let .Some(moved) = w.rect_of(last) else { assert false; return }
+    assert std.f32.abs(moved.y - r.y - 36.0) < 1.0
+}
+
 test "the card on the workbench leads through the walk, and closes" {
     let d = drawn_desk()
     d.s.marker = .Some(Marker { name: "Resistor", about: "It holds the current back.", x: 300.0, y: 300.0, r: 30.0, step: .Some((1, 3)) })

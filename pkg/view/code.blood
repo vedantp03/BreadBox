@@ -278,7 +278,7 @@ priv fn respond(p: Sheet, d: Draft, ev: ui.InputEvent) -> ui.Reply<Msg> {
         .Move => if d.dragging { .Select { anchor: d.anchor, caret: offset_under(p, ev.x, ev.y), goal: .None } } else { return .Pass }
         .Up { .. } => .Release
         .Cancel => .Release
-        .Wheel { dy, .. } => if p.strips.len() > p.shown && dy != 0.0 { turned(p, d, dy / CODE_LINE) } else { return .Pass }
+        .Wheel { dy, precise, .. } => if p.strips.len() > p.shown && dy != 0.0 { turned(p, d, wheel_points(dy, precise) / CODE_LINE) } else { return .Pass }
         .Key { key, .. } => {
             // The text system copies the selection itself, and cutting comes back as a field change.
             match ui.edit_key(key, ev.mods) {

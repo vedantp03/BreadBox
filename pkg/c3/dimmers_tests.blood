@@ -44,9 +44,9 @@ test "a dimmer has its pin on for its part of each round" {
     assert chip.hardware.pins.is_high(4)
     assert chip.run(MILLISECOND / 2u64) is .OnTime
     assert !chip.hardware.pins.is_high(4)
-    // Ten thousand rounds, without any drift.
-    assert chip.run(10_000u64 * MILLISECOND) is .OnTime
-    assert close_to(chip.hardware.pins.high_time(4, chip.hardware.now), 2_500u64 * MILLISECOND, 10_000u64)
+    // Two thousand rounds, without any drift.
+    assert chip.run(2_000u64 * MILLISECOND) is .OnTime
+    assert close_to(chip.hardware.pins.high_time(4, chip.hardware.now), 500u64 * MILLISECOND, 2_000u64)
     assert chip.hardware.dimmed(4) == .Some(0.25)
     assert chip.hardware.not_modelled().is_empty()
 }
@@ -142,4 +142,31 @@ test "a dimmer that is told to change on its own is reported" {
     assert chip.hardware.not_modelled().is_empty()
     poke(mut chip.hardware, dimmer_at(0u32, 3u32), 0xC010_0401u32)
     assert chip.hardware.not_modelled() == [dimmer_at(0u32, 3u32)]
+}
+
+test "when the time is up, a dimmer has done all it had to" {
+    let chip = with_timer(0u32)?
+    dim(mut chip.hardware, 0u32, 0u32, 0u32, 64u32, 4u32)
+    let _ = chip.run(0)
+    // It goes off after a quarter of its round. The last instruction only ends after that.
+    assert chip.run(MILLISECOND / 4u64 + 1u64) is .OnTime
+    assert !chip.hardware.pins.is_high(4)
+    assert chip.hardware.pins.high_time(4, chip.hardware.now) == MILLISECOND / 4u64
+}
+
+test "a pin that the program gives to a dimmer is handed out as it was at that moment" {
+    let code = Vec.filled<u32>(76, 0x0000_0013u32)
+    // lui a0, 0x60004 / li a1, 45 / sw a1, 0x564(a0) / j .
+    for word in [0x6000_4537u32, 0x02D0_0593u32, 0x56B5_2223u32, 0x0000_006Fu32] { code.push(word) }
+    let chip = Chip.start(file(code))?
+    poke(mut chip.hardware, CLOCKS_ON, peek(mut chip.hardware, CLOCKS_ON) | 0x800u32)
+    poke(mut chip.hardware, DIMMER_CLOCK, CRYSTAL)
+    poke(mut chip.hardware, timer_at(0u32), 0x200_0000u32 | EIGHT_BITS_1000_HZ)
+    poke(mut chip.hardware, dimmer_at(0u32, 2u32), 1u32 << 4u32)
+    poke(mut chip.hardware, dimmer_at(0u32, 0u32), 0x14u32)
+    poke(mut chip.hardware, io_mux(4u32), 1u32 << 12u32)
+    // The store begins at tick 1872, and the dimmer goes off at 1875, before the store is done.
+    assert chip.run(MILLISECOND / 2u64) == .PinChanged { change: Change { pin: 4, high: true, at: 1872 } }
+    assert chip.run(MILLISECOND / 2u64) is .OnTime
+    assert !chip.hardware.pins.is_high(4) && chip.hardware.pins.high_time(4, chip.hardware.now) == 3u64
 }

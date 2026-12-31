@@ -54,7 +54,7 @@ fn Talk.ask(mut t: Talk, mut b: Bench, places: Vec<board.Place>, asked: str) nee
     b.ui.question = ""
     b.ui.answering = true
     b.ui.talk.push(view.Said { who: .Person, pieces: [view.Piece { text: words }] })
-    if b.ui.talk.len() > MOST_SAID { b.ui.talk.drop_front(2u64) }
+    if b.ui.talk.len() >= MOST_SAID { b.ui.talk.drop_front(2u64) }
     t.repairs = 0
     t.earlier.clear()
     t.begin_answer()

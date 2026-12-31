@@ -59,6 +59,16 @@ test "a breathing light gets brighter and darker again in small steps" {
     assert seen[2] < 0.15f32 && seen[31] > 0.9f32 && seen[62] < 0.15f32
 }
 
+test "a frame can end just as a dimmed light switches off" {
+    let b = bench_of("void setup() { analogWrite(4, 1); } void loop() { }")
+    play(mut b, 0, 16)
+    // 50 nanoseconds are one instruction, so in a whole round of switching some of these frames end right there.
+    for i in 1..22_000u64 {
+        advance(mut b, 16u64 * MS + 50u64 * i)
+        assert std.f32.abs(b.ui.light - 1.0 / 256.0) < 0.001f32
+    }
+}
+
 test "a mistake leaves the old program running and brings its line on screen" {
     let b = bench_of(sketch.EXAMPLE)
     play(mut b, 0, 800)
@@ -109,11 +119,30 @@ test "a crash is explained without addresses, and the two kinds are told apart" 
     for (code, why) in [
         ("int deep(int n) { return deep(n + 1) + 1; } void setup() { Serial.println(deep(0)); } void loop() { }", "A function probably calls itself and never stops."),
         ("int a[3]; void setup() { int i = 500000000; a[i] = 1; } void loop() { }", "It probably went past the end of a list."),
+        // Each call needs nearly all the memory that a function can have.
+        ("int deep(int n) { int a[9000]; a[0] = n; return deep(n + 1) + a[0]; } void setup() { Serial.println(deep(0)); } void loop() { }", "A function probably calls itself and never stops."),
+        // One step too far, over what the function has to put back when it ends.
+        ("void setup() { } void fill() { int a[3]; for (int i = 0; i <= 3; i++) a[i] = 1; } void loop() { fill(); }", "It probably went past the end of a list."),
         // Just before the first list, where the stack would end up as well.
         ("int a[3]; void setup() { for (int i = 0; i > -100000; i--) { a[i] = 1; } } void loop() { }", "It probably went past the end of a list."),
     ] {
         let b = bench_of(code)
         play(mut b, 0, 500)
         assert b.ui.run == .Stopped && b.ui.problem == "The program crashed. $why"
+    }
+}
+
+test "text that never got a value is empty" {
+    let print = "Serial.print(text); Serial.println(\"-\");"
+    for code in [
+        "const char* text; void setup() { $print }"
+        "void setup() { static const char* text; $print }"
+        // What another function leaves behind in the memory isn't text.
+        "void mess() { int a[20]; for (int i = 0; i < 20; i++) a[i] = 5; } void show() { const char* text; $print } void setup() { mess(); show(); }"
+        "const char* name(int n) { if (n > 0) return \"one\"; } void setup() { const char* text = name(0); $print }"
+    ] {
+        let b = bench_of("$code void loop() { }")
+        play(mut b, 0, 50)
+        assert b.ui.problem == "" && [l.text.clone() for l in b.ui.lines] == ["-"]
     }
 }

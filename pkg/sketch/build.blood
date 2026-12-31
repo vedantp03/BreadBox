@@ -78,8 +78,8 @@ priv fn Maker.find_functions(mut m: Maker) fails { Mistake } {
             continue
         }
         if !m.is_type_at(m.at) { fail Mistake { line, why: m.why_not_here() } }
-        let (base, _) = m.type_here()?
-        let gives = Type { base, many: m.take("*") }
+        let (base, extra) = m.type_here()?
+        let gives = type_of(base, m.take("*"), extra)
         if m.words[m.at].kind != .Name || !m.then_mark("(") { m.skip_to_semicolon()?; continue }
         let name = m.new_name()?
         let takes = [p.ty for p in m.parameters()?]
@@ -145,7 +145,7 @@ priv fn Maker.parameters(mut m: Maker) -> Vec<Parameter> fails { Mistake } {
         }
         if m.is_mark("=") { fail Mistake { line: m.line(), why: "Default values, with a = in these brackets, don't work yet. Leave out the = and what follows it, and give the value in every call." } }
         if base == .Void { fail Mistake { line: m.line_before(), why: "A function can't take a void. Say which kind of value it is, such as int." } }
-        all.push(Parameter { name, ty: Type { base, many }, extra })
+        all.push(Parameter { name, ty: type_of(base, many, extra), extra })
         if m.take(")") { return all }
         m.need(",")?
     }
@@ -156,8 +156,8 @@ priv fn Maker.part(mut m: Maker) fails { Mistake } {
     if m.take(";") { return }
     if m.is_name("enum") { m.enumeration()?; return }
     let start = m.at
-    let (base, _) = m.type_here()?
-    let gives = Type { base, many: m.take("*") }
+    let (base, extra) = m.type_here()?
+    let gives = type_of(base, m.take("*"), extra)
     if m.words[m.at].kind != .Name || !m.then_mark("(") {
         m.at = start
         m.variables(true)?
@@ -181,11 +181,11 @@ priv fn Maker.part(mut m: Maker) fails { Mistake } {
         let spot = m.borrow(4u32)?
         let (from, distance) = m.reach(spot)
         m.put(op_store(2u32, A0 + i.to_u32(), from, distance))
-        m.locals.push(Variable { name: p.name.clone(), value: Value { ty: p.ty, held: .There { spot }, fixed: p.extra.fixed && !p.ty.many, fixed_inside: p.extra.fixed } })
+        m.locals.push(Variable { name: p.name.clone(), value: Value { ty: p.ty, held: .There { spot }, fixed: p.extra.fixed && !p.ty.many } })
     }
     m.block()?
-    // A function that forgets to give something back gives a zero.
-    if gives != NO_TYPE { m.put_number(A0, 0u32) }
+    // A function that forgets to give something back gives a zero, or an empty text.
+    if gives != NO_TYPE { m.put_number(A0, if gives.is_text() { EMPTY_TEXT } else { 0u32 }) }
     m.close_function(begins)
     m.locals.clear()
     m.in_function = false

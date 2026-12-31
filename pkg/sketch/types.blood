@@ -4,17 +4,18 @@ namespace sketch
 @derive(Copy, Eq)
 enum Base { Void, Bool, Char, Byte, Tiny, Short, UShort, Int, Unsigned }
 
-/// `many` is a list of them, or text, which is a list of characters. `wide` is a number that C++ keeps in 64 bits,
-/// because of how it is written. Here it has 32 like all the others, so it only works where it is cut to that anyway.
+/// `many` is a list of them, or text, which is a list of characters. With `fixed_inside`, what is in it can't be
+/// changed. `wide` is a number that C++ keeps in 64 bits, because of how it is written. Here it has 32 like all the
+/// others, so it only works where it is cut to that anyway.
 @derive(Copy, Eq)
-struct Type { base: Base, many: bool = false, wide: bool = false }
+struct Type { base: Base, many: bool = false, fixed_inside: bool = false, wide: bool = false }
 
 priv const NO_TYPE: Type = Type { base: .Void, many: false }
 priv const INT: Type = Type { base: .Int, many: false }
 priv const UNSIGNED: Type = Type { base: .Unsigned, many: false }
 priv const BOOL: Type = Type { base: .Bool, many: false }
 priv const CHAR: Type = Type { base: .Char, many: false }
-priv const TEXT: Type = Type { base: .Char, many: true }
+priv const TEXT: Type = Type { base: .Char, many: true, fixed_inside: true }
 /// A decimal number above 2147483647 without a U.
 priv const LARGE: Type = Type { base: .Unsigned, many: false, wide: true }
 /// -2147483648, which is such a number with a - in front of it.
@@ -33,6 +34,9 @@ fn Base.size(b: Base) -> u32 {
 fn Base.size_code(b: Base) -> u32 { b.size() >> 1u32 }
 
 fn Base.is_signed(b: Base) -> bool { b is .Tiny | .Short | .Int }
+
+/// Whether it is text, and not a single character or another list.
+fn Type.is_text(t: Type) -> bool { t.many && t.base == .Char }
 
 /// The kind that a calculation with both of them gives, as in C: at least an int.
 priv fn joined(a: Type, b: Type) -> Type { if a.base == .Unsigned || b.base == .Unsigned { UNSIGNED } else { INT } }

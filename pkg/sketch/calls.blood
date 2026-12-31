@@ -176,8 +176,8 @@ fn Maker.serial(mut m: Maker, line: u64) -> Value fails { Mistake } {
     if count == 0u64 && name != "println" { fail Mistake { line, why: "Serial.$name needs something to print in its brackets." } }
     if count > 0u64 {
         let v = m.value()?
-        let printer = if v.ty == TEXT { "__text" } else if name == "write" || v.ty.base == .Char && count == 1u64 { "__send" } else if v.ty.base == .Unsigned { "__unsigned" } else { "__number" }
-        if v.ty.many && v.ty != TEXT { fail Mistake { line, why: "A whole list can't be printed at once. Print one of it at a time." } }
+        let printer = if v.ty.is_text() { "__text" } else if name == "write" || v.ty.base == .Char && count == 1u64 { "__send" } else if v.ty.base == .Unsigned { "__unsigned" } else { "__number" }
+        if v.ty.many && !v.ty.is_text() { fail Mistake { line, why: "A whole list can't be printed at once. Print one of it at a time." } }
         if count == 2u64 && v.ty.many { fail Mistake { line, why: "Serial.$name prints one thing at a time. Use it once for each part." } }
         let takes = if printer == "__text" { TEXT } else if printer == "__send" { CHAR } else if printer == "__unsigned" { UNSIGNED } else { INT }
         m.fetch_as(v, takes)?

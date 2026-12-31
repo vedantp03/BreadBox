@@ -127,8 +127,7 @@ priv fn move_on(mut s: view.State, mut unfinished: std.bytes.Bytes, mut chip: c3
     if ticks == 0u64 { return }
     let from = chip.hardware.now
     let bright = chip.hardware.pins.high_time(LIGHT_PIN, from)
-    let stopped = false
-    while !stopped && chip.hardware.now < from + ticks { stopped = chip.run(from + ticks) == .Stopped }
+    while chip.run(from + ticks) is .PinChanged { .. } {}
     s.tenths = tenths(chip.hardware.now)
     listen(mut s, mut unfinished, chip.hardware.serial.take().view_of())
     // A light that blinks too fast to see looks dimmer instead.
@@ -179,8 +178,8 @@ fn crash_sentence(t: rv32.Trap) -> str {
     "The program crashed: $did."
 }
 
-/// The same for a program that was written here. Its author has never seen an address, and only two mistakes get past
-/// the compiler.
+/// The same for a program that was written here. Its author has never seen an address, and nearly everything
+/// that gets past the compiler is one of two mistakes.
 fn own_crash(chip: c3.Chip) -> str {
     if chip.stack_ran_out() { return "The program crashed. A function probably calls itself and never stops." }
     "The program crashed. It probably went past the end of a list."

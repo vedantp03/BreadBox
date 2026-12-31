@@ -29,9 +29,9 @@ enum Held {
     Nothing
 }
 
-/// `fixed` can't be changed by the program, and with `fixed_inside` what is in the list or text can't be.
+/// `fixed` can't be changed by the program.
 @derive(Copy)
-struct Value { ty: Type, held: Held, fixed: bool = false, fixed_inside: bool = false }
+struct Value { ty: Type, held: Held, fixed: bool = false }
 
 struct Variable { name: str, value: Value, length: u32 = 0 }
 
@@ -52,6 +52,8 @@ priv const MOST_LOCAL: u32 = 40_000
 /// Where the chip sees the program's instructions, and where it sees what it only reads.
 priv const CODE: u32 = 0x4200_0000
 priv const CONSTANTS: u32 = 0x3C00_0000
+/// Text without a letter in it: the zeros after the jump that a program begins with.
+priv const EMPTY_TEXT: u32 = CONSTANTS + 12
 
 struct Maker {
     words: Vec<Word> = []
@@ -253,9 +255,10 @@ fn Maker.fetch_as(mut m: Maker, v: Value, to: Type) fails { Mistake } {
     let line = m.line_before()
     if v.held is .Nothing { m.fetch(v, A0)? }
     if v.ty.many != to.many {
-        fail Mistake { line, why: if v.ty == TEXT { "Text can't be used as a number here." } else if v.ty.many { "This is a whole list. Pick one of it with a number in square brackets, such as [0]." } else if to == TEXT { "This has to be text in double quotes, not a number." } else { "This has to be a list, not one number." } }
+        fail Mistake { line, why: if v.ty.is_text() { "Text can't be used as a number here." } else if v.ty.many { "This is a whole list. Pick one of it with a number in square brackets, such as [0]." } else if to.is_text() { "This has to be text in double quotes, not a number." } else { "This has to be a list, not one number." } }
     }
     if v.ty.many && v.ty.base != to.base { fail Mistake { line, why: "This list holds another kind of value than the function expects." } }
+    if to.is_text() && v.ty.fixed_inside && !to.fixed_inside { fail Mistake { line, why: "This text can't be changed, so it needs a const char* here, not a char*. For letters that change, make a list, such as char text[] = \"hi\"." } }
     if v.held is .Known { value } && !to.many { m.put_number(A0, narrow(value, to.base)); return }
     m.fetch(v, A0)?
     if !to.many { m.put_narrow(v.ty, to.base) }

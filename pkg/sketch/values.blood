@@ -111,7 +111,7 @@ priv fn Maker.choice(mut m: Maker) -> Value fails { Mistake } {
     other.ty.in_32_bits(m.line_before())?
     m.depth -= 1u64
     if one.ty.many != other.ty.many || one.ty.many && one.ty.base != other.ty.base { fail Mistake { line: m.line_before(), why: "Both sides of the : have to be the same kind of value." } }
-    let ty = if one.ty == other.ty { one.ty } else { joined(one.ty, other.ty) }
+    let ty = if one.ty == other.ty || one.ty.fixed_inside { one.ty } else if other.ty.many { other.ty } else { joined(one.ty, other.ty) }
     // With everything known already, there is nothing left to do while it runs.
     if question.held is .Known { value: t } && one.held is .Known { value: a } && other.held is .Known { value: b } {
         m.code.truncate(start)
@@ -343,7 +343,7 @@ priv fn Maker.one_of(mut m: Maker, v: Value, start: u64) -> Value fails { Mistak
     if v.ty.base.size() > 1u32 { m.put(op_i(v.ty.base.size_code(), A0, 1u32, A0, 0x13u32)) }
     if waits { m.pop(T1) } else { m.fetch(v, T1)? }
     m.put(op_r(0u32, T1, A0, 0u32, A0))
-    Value { ty: Type { base: v.ty.base }, held: .Item, fixed: v.fixed_inside }
+    Value { ty: Type { base: v.ty.base }, held: .Item, fixed: v.ty.fixed_inside }
 }
 
 priv fn Maker.name_or_number(mut m: Maker) -> Value fails { Mistake } {
@@ -356,7 +356,7 @@ priv fn Maker.name_or_number(mut m: Maker) -> Value fails { Mistake } {
             // Texts right after each other are one.
             while m.words[m.at].kind == .Text { m.texts.push_str(m.words[m.at].text); m.at += 1u64 }
             m.texts.push_byte(0u8)
-            return Value { ty: TEXT, held: .Quoted { at }, fixed: true, fixed_inside: true }
+            return Value { ty: TEXT, held: .Quoted { at }, fixed: true }
         }
         .End => fail Mistake { line: m.line_before(), why: "The program ends in the middle of something." }
         .Mark => {

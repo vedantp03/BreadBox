@@ -173,3 +173,19 @@ test "a variable with a * needs something to point at" {
     // Text can come later, and a list can be there from the start.
     for line in ["const char* name;\nif (x) name = \"a\"; else name = \"b\";\nSerial.print(name);", "int all[3];\nint *p = all;\np[1] = 3;"] { assert told_in_loop(line) == "" }
 }
+
+test "text that can't be changed never becomes a char* that could change it" {
+    let why = "This text can't be changed, so it needs a const char* here, not a char*. For letters that change, make a list, such as char text[] = \"hi\"."
+    let list = "char letters[] = \"abc\"; char* p = letters;"
+    for line in ["char* p = \"abc\";", "char* p = F(\"abc\");", "$list p = \"abc\";", "const char* name = \"abc\"; char* p = name;", "$list p = x ? letters : \"abc\";", "$list p = x ? \"abc\" : letters;"] { assert told_in_loop(line) == "2: $why" }
+    for (code, line) in [
+        ("char* p = \"abc\";", 1u64), ("char* name() { return \"abc\"; }", 1u64), ("const char* name() { return \"abc\"; }\nchar* p = name();", 2u64)
+        ("void change(char* text) { text[0] = 'x'; }\nvoid show() { change(\"abc\"); }", 2u64), ("void change(char text[]) { text[0] = 'x'; }\nvoid show(const char* text) { change(text); }", 2u64)
+    ] { assert told("$code$REST") == "$line: $why" }
+    assert told("const char* name() { return \"abc\"; }\nvoid change() { name()[0] = 'x'; }$REST") == "2: name is a const, so it can't be changed."
+}
+
+test "text and lists of letters go wherever they can stay as they are" {
+    for line in ["char text[] = \"hi\"; char* p = text; p[0] = 'x'; const char* q = p; Serial.print(p); Serial.print(q);", "char letters[] = \"abc\"; const char* q = x ? letters : \"abc\"; q = x ? \"a\" : \"b\"; Serial.print(x ? letters : q);"] { assert told_in_loop(line) == "" }
+    assert told("char letters[] = \"abc\";\nchar* own() { return letters; }\nvoid change(char* text) { text[0] = 'x'; }\nvoid show(const char* text) { Serial.print(text); }\nvoid all() { change(letters); change(own()); show(own()); show(\"abc\"); }$REST") == ""
+}

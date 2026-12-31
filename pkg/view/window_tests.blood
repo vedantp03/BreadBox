@@ -102,6 +102,16 @@ test "scrolling up goes closer, to where the pointer is" {
     assert closer > 1.0 && away < 1.0 && std.f32.abs(closer * away - 1.0) < 0.001 && x == 410.0 && y == 222.0
 }
 
+test "a line of a mouse wheel zooms as far as twelve points of a trackpad" {
+    let d = drawn_desk()
+    let w = open_scene(d)
+    w.input_with(mut d, .Wheel { x: 410.0, y: 222.0, dy: -2.0, precise: false }, desk_draw, desk_on)
+    w.input_with(mut d, .Wheel { x: 410.0, y: 222.0, dy: -24.0, precise: true }, desk_draw, desk_on)
+    let .Zoom { by: lines, .. } = d.sent[0] else { assert false; return }
+    let .Zoom { by: points, .. } = d.sent[1] else { assert false; return }
+    assert lines > 1.1 && std.f32.abs(lines - points) < 0.001
+}
+
 test "what the program prints doesn't turn the workbench" {
     let d = drawn_desk()
     let w = open_scene(d)

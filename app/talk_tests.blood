@@ -267,3 +267,23 @@ test "a repair that comes back empty ends the repair" {
         assert words(b.ui.talk[1]) == "Here it is." && b.ui.running == sketch.EXAMPLE
     }
 }
+
+test "there are never more than 60 messages, even after questions without an answer" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let places = board.places()
+        let b = Bench {}
+        let t = Talk {}
+        defer t.close()
+        t.start(stand_in(dir, "Yes.")?, places)?
+        for before in 57u64..61u64 {
+            b.ui.talk = [view.Said { who: .Person, pieces: [view.Piece { text: "$i" }] } for i in 0..before]
+            t.ask(mut b, places, "Now?")
+            assert b.ui.talk.len() <= 60u64
+            hear_out(mut t, mut b, places)
+            let n = b.ui.talk.len()
+            assert n <= 60u64 && n > 57u64 && words(b.ui.talk[n - 2u64]) == "Now?" && words(b.ui.talk[n - 1u64]) == "Yes."
+        }
+    }
+}

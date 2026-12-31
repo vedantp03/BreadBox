@@ -207,6 +207,17 @@ test "the cursor stays on screen in a long program, and the wheel can look elsew
     assert w.rect_of(line_id(29)) is .Some(_) && d.s.code.value.ends_with("// 30!")
 }
 
+test "two lines of a mouse wheel move the program by more than one of its lines" {
+    let d = Desk { s: State {} }
+    let code = std.bytes.Bytes.new()
+    for i in 1..31u64 { code.push_str("// $i\n") }
+    let w = editing(mut d, std.text.from_utf8_lossy(code.view_of()))
+    assert w.rect_of(line_id(0)) is .Some(_)
+    let (x, y) = spot(w, 0, 1)
+    give(mut w, mut d, .Wheel { x, y, dy: 2.0, precise: false })
+    assert w.rect_of(line_id(0)) is .None && w.rect_of(line_id(1)) is .Some(_)
+}
+
 test "a mistake is shown under the program, and Claude can be asked about it" {
     let d = Desk { s: State {} }
     let w = editing(mut d, "int x")

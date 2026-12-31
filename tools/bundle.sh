@@ -1,7 +1,7 @@
 #!/bin/bash
 # Makes OUTDIR/BreadBox.app from a built binary, and signs it.
 #
-#   blood build app.main -o build/breadbox
+#   blood build --release app.main -o build/breadbox
 #   tools/bundle.sh build/breadbox OUTDIR
 #
 # SIGN_IDENTITY is the certificate to sign with, as `security find-identity -v -p codesigning` shows it.

@@ -85,9 +85,9 @@ priv fn talk(mut v: ui.View<Msg>, s: State, height: f32) {
         if top < most - 1.0 { v.col("below", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => v.rect("fade", ui.Box { w: .Fill, h: .Fixed(18.0), style: fade(mut v, C_SIDE, false) }) } }
     }
     v.on_input { move ev =>
-        let .Wheel { dy, .. } = ev.kind else { return .Pass }
+        let .Wheel { dy, precise, .. } = ev.kind else { return .Pass }
         if most <= 0.0 { return .Pass }
-        let to = std.f32.max(top + dy, 0.0)
+        let to = std.f32.max(top + wheel_points(dy, precise), 0.0)
         // At the end it goes back to following what is being said.
         .Send(Msg.Scroll { to: if to >= most - 1.0 { .None } else { .Some(to) } })
     }

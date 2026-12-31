@@ -21,6 +21,9 @@ fn Maker.is_type_at(m: Maker, at: u64) -> bool {
 @derive(Copy)
 struct Extra { fixed: bool = false, stays: bool = false }
 
+/// The kind of value that was read, or `many` of them.
+fn type_of(base: Base, many: bool, extra: Extra) -> Type { Type { base, many, fixed_inside: many && extra.fixed } }
+
 /// Reads a kind of value, such as `const unsigned long`.
 fn Maker.type_here(mut m: Maker) -> (Base, Extra) fails { Mistake } {
     let extra = Extra {}
@@ -355,7 +358,7 @@ fn Maker.variables(mut m: Maker, shared: bool) fails { Mistake } {
             if points { fail Mistake { line, why: "Lists of text don't work yet." } }
             m.list(name, base, extra, shared)?
         } else {
-            m.variable(name, Type { base, many: points }, extra, shared)?
+            m.variable(name, type_of(base, points, extra), extra, shared)?
         }
         if !m.take(",") { return }
     }
@@ -392,10 +395,11 @@ priv fn Maker.variable(mut m: Maker, name: str, ty: Type, extra: Extra, shared: 
     if !m.take("=") {
         if m.is_mark("(") || m.is_mark("{") { fail Mistake { line, why: "Give $name its value with =, such as $name = 0." } }
         if fixed { fail Mistake { line, why: "$name is a const, so it needs its value right here." } }
-        // Text can come later, because nothing can be written into it.
-        if ty.many && !(ty.base == .Char && extra.fixed) { fail Mistake { line, why: "$name has nothing to point at. Give it a list right here, or make it a list itself, such as $name[10]." } }
+        // Text can come later, because nothing can be written into it. It is empty until then.
+        if ty.many && ty != TEXT { fail Mistake { line, why: "$name has nothing to point at. Give it a list right here, or make it a list itself, such as $name[10]." } }
         let spot = if shared || extra.stays { m.keep(4u32)? } else { m.borrow(4u32)? }
-        m.add_variable(shared, Variable { name: name.clone(), value: Value { ty, held: .There { spot }, fixed_inside: extra.fixed } })
+        if ty == TEXT { if spot is .Fixed { address } { m.presets.push(Preset { address, base: .Unsigned, value: EMPTY_TEXT }) } else { m.put_number(A0, EMPTY_TEXT); m.store(spot) } }
+        m.add_variable(shared, Variable { name: name.clone(), value: Value { ty, held: .There { spot } } })
         return
     }
     if m.is_mark("{") { fail Mistake { line, why: "Only a list gets its values in { }. Write $name[] to make it one." } }
@@ -408,7 +412,7 @@ priv fn Maker.variable(mut m: Maker, name: str, ty: Type, extra: Extra, shared: 
         m.fetch_as(v, ty)?
         let spot = m.borrow(4u32)?
         m.store(spot)
-        m.add_variable(shared, Variable { name: name.clone(), value: Value { ty, held: .There { spot }, fixed, fixed_inside: extra.fixed } })
+        m.add_variable(shared, Variable { name: name.clone(), value: Value { ty, held: .There { spot }, fixed } })
         return
     }
     let (v, piece) = m.early(extra.stays, ty)?
@@ -429,7 +433,7 @@ priv fn Maker.variable(mut m: Maker, name: str, ty: Type, extra: Extra, shared: 
     } else {
         fail Mistake { line, why: "A static text doesn't work yet. Put it at the top of the program instead." }
     }
-    m.add_variable(shared, Variable { name: name.clone(), value: Value { ty, held: .There { spot }, fixed, fixed_inside: extra.fixed } })
+    m.add_variable(shared, Variable { name: name.clone(), value: Value { ty, held: .There { spot }, fixed } })
 }
 
 /// A list, from its first square bracket on.
@@ -462,7 +466,7 @@ priv fn Maker.list(mut m: Maker, name: str, base: Base, extra: Extra, shared: bo
     let spot = if stays { m.keep(bytes)? } else { m.borrow(bytes)? }
     if has_values && !stays { m.empty(spot, bytes) }
     if has_values { m.fill(spot, base, stays, extra.stays)? }
-    m.add_variable(shared, Variable { name: name.clone(), value: Value { ty: Type { base, many: true }, held: .List { spot }, fixed: true, fixed_inside: extra.fixed }, length: n })
+    m.add_variable(shared, Variable { name: name.clone(), value: Value { ty: type_of(base, true, extra), held: .List { spot }, fixed: true }, length: n })
 }
 
 /// How many values a list gets, without reading past them.

@@ -108,7 +108,7 @@ A `.bin` file is read again when you press Restart, so you can rebuild it and tr
 To make a Mac app:
 
 ```sh
-blood build app.main -o build/breadbox
+blood build --release app.main -o build/breadbox
 tools/bundle.sh build/breadbox ~/Applications
 ```
 

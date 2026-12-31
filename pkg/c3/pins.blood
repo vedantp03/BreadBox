@@ -112,12 +112,11 @@ priv fn settle(mut p: Pins, now: u64) {
     p.changed = p.changed | changed
 }
 
-/// Hands out one change, the lowest pin first.
-priv fn take_change(mut p: Pins) -> Option<Change> {
-    if p.changed == 0u32 { return .None }
+/// Hands out one of the changes there are, the lowest pin first.
+priv fn take_change(mut p: Pins) -> Change {
     let pin = p.changed.trailing_zeros().to_u64()
     p.changed = p.changed & p.changed - 1u32
-    .Some(Change { pin, high: p.is_high(pin), at: p.since[pin] })
+    Change { pin, high: p.is_high(pin), at: p.since[pin] }
 }
 
 /// The register `offset` bytes into the pins' block, or `.None` if it isn't modelled.
