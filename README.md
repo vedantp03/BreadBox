@@ -1,8 +1,30 @@
+<img src="tools/icon/icon.png" width="96" alt="BreadBox icon: an open cardboard box with two ESP boards leaning in it">
+
 # BreadBox
 
 An ESP32-C3 emulator for the Mac, written from scratch in [Blood](https://github.com/anomalyco/blood).
 It puts a small computer on a breadboard in 3D, with a light wired to it, so you can learn how these boards work before you buy one.
 You don't need to know anything about electronics or programming to start.
+
+**[Download BreadBox for Mac](https://github.com/vedantp03/BreadBox/releases/latest/download/BreadBox.zip)** (Apple Silicon, macOS 15 or later)
+
+![BreadBox: Claude explains why the light needs a resistor, and the view shows the resistor on the board](docs/screenshot.png)
+
+> BreadBox is an early experiment.
+> Blood itself is pre-alpha, so expect bugs.
+> So far it has only been tried on one Mac, an M3 Pro with macOS 27.
+
+## Start
+
+1. Download [`BreadBox.zip`](https://github.com/vedantp03/BreadBox/releases/latest/download/BreadBox.zip) and unzip it.
+2. Move `BreadBox.app` to your Applications folder and open it.
+3. Press "Show me around".
+
+The app is signed and notarized, which means that Apple has checked it for malware.
+Each [release](https://github.com/vedantp03/BreadBox/releases) has a checksum too.
+If you would rather not trust a download, [build it yourself](#build-it-yourself).
+
+## What you can do
 
 - **Look around.**
   Press "Show me around", or click any part to read what it is.
@@ -69,7 +91,7 @@ Other assistants aren't supported yet.
 
 Nothing here has been compared with a real chip yet, and programs written in BreadBox haven't been tried on one.
 
-## Run it
+## Build it yourself
 
 You need an Apple Silicon Mac and Blood 0.0.25.
 
@@ -134,4 +156,17 @@ The expected answers don't come from the emulator:
 | `pkg/gallery` | Draws the window to pictures, to check how it looks. |
 | `app` | The window's loop, and `headless`. |
 | `firmware` | Programs for the chip, for the tests. |
-| `tools` | Scripts: one makes the Mac app, and one asks LLVM for a test's answers. |
+| `tools` | Scripts: for the Mac app, the signed download, the icon, and a test's answers from LLVM. |
+
+`tools/release.sh` makes the signed download, and `tools/icon/make.sh` makes the icon again from its drawing.
+
+## Ideas and problems
+
+BreadBox is being worked on, and ideas are welcome.
+[Open an issue](https://github.com/vedantp03/BreadBox/issues) for an idea or for something that goes wrong.
+If you would like to add a feature yourself, send a pull request, and run the checks above first.
+
+## License
+
+BreadBox is [MIT licensed](LICENSE).
+The app also contains work by others, listed in [THIRD-PARTY.md](THIRD-PARTY.md).
