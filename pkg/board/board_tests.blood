@@ -44,6 +44,64 @@ test "the breadboard lets no light through" {
     }
 }
 
+priv fn usb_alone() -> solid.Mesh {
+    let m = solid.Mesh.new()
+    let s = m.surface(solid.Surface { color: solid.all(1.0) })
+    usb(mut m, Paints { mask: s, print: s, black: s, tin: s, gold: s, lid: s, lid_top: s, dark: s, tan: s, white: s }, 0.0)
+    m
+}
+
+test "no side of the USB socket is missing" {
+    // Turned round, its triangles show where the back of one can be seen. Something solid has no such place.
+    let (front, back) = (usb_alone(), usb_alone())
+    for i in 0..back.tris.len() {
+        let t = back.tris[i]
+        back.tris[i] = solid.Tri { b: t.c, c: t.b, ..t }
+    }
+    for pitch in [0.14f32, 0.9f32] {
+        for k in 0..8u64 {
+            let e = solid.Camera { target: solid.v3(2.0, 0.0, 7.0), yaw: k.to_f32() * 0.785, pitch, distance: 42.0 }.eye(400.0, 300.0)
+            let (outside, inside) = (solid.Cover.empty(120_000), solid.Cover.empty(120_000))
+            outside.fill(solid.flatten(front, e, 400, 300, false), 400, 0)
+            inside.fill(solid.flatten(back, e, 400, 300, false), 400, 0)
+            let (shown, wrong): (u64, u64) = (0, 0)
+            for i in 0..outside.near.len() {
+                if std.simd.f32x4.reduce_max(outside.near[i]) > 0.0 { shown += 1u64 }
+                if std.simd.f32x4.reduce_max(inside.near[i] - outside.near[i]) > 2e-5 { wrong += 1u64 }
+            }
+            // The corners of its rim are too thin to have a back, which is a few dots.
+            assert shown > 3000u64 && wrong < 20u64
+        }
+    }
+}
+
+/// Whether what is printed leads from the pin at `x` to beside the module, in steps of a tenth of a millimetre.
+/// `side` is 1 for the pins at the back, and -1 for those at the front.
+priv fn leads_inwards(p: solid.Picture, x: f32, side: f32) -> bool {
+    let left = board_x() - 22.0
+    let seen: Vec<bool> = Vec.filled(440u64 * 48u64, false)
+    let next: Vec<(u64, u64)> = [(((x - left) * 10.0).round().to_u64(), 47u64)]
+    while !next.is_empty() {
+        let .Some(at) = next.try_pop() else { return false }
+        let (i, j) = at
+        if seen[j * 440u64 + i] { continue }
+        seen[j * 440u64 + i] = true
+        // The bare board is darker than what is printed on it.
+        if solid.x_of(p.look(left + i.to_f32() * 0.1, side * (6.7 + j.to_f32() * 0.1), 0.0)) < 0.0095 { continue }
+        if j == 0u64 { return true }
+        next.push((i - 1u64, j))
+        next.push((i + 1u64, j))
+        next.push((i, j - 1u64))
+        if j < 47u64 { next.push((i, j + 1u64)) }
+    }
+    false
+}
+
+test "every pin's printed track is in one piece" {
+    let p = board_printing(board_x())
+    for i in 0..15u64 { for side in [-1.0f32, 1.0f32] { assert leads_inwards(p, column(FIRST_PIN - i), side) } }
+}
+
 test "the first view shows the whole breadboard" {
     for (w, h) in [(630.0f32, 452.0f32), (930.0f32, 652.0f32), (570.0f32, 412.0f32)] {
         let e = first_view().eye(w, h)

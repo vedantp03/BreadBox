@@ -60,22 +60,24 @@ priv fn module(mut m: solid.Mesh, p: Paints, x: f32) {
 /// A socket that is open at the left, with a tongue inside.
 priv fn usb(mut m: solid.Mesh, p: Paints, edge: f32) {
     let z = BOARD_TOP + 1.45
-    let shell = solid.Slab { half: (3.9, 1.42), height: 6.6, round: 0.7, bevel: 0.08, side: p.tin, top: p.tin, open: true }
-    m.slab(solid.Place.along_x(edge + 5.4, 0.0, z, -1.0), shell)
-    let mouth = edge + 5.4 - 6.6
-    let out = upright(mouth, z, 3.74, 1.26)
+    let mouth = edge - 1.2
+    // Its two parts stand back to back: a long one that is open at the mouth, and a short one that ends it.
+    let shell = solid.Slab { half: (3.9, 1.42), height: 6.2, round: 0.55, bevel: 0.16, side: p.tin, top: p.tin, open: true }
+    m.slab(solid.Place.along_x(mouth + shell.height, 0.0, z, -1.0), shell)
+    m.slab(solid.Place.along_x(mouth + shell.height, 0.0, z, 1.0), solid.Slab { height: 0.4, open: false, ..shell })
+    let out = upright(mouth, z, shell.half.0 - shell.bevel, shell.half.1 - shell.bevel)
     let rim = upright(mouth, z, 3.5, 1.02)
     let back = upright(mouth + 4.6, z, 3.5, 1.02)
     for k in 0..4u64 {
         let n = (k + 1u64) % 4u64
-        m.quad([out[n], out[k], rim[k], rim[n]], p.tin)
-        m.shaded([rim[n], rim[k], back[k], back[n]], p.tin, 0.6, 0.1)
+        m.quad([out[k], out[n], rim[n], rim[k]], p.tin)
+        m.shaded([rim[k], rim[n], back[n], back[k]], p.tin, 0.6, 0.1)
     }
-    m.shaded([back[3], back[2], back[1], back[0]], p.dark, 0.2, 0.2)
-    m.slab(solid.Place.at(mouth + 2.9, 0.0, z - 0.25), solid.Slab { half: (2.0, 2.7), height: 0.5, round: 0.2, bevel: 0.06, side: p.black, top: p.black })
+    m.shaded(back, p.dark, 0.2, 0.2)
+    m.slab(solid.Place.along_x(mouth + 4.6, 0.0, z, -1.0), solid.Slab { half: (2.7, 0.25), height: 3.7, round: 0.2, bevel: 0.06, side: p.black, top: p.black })
 }
 
-/// The corners of an upright rectangle, from the front at the bottom.
+/// The corners of an upright rectangle that faces left, from the front at the bottom.
 priv fn upright(x: f32, z: f32, hy: f32, hz: f32) -> [simd<f32, 4>; 4] { [solid.v3(x, -hy, z - hz), solid.v3(x, -hy, z + hz), solid.v3(x, hy, z + hz), solid.v3(x, hy, z - hz)] }
 
 priv fn push_button(mut m: solid.Mesh, p: Paints, x: f32, y: f32) {
@@ -125,8 +127,9 @@ priv fn board_printing(mid: f32) -> solid.Picture {
             let from = std.f32.min(std.f32.max(x, mid - 9.0 + i.to_f32() * 0.2), radio + 4.0)
             let bend = 8.6 - 0.16 * i.to_f32()
             p.line((x, side * ROWS[ROW_I]), (x, side * (bend + 0.6)), 0.28, track)
-            p.line((x, side * (bend + 0.6)), (x + (if from > x { 0.6f32 } else { 0.0f32 }), side * bend), 0.28, track)
-            if from > x { p.line((x + 0.6, side * bend), (from, side * bend), 0.22, track) }
+            let slant = std.f32.min(0.6, std.f32.max(-0.6, from - x))
+            p.line((x, side * (bend + 0.6)), (x + slant, side * bend), 0.28, track)
+            p.line((x + slant, side * bend), (from, side * bend), 0.22, track)
             p.line((from, side * bend), (from, side * 5.0), 0.22, track)
         }
     }
