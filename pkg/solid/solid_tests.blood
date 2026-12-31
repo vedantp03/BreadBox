@@ -244,10 +244,10 @@ test "smoothing changes edges, not surfaces, and comes to an end" {
 test "a camera moved by hand stays above the desk and near it" {
     let o = Orbit.new(Camera { target: v3(0.0, 0.0, 7.0), yaw: 0.3, pitch: 0.7, distance: 150.0 }, Block {})
     assert !o.glide(0.016)
-    for _i in 0..200u64 { o.turn(31.0, -900.0); o.zoom(1.4, 600.0, 400.0, 590.0, 20.0); let _ = o.glide(0.016) }
+    for _i in 0..200u64 { o.turn(31.0, -900.0); let _ = o.zoom(1.4, 600.0, 400.0, 590.0, 20.0); let _ = o.glide(0.016) }
     assert o.now.pitch > 0.1 && o.now.distance > 30.0
     assert std.f32.hypot(x_of(o.now.target), y_of(o.now.target)) < 50.0
-    for _i in 0..200u64 { o.turn(0.0, 900.0); o.zoom(0.5, 600.0, 400.0, 10.0, 10.0); let _ = o.glide(0.016) }
+    for _i in 0..200u64 { o.turn(0.0, 900.0); let _ = o.zoom(0.5, 600.0, 400.0, 10.0, 10.0); let _ = o.glide(0.016) }
     assert o.now.pitch < 1.571 && o.now.distance < 400.0
 }
 
@@ -267,7 +267,7 @@ test "home is the first view again, without spinning round" {
     let o = Orbit.new(home, Block {})
     // Three times round.
     for _i in 0..30u64 { o.turn(-85.0, 3.0); let _ = o.glide(0.05) }
-    o.zoom(2.0, 600.0, 400.0, 100.0, 100.0)
+    assert o.zoom(2.0, 600.0, 400.0, 100.0, 100.0)
     let _ = o.glide(0.05)
     o.go_home()
     assert close(o.now.yaw, home.yaw, 3.15)
@@ -282,12 +282,12 @@ test "zooming in keeps hold of the place under the pointer" {
     let home = Camera { target: v3(0.0, 0.0, 7.0), yaw: 0.2, pitch: 0.8, distance: 150.0 }
     let o = Orbit.new(home, Block {})
     let .Some(there) = home.touch(600.0, 400.0, 420.0, 150.0, 7.0) else { assert false; return }
-    o.zoom(1.5, 600.0, 400.0, 420.0, 150.0)
+    assert o.zoom(1.5, 600.0, 400.0, 420.0, 150.0)
     while o.glide(0.016) {}
     let p = o.now.eye(600.0, 400.0).see(there)
     assert close(x_of(p), 420.0, 6.0) && close(y_of(p), 150.0, 6.0)
     // And all the way out again leads back to the middle.
-    o.zoom(1.0 / 1.5, 600.0, 400.0, 20.0, 380.0)
+    assert o.zoom(1.0 / 1.5, 600.0, 400.0, 20.0, 380.0)
     while o.glide(0.016) {}
     assert close(x_of(o.now.target), 0.0, 0.01) && close(o.now.distance, 150.0, 0.01)
 }

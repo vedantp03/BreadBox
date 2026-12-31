@@ -115,6 +115,31 @@ test "every pin's printed track is in one piece, and touches no other pin" {
     }
 }
 
+test "no part covers a pin's name, and no hole is under one" {
+    let m = solid.Mesh.new()
+    dev_board(mut m)
+    let p = board_printing(board_x())
+    for i in 0..15u64 {
+        for (name, y) in [(FRONT_PINS[i], ROWS[ROW_B] + 2.05), (BACK_PINS[i], ROWS[ROW_I] - 2.05)] {
+            // Letters are 4 wide, 6 tall and 2 apart, and their strokes reach a little further.
+            let (x, size) = (column(FIRST_PIN - i), label_size(name))
+            let (wide, high) = ((name.len().to_f32() * 6.0 - 2.0) * size / 12.0 + 0.08, size / 2.0 + 0.08)
+            for t in m.tris {
+                let (a, b, c) = (m.corners[t.a.to_u64()].at, m.corners[t.b.to_u64()].at, m.corners[t.c.to_u64()].at)
+                let low = std.simd.f32x4.min(std.simd.f32x4.min(a, b), c)
+                let top = std.simd.f32x4.max(std.simd.f32x4.max(a, b), c)
+                let beside = solid.x_of(top) < x - wide || solid.x_of(low) > x + wide || solid.y_of(top) < y - high || solid.y_of(low) > y + high
+                assert beside || solid.z_of(top) < BOARD_TOP + 0.01
+            }
+            // Of what is printed, only the gold of the holes and pins is metal.
+            for k in 0..441u64 {
+                let (dx, dy) = ((k % 21u64).to_f32() / 10.0 - 1.0, (k / 21u64).to_f32() / 10.0 - 1.0)
+                assert std.simd.f32x4.lane(p.look(x + dx * wide, y + dy * high, 0.0), 3u64) < 0.01
+            }
+        }
+    }
+}
+
 test "the eye never gets in among the parts, however it turns" {
     provide { std.tasks.PoolTasks } {
         let s = scene(0x15161A)

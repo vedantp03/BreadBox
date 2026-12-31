@@ -69,6 +69,22 @@ test "scrolling before there is a picture changes nothing" {
     }
 }
 
+test "scrolling that brings the view no closer isn't a move" {
+    provide { std.tasks.PoolTasks } {
+        let s = Stage.new()
+        let now: u64 = 0
+        let _ = settle(mut s, SMALL, 0.0, mut now)
+        // Scrolling sideways zooms by 1.
+        assert !s.zoom(1.0, 80.0, 60.0) && !s.busy
+        assert s.zoom(1.5, 80.0, 60.0) && s.busy
+        // As near as it goes, and then on.
+        assert s.zoom(100.0, 80.0, 60.0)
+        let _ = settle(mut s, SMALL, 0.0, mut now)
+        assert !s.zoom(1.5, 80.0, 60.0) && !s.busy
+        assert s.zoom(0.5, 80.0, 60.0) && s.busy
+    }
+}
+
 test "on a sharper screen the picture is drawn again with more dots" {
     provide { std.tasks.PoolTasks } {
         let s = Stage.new()

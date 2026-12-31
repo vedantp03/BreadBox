@@ -33,14 +33,14 @@ pub fn Orbit.turn(mut o: Orbit, dx: f32, dy: f32) {
 }
 
 /// Goes closer when `by` is above 1, towards the place at `(x, y)` in a picture of `w` by `h`. Going back out
-/// leads home again.
-pub fn Orbit.zoom(mut o: Orbit, by: f32, w: f32, h: f32, x: f32, y: f32) {
+/// leads home again. False when that changes nothing, as at the nearest and the furthest it goes.
+pub fn Orbit.zoom(mut o: Orbit, by: f32, w: f32, h: f32, x: f32, y: f32) -> bool {
     let from = o.goal.distance
     let to = std.f32.min(o.home.distance * FARTHEST, std.f32.max(NEAREST, from / std.f32.max(by, 0.01)))
-    if to == from { return }
+    if to == from { return false }
     o.goal.distance = to
     if to < from {
-        let .Some(there) = o.shown().touch(w, h, x, y, z_of(o.home.target)) else { return }
+        let .Some(there) = o.shown().touch(w, h, x, y, z_of(o.home.target)) else { return true }
         let held = there * v3(1.0, 1.0, 1.0)
         // The camera never leaves the desk behind.
         let far = std.f32.hypot(x_of(held), y_of(held))
@@ -51,6 +51,7 @@ pub fn Orbit.zoom(mut o: Orbit, by: f32, w: f32, h: f32, x: f32, y: f32) {
         let part = if room <= to - from { 1.0f32 } else { (to - from) / room }
         o.goal.target = blend(o.goal.target, o.home.target, part)
     }
+    true
 }
 
 priv const REACH_LIMIT: f32 = 45.0
