@@ -1,0 +1,6 @@
+/// The guide: Claude, told about the workbench, and running as a program of its own.
+Package {
+    name: "guide"
+    caps: [.Env, .Fs, .Process]
+    test_caps: [.Clock, .Env, .Fs, .Process]
+}

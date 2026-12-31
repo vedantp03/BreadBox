@@ -1,0 +1,86 @@
+/// Talks to a small stand-in program that prints what Claude Code would.
+namespace guide
+
+priv const SECOND_NS: u64 = 1_000_000_000
+
+priv fn stand_in(dir: std.test.TempDir, script: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = dir.join("claude")?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o700)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "#!/bin/sh\n$script\n")?
+    path
+}
+
+/// Listens until `n` things have been said, or for five seconds.
+priv fn hear(mut c: Claude, n: u64) -> Vec<Event> needs { std.sys.Clock } {
+    let all: Vec<Event> = []
+    let end = std.sys.Clock.now() + 5u64 * SECOND_NS
+    while all.len() < n && std.sys.Clock.now() < end {
+        for e in c.listen() { all.push(e.clone()) }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    all
+}
+
+test "two questions go to the same program, and nothing is lost on the way" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        // It answers with the question it got, in two halves that arrive apart.
+        let path = stand_in(dir, r#"while read -r q; do
+printf '{"type":"stream_event","event":{"delta":{"type":"text_delta",'
+sleep 0.02
+printf '"text":%s}}}\n{"type":"result","is_error":false}\n' "$(printf '%s' "$q" | sed 's/.*"content":\(.*\)}}$/\1/')"
+done"#)?
+        let c = Claude.start(path, "Be kind.")?
+        defer c.stop()
+        c.ask("What's \"this\"?\nAnd that: \u{b5}")
+        assert hear(mut c, 2) == [Event.Said { text: "What's \"this\"?\nAnd that: \u{b5}" }, Event.Finished]
+        c.ask("Again")
+        assert hear(mut c, 2) == [Event.Said { text: "Again" }, Event.Finished]
+        assert c.listen().is_empty() && !c.has_ended()
+    }
+}
+
+test "it gets no tools, and none of the user's settings" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = stand_in(dir, "for a in \"$$@\"; do printf '<%s>' \"$$a\"; done > \"$$(dirname \"$$0\")/args\"; pwd > \"$$(dirname \"$$0\")/folder\"")?
+        let c = Claude.start(path, "Be kind.")?
+        let _ = hear(mut c, 1)
+        c.stop()
+        let args = std.sys.Fs.read_text(dir.join("args")?)?
+        for part in ["<--tools><>", "<--restricted>", "<--strict-mcp-config>", "<--no-session-persistence>", "<--system-prompt><Be kind.>"] { assert args.contains(part) }
+        assert std.sys.Fs.read_text(dir.join("folder")?)? == "/\n"
+    }
+}
+
+test "a program that ends says why, once" {
+    provide { std.sys.Host } {
+        for (script, said) in [
+            ("echo 'something broke' >&2; exit 1", "Claude Code stopped: something broke"),
+            ("echo \"error: unknown option '--restricted'\" >&2; exit 1", "This version of Claude Code is too old. Update it, and then ask again."),
+            // Much of it may come before the reason.
+            ("i=0; while [ $$i -lt 200 ]; do echo '    at a place deep inside the program' >&2; i=$$((i+1)); done; echo 'out of memory' >&2; exit 1", "Claude Code stopped: out of memory"),
+            ("exit 0", "Claude Code stopped. Ask again to start it."),
+        ] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close_quiet(move dir)
+            let c = Claude.start(stand_in(dir, script)?, "")?
+            defer c.stop()
+            c.ask("Hello?")
+            assert hear(mut c, 1) == [Event.Failed { why: said.clone() }]
+            assert c.has_ended() && c.listen().is_empty()
+        }
+    }
+}
+
+test "a file that can't be run is reported" {
+    provide { std.sys.Host } {
+        let c = Claude.start("/nowhere/claude", "")?
+        defer c.stop()
+        let events = hear(mut c, 1)
+        assert events.len() == 1u64 && events[0] is .Failed { .. }
+    }
+}

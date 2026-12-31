@@ -1,0 +1,41 @@
+/// Reads what Claude Code prints with `--output-format stream-json`: one JSON object on each line.
+namespace guide
+
+@derive(Eq, Show)
+pub enum Event {
+    /// More of the answer.
+    Said { text: str }
+    /// The answer is complete, or it was stopped.
+    Finished
+    /// There is no answer, or no more of it. `why` is a sentence for the person who asked.
+    Failed { why: str }
+}
+
+/// What a line means for the answer, if anything.
+priv fn read_event(line: str) -> Option<Event> {
+    let doc = std.json.Doc.parse(line) catch { std.json.Bad { .. } => return .None }
+    let root = doc.root()
+    match text_of(root, "type") {
+        "stream_event" => {
+            let .Some(event) = root.get("event") else { return .None }
+            let .Some(delta) = event.get("delta") else { return .None }
+            if text_of(delta, "type") != "text_delta" { return .None }
+            .Some(Event.Said { text: text_of(delta, "text") })
+        }
+        "result" => {
+            let failed = if root.get("is_error") is .Some(e) { e.as_bool() ?? false } else { false }
+            if !failed || text_of(root, "terminal_reason") == "aborted_streaming" { return .Some(Event.Finished) }
+            .Some(Event.Failed { why: explain(text_of(root, "result")) })
+        }
+        _ => .None
+    }
+}
+
+priv fn text_of(n: std.json.DocNode, key: str) -> str { if n.get(key) is .Some(v) { v.as_str() ?? "" } else { "" } }
+
+/// Claude Code's own words, except where they only make sense inside Claude Code.
+priv fn explain(said: str) -> str {
+    if said.is_empty() { return "Claude couldn't answer. Try again." }
+    if said.contains("/login") { return "Claude Code isn't signed in. Open Terminal, run claude, and sign in there. Then ask again." }
+    said.clone()
+}
