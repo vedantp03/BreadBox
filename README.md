@@ -8,9 +8,11 @@ You don't need to know anything about electronics or programming to start.
 
 **[Download BreadBox for Mac](https://github.com/vedantp03/BreadBox/releases/latest/download/BreadBox.zip)** (Apple Silicon, macOS 15 or later)
 
-![BreadBox: Claude explains why the light needs a resistor, and the view shows the resistor on the board](docs/screenshot.png)
+![BreadBox: "Make the light blink SOS" is typed, Claude writes the program, and the light on the board blinks SOS](docs/demo.webp)
 
-> BreadBox is an early experiment.
+This is the real app at its real speed, with about 3 seconds of waiting for Claude cut out.
+
+> BreadBox is an early experiment, and it is being worked on right now.
 > Blood itself is pre-alpha, so expect bugs.
 > So far it has only been tried on one Mac, an M3 Pro with macOS 27.
 
@@ -39,6 +41,43 @@ If you would rather not trust a download, [build it yourself](#build-it-yourself
   Open "Code", turn a 500 into a 100, and press Run.
   You can't break anything, and Command+Z brings the old program back.
 
+![BreadBox: Claude explains why the light needs a resistor, and the view shows the resistor on the board](docs/screenshot.png)
+
+## Things to try
+
+Ask for a program:
+
+- "Make the light breathe"
+- "Blink three times, then wait two seconds"
+- "Print a number each time the light goes on"
+
+Ask how it works:
+
+- "How does the current get to the light?"
+- "What does this program do, line by line?"
+- "What would happen without the resistor?"
+
+## How it works
+
+1. Claude writes a program, or you do.
+2. BreadBox's own compiler turns it into instructions for the chip.
+3. An emulated ESP32-C3 runs them, 20 million each second.
+4. When the program switches pin 4 on, the light on the board goes on.
+
+So the blinking isn't an animation.
+The light is on because a program is running and has switched it on.
+
+The chip, the compiler and the 3D drawing are all written from scratch in Blood, without a game engine or another emulator underneath.
+
+## What it can't do yet
+
+- There is one board with one light, and you can't change the wiring or add parts.
+- Buttons, sensors, Wi-Fi and Bluetooth don't work.
+- Sketches from the Arduino app only run if they use what is listed under [Programs](#programs).
+
+Nothing here has been compared with a real chip yet, and programs written in BreadBox haven't been tried on one.
+The [full list](#what-is-missing) is further down.
+
 ## Programs
 
 Programs look like Arduino programs, with `setup` and `loop`.
@@ -65,31 +104,11 @@ Everything else works without it.
 Claude can be wrong, so check with the board's documentation before you wire up a real one.
 Other assistants aren't supported yet.
 
-## What works underneath
+## Ideas and problems
 
-- The processor: every RV32IMC instruction, the basic control registers and traps.
-- Pins as outputs, the circuit that dims lights, the first serial port (sending only), the system timer's first counter, and all of the chip's memory except its ROM.
-- Files built for the real chip, if they are made for direct boot, like the two in `firmware`.
-
-## What doesn't work yet
-
-- Files made by the Arduino app or ESP-IDF.
-  They start through a bootloader and use code inside the chip's own ROM.
-- The chip's ROM, and the control registers that count cycles, protect memory, help a debugger or switch pins fast.
-  A program that uses one of these stops there.
-- Interrupts, buttons and other inputs, I2C, SPI, Wi-Fi and Bluetooth, and fading by the dimming circuit itself.
-  A register that isn't modelled keeps what was written to it, and `headless` lists the ones a program used.
-- Changing the wiring, or adding parts.
-  The light stays on pin 4, so the window doesn't show what a program does with other pins.
-  `headless` prints every pin that changes, but not the fast switching that dims a light.
-- Watchdogs.
-  They never restart the chip here, so `headless` lists the registers of one that a program turns on.
-  It leaves out those of one that stays off, because turning a watchdog off works.
-- Exact timing.
-  Every instruction counts as one cycle at 20 MHz, which is the speed the chip starts at.
-  The system timer is right, but a program that waits by counting instructions runs a little fast.
-
-Nothing here has been compared with a real chip yet, and programs written in BreadBox haven't been tried on one.
+Ideas are welcome, also from people who have never held a board.
+[Open an issue](https://github.com/vedantp03/BreadBox/issues) for an idea or for something that goes wrong.
+If you would like to add a feature yourself, send a pull request, and run the [checks](#tests) first.
 
 ## Build it yourself
 
@@ -112,7 +131,33 @@ blood build --release app.main -o build/breadbox
 tools/bundle.sh build/breadbox ~/Applications
 ```
 
-## Programs in C
+## For developers
+
+### What works underneath
+
+- The processor: every RV32IMC instruction, the basic control registers and traps.
+- Pins as outputs, the circuit that dims lights, the first serial port (sending only), the system timer's first counter, and all of the chip's memory except its ROM.
+- Files built for the real chip, if they are made for direct boot, like the two in `firmware`.
+
+### What is missing
+
+- Files made by the Arduino app or ESP-IDF.
+  They start through a bootloader and use code inside the chip's own ROM.
+- The chip's ROM, and the control registers that count cycles, protect memory, help a debugger or switch pins fast.
+  A program that uses one of these stops there.
+- Interrupts, buttons and other inputs, I2C, SPI, Wi-Fi and Bluetooth, and fading by the dimming circuit itself.
+  A register that isn't modelled keeps what was written to it, and `headless` lists the ones a program used.
+- Changing the wiring, or adding parts.
+  The light stays on pin 4, so the window doesn't show what a program does with other pins.
+  `headless` prints every pin that changes, but not the fast switching that dims a light.
+- Watchdogs.
+  They never restart the chip here, so `headless` lists the registers of one that a program turns on.
+  It leaves out those of one that stays off, because turning a watchdog off works.
+- Exact timing.
+  Every instruction counts as one cycle at 20 MHz, which is the speed the chip starts at.
+  The system timer is right, but a program that waits by counting instructions runs a little fast.
+
+### Programs in C
 
 `firmware` has two programs in C that are built the usual way.
 After changing `firmware/blink/blink.c`, build it again:
@@ -126,7 +171,7 @@ Without `lld`, the script uses the linker that comes with Rust, if you have that
 
 The result, `firmware/blink/blink.bin`, is meant to run on a real ESP32-C3 (revision 3 or newer) as it is.
 
-## Tests
+### Tests
 
 ```sh
 blood check && blood lint && blood test
@@ -142,7 +187,7 @@ The expected answers don't come from the emulator:
 - The drawing is checked against geometry: areas, volumes, and where a shadow has to fall.
 - The wires are followed from pin 4 through the resistor and the light to ground, strip by strip.
 
-## Where things are
+### Where things are
 
 | Folder | What it is |
 |---|---|
@@ -159,12 +204,6 @@ The expected answers don't come from the emulator:
 | `tools` | Scripts: for the Mac app, the signed download, the icon, and a test's answers from LLVM. |
 
 `tools/release.sh` makes the signed download, and `tools/icon/make.sh` makes the icon again from its drawing.
-
-## Ideas and problems
-
-BreadBox is being worked on, and ideas are welcome.
-[Open an issue](https://github.com/vedantp03/BreadBox/issues) for an idea or for something that goes wrong.
-If you would like to add a feature yourself, send a pull request, and run the checks above first.
 
 ## License
 
