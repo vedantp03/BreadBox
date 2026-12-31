@@ -72,7 +72,7 @@ priv fn Maker.find_functions(mut m: Maker) fails { Mistake } {
         if m.take(";") { continue }
         if m.is_name("enum") {
             m.at += 1u64
-            if m.is_name("class") { m.at += 1u64 }
+            if m.is_name("class") || m.is_name("struct") { fail Mistake { line, why: "enum ${m.words[m.at].text} doesn't work yet. Write only enum, and use its names without anything in front, such as FAST and not Mode::FAST." } }
             if m.words[m.at].kind == .Name { m.kinds.push(m.words[m.at].text.clone()) }
             m.skip_to_semicolon()?
             continue
@@ -137,12 +137,13 @@ priv fn Maker.parameters(mut m: Maker) -> Vec<Parameter> fails { Mistake } {
         let many = m.take("*")
         if m.is_mark("&") { fail Mistake { line: m.line(), why: "References, with & before a name, don't work yet." } }
         // A function that is only announced doesn't have to say what it calls its values.
-        let name = if m.is_mark(",") || m.is_mark(")") { "" } else { m.new_name()? }
+        let name = if m.is_mark(",") || m.is_mark(")") || m.is_mark("=") { "" } else { m.new_name()? }
         if m.take("[") {
             if !m.is_mark("]") { m.at += 1u64 }
             m.need("]")?
             many = true
         }
+        if m.is_mark("=") { fail Mistake { line: m.line(), why: "Default values, with a = in these brackets, don't work yet. Leave out the = and what follows it, and give the value in every call." } }
         if base == .Void { fail Mistake { line: m.line_before(), why: "A function can't take a void. Say which kind of value it is, such as int." } }
         all.push(Parameter { name, ty: Type { base, many }, extra })
         if m.take(")") { return all }
@@ -193,7 +194,6 @@ priv fn Maker.part(mut m: Maker) fails { Mistake } {
 /// `enum Name { ONE, TWO = 5 };`
 priv fn Maker.enumeration(mut m: Maker) fails { Mistake } {
     m.at += 1u64
-    if m.is_name("class") { m.at += 1u64 }
     if m.words[m.at].kind == .Name { m.at += 1u64 }
     m.need("{")?
     let next: u32 = 0

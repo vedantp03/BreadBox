@@ -69,20 +69,21 @@ priv fn dimmer_of(p: Pins, pin: u64) -> Option<u64> {
     if source >= ROUTE_DIMMER && source < ROUTE_DIMMER + 6u32 && follows_program(p, pin) { .Some((source - ROUTE_DIMMER).to_u64()) } else { .None }
 }
 
+/// What `pin`'s route does with the level it gets: whether that reaches the pin, and whether it is turned around.
+priv fn routing(p: Pins, pin: u64) -> (bool, bool) {
+    let route = p.route[pin]
+    let on = p.is_output(pin) || route & ROUTE_SOURCE != ROUTE_GPIO && route & ROUTE_OWN_ENABLE == 0u32
+    (on != (route & ROUTE_INVERT_ENABLE != 0u32), route & ROUTE_INVERT_LEVEL != 0u32)
+}
+
 /// Whether the registers ask for `pin` to be high. Of the peripherals, only what a dimmer puts on a pin is
 /// modelled, so a pin that is given to another one stays low.
 priv fn wants_high(p: Pins, pin: u64) -> bool {
-    let route = p.route[pin]
     if !follows_program(p, pin) { return false }
-    let on = p.enabled >> pin.to_u32() & 1u32 == 1u32
     let level = p.out >> pin.to_u32() & 1u32 == 1u32
-    if dimmer_of(p, pin) is .Some(i) {
-        on = on || route & ROUTE_OWN_ENABLE == 0u32
-        level = p.dimmed >> i.to_u32() & 1u32 == 1u32
-    } else if route & ROUTE_SOURCE != ROUTE_GPIO { return false }
-    let enabled = on != (route & ROUTE_INVERT_ENABLE != 0u32)
-    let high = level != (route & ROUTE_INVERT_LEVEL != 0u32)
-    enabled && high
+    if dimmer_of(p, pin) is .Some(i) { level = p.dimmed >> i.to_u32() & 1u32 == 1u32 } else if p.route[pin] & ROUTE_SOURCE != ROUTE_GPIO { return false }
+    let (reaches, turned) = routing(p, pin)
+    reaches && level != turned
 }
 
 /// Takes in what the dimmers put out. They switch pins far too often to hand out each time as a change.

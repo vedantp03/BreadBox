@@ -177,7 +177,13 @@ priv fn switch_dimmers(mut h: Hardware, at: u64) {
 
 /// How bright a light on `pin` looks while a dimmer switches it, from 0 to 1. `.None` if the program sets the pin
 /// itself.
-pub fn Hardware.dimmed(h: Hardware, pin: u64) -> Option<f32> { if dimmer_of(h.pins, pin) is .Some(i) { .Some(dimmer_part(h.dimmers, i, h.now)) } else { .None } }
+pub fn Hardware.dimmed(h: Hardware, pin: u64) -> Option<f32> {
+    let .Some(i) = dimmer_of(h.pins, pin) else { return .None }
+    let (reaches, turned) = routing(h.pins, pin)
+    if !reaches { return .Some(0.0) }
+    let part = dimmer_part(h.dimmers, i, h.now)
+    .Some(if turned { 1.0 - part } else { part })
+}
 
 priv fn read_register(mut h: Hardware, address: u32) -> u32 {
     if held(h, address) is .Some(value) { return value }

@@ -116,6 +116,25 @@ test "a dimmer's switching isn't handed out, and what the program does is" {
     assert chip.run(at + MILLISECOND) == .PinChanged { change: Change { pin: 4, high: true, at } }
 }
 
+test "a pin's route changes how bright a dimmed light looks the way it changes the pin" {
+    // What the route's bits do is in the manual, under the GPIO matrix: 0x100 turns the level around, 0x200 takes the
+    // enable from the pins' own register, and 0x400 turns the enable around.
+    let cases = [
+        (0x000u32, false, 0.25f32), (0x100u32, false, 0.75f32), (0x200u32, false, 0.0f32), (0x200u32, true, 0.25f32)
+        (0x300u32, true, 0.75f32), (0x300u32, false, 0.0f32), (0x400u32, false, 0.0f32), (0x600u32, false, 0.25f32)
+    ]
+    for (bits, enabled, part) in cases {
+        let chip = with_timer(0u32)?
+        dim(mut chip.hardware, 0u32, 0u32, 0u32, 64u32, 4u32)
+        if enabled { poke(mut chip.hardware, GPIO_ENABLE_SET, 1u32 << 4u32) }
+        poke(mut chip.hardware, route(4u32), 45u32 | bits)
+        let _ = chip.run(0)
+        let _ = chip.run(100u64 * MILLISECOND)
+        assert chip.hardware.dimmed(4) == .Some(part)
+        assert close_to(chip.hardware.pins.high_time(4, chip.hardware.now), (part * 100.0).to_u64() * MILLISECOND, MILLISECOND / 4u64)
+    }
+}
+
 test "a dimmer that is told to change on its own is reported" {
     let chip = with_timer(0u32)?
     dim(mut chip.hardware, 0u32, 0u32, 0u32, 128u32, 4u32)

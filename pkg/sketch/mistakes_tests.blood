@@ -66,6 +66,20 @@ test "what doesn't work yet says so, and what to use instead" {
     assert told("#include <WiFi.h>$REST").starts_with("1: ")
 }
 
+test "an enum class is told to be a plain enum, and a plain one works" {
+    for word in ["class", "struct"] {
+        let why = told("enum $word Mode { SLOW, FAST };\nMode mode = Mode::FAST;$REST")
+        assert why == "1: enum $word doesn't work yet. Write only enum, and use its names without anything in front, such as FAST and not Mode::FAST."
+    }
+    assert told("enum Mode { SLOW, FAST };\nMode mode = FAST;$REST") == ""
+}
+
+test "a value for when a call leaves one out is told as what it is" {
+    for (takes, line) in [("int times, int wait = 200", 1u64), ("int times,\nint wait = 200", 2u64), ("const char* text = \"hi\"", 1u64), ("int, int = 200", 1u64)] {
+        assert told("void flash($takes) { }$REST") == "$line: Default values, with a = in these brackets, don't work yet. Leave out the = and what follows it, and give the value in every call."
+    }
+}
+
 test "a program needs both of its parts" {
     assert told("void loop() { }").contains("setup") && told("void setup() { }").contains("loop")
     assert told("").contains("There is no program yet")

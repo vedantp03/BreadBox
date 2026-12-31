@@ -135,12 +135,13 @@ priv fn move_on(mut s: view.State, mut unfinished: std.bytes.Bytes, mut chip: c3
     let now = chip.hardware.now
     if now > from { s.light = ((chip.hardware.pins.high_time(LIGHT_PIN, now) - bright).to_f64() / (now - from).to_f64()).to_f32() }
     // A frame isn't a whole number of a dimmer's rounds, so counting would make a steady light tremble.
-    if chip.hardware.dimmed(LIGHT_PIN) is .Some(part) { s.light = part }
+    if chip.hardware.dimmed(LIGHT_PIN) is .Some(part) { s.light = part } else if chip.crash is .Some(_) {
+        // From here on the pin stays as it is.
+        s.light = if chip.hardware.pins.is_high(LIGHT_PIN) { 1.0 } else { 0.0 }
+    }
     if chip.crash is .Some(trap) {
         s.run = .Stopped
         s.problem = if s.running.is_empty() { crash_sentence(trap) } else { own_crash(chip) }
-        // From here on the pin stays as it is.
-        s.light = if chip.hardware.pins.is_high(LIGHT_PIN) { 1.0 } else { 0.0 }
     }
 }
 

@@ -43,6 +43,14 @@ test "a dimmed light is as bright as the program says, without a tremble" {
     }
 }
 
+test "a dimmed light stays as bright as it was when the program crashes" {
+    for (value, part) in [(64u64, 0.25f32), (128u64, 0.5f32), (192u64, 0.75f32)] {
+        let b = bench_of("int a[3]; void setup() { pinMode(4, OUTPUT); analogWrite(4, $value); int i = 500000000; a[i] = 1; } void loop() { }")
+        play(mut b, 0, 50)
+        assert b.ui.run == .Stopped && std.f32.abs(b.ui.light - part) < 0.01f32
+    }
+}
+
 test "a breathing light gets brighter and darker again in small steps" {
     let b = bench_of("void setup() { } void loop() { for (int i = 0; i < 256; i++) { analogWrite(4, i); delay(2); } for (int i = 255; i >= 0; i--) { analogWrite(4, i); delay(2); } }")
     let seen: Vec<f32> = []

@@ -31,7 +31,7 @@ Programs are written the way Arduino programs are, with void setup() and void lo
 - Whole numbers and text: int, long, unsigned, unsigned long, bool, char, byte, int8_t to uint32_t, const char*, enum, #define, const, static. Lists of numbers with a fixed length, such as int steps[] = { 1, 2, 3 }.
 - if, else, for, while, do, switch, break, continue, return, functions of your own, and the usual operators.
 - pinMode(pin, OUTPUT), digitalWrite, digitalRead, analogWrite(pin, 0 to 255) to dim the light, delay, delayMicroseconds, millis, micros, random, randomSeed, map, constrain, min, max, abs, Serial.begin, Serial.print, Serial.println.
-- There are no numbers with a decimal point, no String, no lists of text or lists inside lists, no pointers, struct or class, no Serial.printf, no libraries, and no inputs such as buttons or sensors.
+- There are no numbers with a decimal point, no String, no lists of text or lists inside lists, no pointers, struct, class or enum class, no default values for what a function takes, no Serial.printf, no libraries, and no inputs such as buttons or sensors.
 The light is on pin 4. LED_BUILTIN is another light and doesn't work.
 
 How it is wired, in the order the current flows: pin-4, signal-wire, signal-strip, resistor, light-strip, long-leg, light, short-leg, ground-strip, ground-wire, blue-line, ground-wire-2, pin-gnd.

@@ -46,6 +46,7 @@ void kinds() {
   Serial.println(1 << 31); Serial.println(1u << 31); Serial.println(~0); Serial.println(!5); Serial.println(!0);
   Serial.println(255, HEX); Serial.println(-1, HEX); Serial.println(10, BIN); Serial.println(64, OCT); Serial.println(9, DEC);
   int ten = 10; Serial.println(-5, DEC); Serial.println(d, ten); Serial.println(negative, DEC); Serial.println(t, DEC); Serial.println(BIG, DEC); Serial.print(-5, DEC); Serial.println(); Serial.println(-5, OCT);
+  Serial.println((int('z') - 97) * 2); Serial.println((byte(d) + 1) % 8); Serial.println((int)(byte(d))); Serial.println((unsigned(d) >> 28) + (Mode(7) == FAST));
   Serial.println(0x1F + 0b101 + 010); Serial.println(sizeof(int)); Serial.println(sizeof(squares) / sizeof(squares[0])); Serial.println(sizeof(small));
 }
 

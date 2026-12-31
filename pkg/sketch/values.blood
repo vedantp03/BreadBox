@@ -249,15 +249,19 @@ priv fn Maker.before_it(mut m: Maker) -> Value fails { Mistake } {
         return Value { ty, held: .Here }
     }
     if m.is_mark("&") || m.is_mark("*") { fail Mistake { line, why: "Pointers, with & or * before a name, don't work yet." } }
+    let start = m.at
     if m.is_mark("(") && m.at + 1u64 < m.words.len() && m.is_type_at(m.at + 1u64) {
         m.at += 1u64
         let (base, _) = m.type_here()?
         if m.is_mark("*") { fail Mistake { line, why: "Pointers don't work yet." } }
-        m.need(")")?
-        let v = m.single()?
-        return m.turned_into(v, base)?
+        if !m.is_mark("(") {
+            m.need(")")?
+            let v = m.single()?
+            return m.turned_into(v, base)?
+        }
+        // `(int(x) + 1)` only begins like `(int)x`.
+        m.at = start
     }
-    let start = m.at
     let v = m.name_or_number()?
     loop {
         if m.is_mark("[") { v = m.one_of(v, start)?; continue }
