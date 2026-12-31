@@ -1,28 +1,63 @@
-# Cochlea
+# BreadBox
 
 An ESP32-C3 emulator for the Mac, written from scratch in [Blood](https://github.com/anomalyco/blood).
-It runs the same file you would put on a real chip, so you can learn how these boards work before you buy one.
+It puts a small computer on a breadboard in 3D, with a light wired to it, so you can learn how these boards work before you buy one.
+You don't need to know anything about electronics or programming to start.
 
-The name is a placeholder.
+- **Look around.**
+  Press "Show me around", or click any part to read what it is.
+  Drag or use the arrow keys to turn the board, and scroll to zoom.
+  A double click or "Reset view" goes back to the first view.
+- **Say what the light should do.**
+  Type "Make it blink SOS", and Claude writes the program and the board runs it.
+  If the program has a mistake in it, Claude gets to put it right.
+- **Ask.**
+  Type "Why does the light need a resistor?", and the view moves to each part while the answer talks about it.
+- **Change the program yourself.**
+  Open "Code", turn a 500 into a 100, and press Run.
+  You can't break anything, and Command+Z brings the old program back.
 
-## What works
+## Programs
+
+Programs look like Arduino programs, with `setup` and `loop`.
+BreadBox has its own small compiler for them, so there is nothing else to install.
+
+It knows whole numbers, text in quotes, lists of numbers, functions, `if`, `for`, `while` and `switch`.
+It also knows `pinMode`, `digitalWrite`, `analogWrite`, `delay`, `millis`, `random`, `map`, `Serial.print` and their closest relatives.
+It doesn't know numbers with a decimal point, `String`, `struct`, pointers or libraries yet, and it says so in plain words when a program uses one.
+
+Your program is kept in `~/Library/Application Support/BreadBox` for the next time.
+A file you open is never changed.
+
+## What Claude sees
+
+The chat needs [Claude Code](https://claude.com/claude-code), installed and signed in.
+Everything else works without it.
+
+- It uses your own Claude Code account, and nothing is sent before you ask something.
+- With each question go your program, its name, how it is doing, which pins are on, and the last 15 lines it printed.
+- Claude gets no tools here, so it can't read your files or run anything on your Mac.
+  All it can do is answer, point, and write a program for the board in the window.
+- The conversation isn't saved, and closing the window or pressing "New chat" ends it.
+
+Claude can be wrong, so check with the board's documentation before you wire up a real one.
+Other assistants aren't supported yet.
+
+## What works underneath
 
 - The processor: every RV32IMC instruction, the basic control registers and traps.
-- Pins as outputs, the first serial port (sending only), the system timer's first counter, and all of the chip's memory except its ROM.
-- A window with the board on a breadboard in 3D, wired to a light on pin 4, and what the program prints.
-  Drag or use the arrow keys to turn it, and scroll to zoom.
-  A double click or the Reset view button goes back to the first view.
+- Pins as outputs, the circuit that dims lights, the first serial port (sending only), the system timer's first counter, and all of the chip's memory except its ROM.
+- Files built for the real chip, if they are made for direct boot, like the two in `firmware`.
 
 ## What doesn't work yet
 
-- Ordinary Arduino and ESP-IDF programs.
+- Files made by the Arduino app or ESP-IDF.
   They start through a bootloader and use code inside the chip's own ROM.
-  Only programs built for direct boot run so far, like the two in `firmware`.
 - The chip's ROM, and the control registers that count cycles, protect memory, help a debugger or switch pins fast.
   A program that uses one of these stops there.
-- Interrupts, buttons and other inputs, PWM, I2C, SPI, Wi-Fi and Bluetooth.
+- Interrupts, buttons and other inputs, I2C, SPI, Wi-Fi and Bluetooth, and fading by the dimming circuit itself.
   A register that isn't modelled keeps what was written to it, and `headless` lists the ones a program used.
-- Changing the wiring, or clicking a part.
+- Changing the wiring, or adding parts.
   The light stays on pin 4, so the window doesn't show what a program does with other pins.
   `headless` prints every pin that changes.
 - Watchdogs.
@@ -32,33 +67,33 @@ The name is a placeholder.
   Every instruction counts as one cycle at 20 MHz, which is the speed the chip starts at.
   The system timer is right, but a program that waits by counting instructions runs a little fast.
 
-Nothing here has been compared with a real chip yet.
+Nothing here has been compared with a real chip yet, and programs written in BreadBox haven't been tried on one.
 
 ## Run it
 
 You need an Apple Silicon Mac and Blood 0.0.25.
 
 ```sh
-blood run --release app.main                            # the window, with the blink example
-blood run --release app.main -- path/to/program.bin     # the window, with your own program
+blood run --release app.main                            # the window
+blood run --release app.main -- path/to/program.ino     # the window, with a program from a file (or a .bin)
 blood run --release app.headless.main -- firmware/blink/blink.bin 3    # no window: prints 3 seconds of what happens
 ```
 
 Keep `--release`, because a development build is too slow for real time.
 
-Restart reads the file again, so you can rebuild a program and press it.
+A `.bin` file is read again when you press Restart, so you can rebuild it and try it at once.
 
 To make a Mac app:
 
 ```sh
-blood build app.main -o build/cochlea
-tools/bundle.sh build/cochlea ~/Applications
+blood build app.main -o build/breadbox
+tools/bundle.sh build/breadbox ~/Applications
 ```
 
-## Change the blink program
+## Programs in C
 
-The program is `firmware/blink/blink.c`.
-After changing it, build it again:
+`firmware` has two programs in C that are built the usual way.
+After changing `firmware/blink/blink.c`, build it again:
 
 ```sh
 brew install llvm lld
@@ -79,6 +114,8 @@ The expected answers don't come from the emulator:
 
 - `firmware/selftest` runs 43 operations on 625 pairs of numbers each, and compares them with what the Mac's own processor gets.
 - All 65,536 two-byte values are compared with LLVM's reading of them, through `tools/compressed_table.py`.
+- `firmware/language` uses everything a program written in BreadBox can be made of, and has to print what it prints when the Mac's own compiler builds it.
+  `firmware/language/compare.sh` does the same with random programs.
 - `firmware/blink` has to switch the light within 5 microseconds of every half second.
 - The drawing is checked against geometry: areas, volumes, and where a shadow has to fall.
 - The wires are followed from pin 4 through the resistor and the light to ground, strip by strip.
@@ -88,11 +125,13 @@ The expected answers don't come from the emulator:
 | Folder | What it is |
 |---|---|
 | `pkg/rv32` | The processor. It knows nothing about the chip around it. |
-| `pkg/c3` | The chip: memory, pins, serial port and timer. |
+| `pkg/c3` | The chip: memory, pins, dimming, serial port and timer. |
+| `pkg/sketch` | The compiler, from a program's text to the chip's instructions. |
 | `pkg/solid` | Draws solid shapes: camera, light and soft shadows. It uses the processor, not the graphics card. |
-| `pkg/board` | The parts on the desk, their sizes, and how they are wired. |
-| `pkg/view` | What the window shows around the drawing. |
+| `pkg/board` | The parts on the desk, their sizes, how they are wired, and what each one is for. |
+| `pkg/guide` | Talks to Claude Code, and reads where its answers point and the programs in them. |
+| `pkg/view` | What the window shows around the drawing, with the chat and the code editor. |
 | `pkg/gallery` | Draws the window to pictures, to check how it looks. |
 | `app` | The window's loop, and `headless`. |
-| `firmware` | Programs for the chip, in C. |
+| `firmware` | Programs for the chip, for the tests. |
 | `tools` | Scripts: one makes the Mac app, and one asks LLVM for a test's answers. |

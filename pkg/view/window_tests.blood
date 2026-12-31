@@ -87,7 +87,7 @@ test "dragging turns the workbench by as much as the pointer moved" {
     w.input_with(mut d, .Move { x: 880.0, y: 20.0 }, desk_draw, desk_on)
     w.input_with(mut d, .Up { x: 880.0, y: 20.0 }, desk_draw, desk_on)
     w.input_with(mut d, .Move { x: 300.0, y: 300.0 }, desk_draw, desk_on)
-    assert d.sent == [Msg.Grab, Msg.Turn { dx: 30.0, dy: -10.0 }, Msg.Turn { dx: 680.0, dy: -280.0 }]
+    assert d.sent == [Msg.Grab, Msg.Turn { dx: 30.0, dy: -10.0 }, Msg.Turn { dx: 680.0, dy: -280.0 }, Msg.Release { x: 880.0, y: 20.0 }]
 }
 
 test "scrolling up goes closer, to where the pointer is" {
@@ -102,7 +102,7 @@ test "scrolling up goes closer, to where the pointer is" {
     assert closer > 1.0 && away < 1.0 && std.f32.abs(closer * away - 1.0) < 0.001 && x == 410.0 && y == 222.0
 }
 
-test "the serial output doesn't turn the workbench" {
+test "what the program prints doesn't turn the workbench" {
     let d = drawn_desk()
     let w = open_scene(d)
     w.input_with(mut d, .Wheel { x: 800.0, y: 300.0, dy: -20.0, precise: true }, desk_draw, desk_on)
@@ -123,7 +123,7 @@ test "the first view comes back with a button, a double click or not at all when
         w.input_with(mut d, .Down { x: 200.0, y: 300.0 }, desk_draw, desk_on)
         w.input_with(mut d, .Up { x: 200.0, y: 300.0 }, desk_draw, desk_on)
     }
-    assert d.sent == [Msg.Home, Msg.Grab, Msg.Home]
+    assert d.sent == [Msg.Home, Msg.Grab, Msg.Release { x: 200.0, y: 300.0 }, Msg.Home]
 }
 
 test "the arrow keys turn it too" {

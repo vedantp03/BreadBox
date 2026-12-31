@@ -1,0 +1,221 @@
+/// Changes the program the way a person does: with keys, the mouse and an input method.
+namespace view
+
+priv const NO_MODS: ui.Mods = ui.Mods {}
+priv const CMD: ui.Mods = ui.Mods { cmd: true }
+
+priv fn code_on(mut d: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .Write { change } { d.s.code.apply_change(change) } else { d.sent.push(msg) }
+    cmds
+}
+
+priv fn give(mut w: ui.Scene<Msg>, mut d: Desk, ev: ui.Input) {
+    w.input_with(mut d, ev, desk_draw, code_on)
+    show(mut w, d)
+}
+
+priv fn press(mut w: ui.Scene<Msg>, mut d: Desk, key: ui.KeyIn, mods: ui.Mods) { give(mut w, mut d, .Key { key, mods }) }
+
+/// A click in the middle of something on the right side. False if it isn't there.
+priv fn click_side(mut w: ui.Scene<Msg>, mut d: Desk, id: ui.Id) -> bool {
+    let .Some(r) = w.rect_of(id) else { return false }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    give(mut w, mut d, .Move { x, y })
+    give(mut w, mut d, .Down { x, y })
+    give(mut w, mut d, .Up { x, y })
+    true
+}
+
+/// A window whose editor holds `code`, with the keyboard in it and the cursor at the start.
+priv fn editing(mut d: Desk, code: str) -> ui.Scene<Msg> {
+    d.s = State { program: "Blink", run: .Paused, tab: .Code, code: Draft.of(code), running: code.clone(), has_code: true, has_claude: true }
+    let w = open_scene(d)
+    let _ = click_side(mut w, mut d, side().child("editor").child("field"))
+    press(mut w, mut d, .Up, CMD)
+    w
+}
+
+/// The text with `[` and `]` around the selection, or `|` at the cursor.
+priv fn marked(d: Draft) -> str {
+    let (a, b) = (std.num.min(d.anchor, d.caret), std.num.max(d.anchor, d.caret))
+    if a == b { return "${d.value[..a]}|${d.value[a..]}" }
+    "${d.value[..a]}[${d.value[a..b]}]${d.value[b..]}"
+}
+
+test "a new line starts where the one before it did, and further in inside a bracket" {
+    let d = Desk { s: State {} }
+    let w = editing(mut d, "void loop() {\n  delay(5);\n}")
+    press(mut w, mut d, .Right, CMD)
+    press(mut w, mut d, .Enter, NO_MODS)
+    assert marked(d.s.code) == "void loop() {\n  |\n  delay(5);\n}"
+    give(mut w, mut d, .Commit { text: "if (x) {" })
+    press(mut w, mut d, .Enter, NO_MODS)
+    give(mut w, mut d, .Commit { text: "y();" })
+    press(mut w, mut d, .Enter, NO_MODS)
+    give(mut w, mut d, .Commit { text: "}" })
+    assert marked(d.s.code) == "void loop() {\n  if (x) {\n    y();\n  }|\n  delay(5);\n}"
+}
+
+test "arrows, words, lines and Shift move the cursor and select" {
+    let d = Desk { s: State {} }
+    let w = editing(mut d, "int one = 1;\n\nint two;")
+    press(mut w, mut d, .Right, ui.Mods { opt: true })
+    assert marked(d.s.code) == "int| one = 1;\n\nint two;"
+    press(mut w, mut d, .Right, ui.Mods { cmd: true, shift: true })
+    assert marked(d.s.code) == "int[ one = 1;]\n\nint two;"
+    // Up and down keep their place across a short line.
+    press(mut w, mut d, .Left, NO_MODS)
+    press(mut w, mut d, .Down, NO_MODS)
+    assert marked(d.s.code) == "int one = 1;\n|\nint two;"
+    press(mut w, mut d, .Down, NO_MODS)
+    assert marked(d.s.code) == "int one = 1;\n\nint| two;"
+    press(mut w, mut d, .Down, NO_MODS)
+    assert marked(d.s.code) == "int one = 1;\n\nint two;|"
+    press(mut w, mut d, .Char { ch: 'a' }, CMD)
+    assert marked(d.s.code) == "[int one = 1;\n\nint two;]"
+}
+
+test "undo takes back a word at a time, a paste at once, and another program at once" {
+    let d = Desk { s: State {} }
+    let w = editing(mut d, "")
+    for ch in ["a", "b", " ", "c", "d"] { give(mut w, mut d, .Commit { text: ch.clone() }) }
+    press(mut w, mut d, .Char { ch: 'v' }, CMD)
+    assert d.sent == [Msg.Paste]
+    d.s.code.paste("\r\n\tx\u{0}\r\ny")
+    show(mut w, d)
+    assert marked(d.s.code) == "ab cd\n  x\ny|"
+    d.s.code.put("another")
+    show(mut w, d)
+    assert marked(d.s.code) == "|another" && d.s.code.replaced
+    press(mut w, mut d, .Char { ch: 'z' }, CMD)
+    assert d.s.code.value == "ab cd\n  x\ny" && !d.s.code.replaced
+    press(mut w, mut d, .Char { ch: 'z' }, CMD)
+    assert d.s.code.value == "ab cd"
+    press(mut w, mut d, .Char { ch: 'z' }, CMD)
+    assert d.s.code.value == "ab "
+    press(mut w, mut d, .Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+    assert d.s.code.value == "ab cd"
+}
+
+/// Where a letter is on screen: the left edge of the one at `column` in the line on row `row`.
+priv fn spot(w: ui.Scene<Msg>, row: u64, column: u64) -> (f32, f32) {
+    let r = w.rect_of(side().child("editor").child("lines").index(row).child("text").child("words")) ?? ui.Rect.zero()
+    let one = w.rect_of(side().child("editor").child("lines").index(0).child("text").child("words").child("t0")) ?? ui.Rect.zero()
+    // The first line of these tests is ten letters of one colour.
+    (r.x + one.w / 10.0 * column.to_f32(), r.y + r.h / 2.0)
+}
+
+test "the mouse puts the cursor between the letters it is on, and drags a selection" {
+    let d = Desk { s: State {} }
+    let w = editing(mut d, "abcdefghij\nsecond one")
+    let (x, y) = spot(w, 1, 6)
+    give(mut w, mut d, .Down { x: x + 1.0, y })
+    give(mut w, mut d, .Up { x: x + 1.0, y })
+    assert marked(d.s.code) == "abcdefghij\nsecond| one"
+    let (x, y) = spot(w, 0, 3)
+    give(mut w, mut d, .Down { x: x - 1.0, y })
+    let (x, y) = spot(w, 1, 2)
+    give(mut w, mut d, .Move { x, y })
+    assert marked(d.s.code) == "abc[defghij\nse]cond one"
+    give(mut w, mut d, .Up { x, y })
+    // Once the button is up, moving the mouse changes nothing.
+    let (x, y) = spot(w, 0, 0)
+    give(mut w, mut d, .Move { x, y })
+    assert marked(d.s.code) == "abc[defghij\nse]cond one"
+}
+
+test "a double click takes a word, and a third click the line" {
+    let d = Desk { s: State {} }
+    let w = editing(mut d, "abcdefghij\nint speed = 5;")
+    let (x, y) = spot(w, 1, 6)
+    for want in ["abcdefghij\nint sp|eed = 5;", "abcdefghij\nint [speed] = 5;", "abcdefghij\n[int speed = 5;]"] {
+        give(mut w, mut d, .Down { x, y })
+        give(mut w, mut d, .Up { x, y })
+        assert marked(d.s.code) == want
+    }
+}
+
+test "long lines break after a space, every letter stays, and numbers count real lines" {
+    let widths = Widths { letter: 1.0 }
+    let text = "one two three\n    abcdefghijkl\n\nend"
+    let strips = strips_of(text, widths, 8.0)
+    assert [text[s.from..s.to].clone() for s in strips] == ["one two ", "three", "    abcd", "efghijkl", "", "end"]
+    assert [s.number for s in strips] == [1u64, 1u64, 2u64, 2u64, 3u64, 4u64]
+    assert [s.begins for s in strips] == [true, false, true, false, true, true]
+    // An emoji takes the room of two letters.
+    let text = "ab\u{1F600}cd"
+    let strips = strips_of(text, Widths { letter: 1.0, others: [(2u64, 2.0f32)] }, 4.0)
+    assert [text[s.from..s.to].clone() for s in strips] == ["ab\u{1F600}", "cd"]
+}
+
+test "the colours cover all of the text once, in order" {
+    for text in ["", "int x = 5; // five\n#define A \"a\\\"b\" 'c' /* two\nlines */ y1", "\"never closed\nint", "/* never closed", "// caf\u{e9} \u{2615}\n\u{e9}"] {
+        let at: u64 = 0
+        for s in colour(text) { assert s.from == at && s.to > at; at = s.to }
+        assert at == text.len()
+    }
+    let text = "int x9 = 0x1F; // 5"
+    assert [(text[s.from..s.to].clone(), s.ink) for s in colour(text)] == [("int", 1u64), (" x9 = ", 0u64), ("0x1F", 2u64), ("; ", 0u64), ("// 5", 4u64)]
+}
+
+test "Command and Return runs the program, and so does the button" {
+    let d = Desk { s: State {} }
+    let w = editing(mut d, "int x;")
+    press(mut w, mut d, .Enter, CMD)
+    assert d.sent == [Msg.Run] && d.s.code.value == "int x;"
+    assert click_side(mut w, mut d, side().child("foot").child("run"))
+    assert d.sent == [Msg.Run, Msg.Run]
+}
+
+priv fn line_id(row: u64) -> ui.Id { side().child("editor").child("lines").index(row) }
+
+test "the cursor stays on screen in a long program, and the wheel can look elsewhere" {
+    let d = Desk { s: State {} }
+    let w = editing(mut d, "// 1\n// 2\n// 3\n// 4\n// 5\n// 6\n// 7\n// 8\n// 9\n// 10\n// 11\n// 12\n// 13\n// 14\n// 15\n// 16\n// 17\n// 18\n// 19\n// 20\n// 21\n// 22\n// 23\n// 24\n// 25\n// 26\n// 27\n// 28\n// 29\n// 30")
+    assert w.rect_of(line_id(0)) is .Some(_) && w.rect_of(line_id(29)) is .None
+    press(mut w, mut d, .Down, CMD)
+    assert w.rect_of(line_id(0)) is .None && w.rect_of(line_id(29)) is .Some(_)
+    let (x, y) = spot(w, 29, 1)
+    give(mut w, mut d, .Wheel { x, y, dy: -2000.0 })
+    assert w.rect_of(line_id(0)) is .Some(_) && w.rect_of(line_id(29)) is .None
+    give(mut w, mut d, .Commit { text: "!" })
+    assert w.rect_of(line_id(29)) is .Some(_) && d.s.code.value.ends_with("// 30!")
+}
+
+test "a mistake is shown under the program, and Claude can be asked about it" {
+    let d = Desk { s: State {} }
+    let w = editing(mut d, "int x")
+    let fix = side().child("mistake").child("box").child("ask").child("fix")
+    assert !click_side(mut w, mut d, fix)
+    d.s.mistake = .Some(Mistake { line: 1, why: "A ; is missing at the end of this line." })
+    show(mut w, d)
+    assert w.a11y.speak(side().child("mistake").child("box")).contains("Line 1: A ; is missing")
+    assert click_side(mut w, mut d, fix)
+    assert d.sent == [Msg.Fix]
+    // Without Claude Code there is nobody to ask.
+    d.s.has_claude = false
+    show(mut w, d)
+    assert !click_side(mut w, mut d, fix)
+}
+
+test "the tabs switch between Claude and the program, and a finished file offers the example" {
+    let d = Desk { s: State {} }
+    let w = editing(mut d, "int x;")
+    assert click_side(mut w, mut d, side().child("head").child("ask"))
+    assert click_side(mut w, mut d, side().child("head").child("code"))
+    assert click_side(mut w, mut d, side().child("head").child("example"))
+    d.s.has_code = false
+    show(mut w, d)
+    assert !click_side(mut w, mut d, side().child("head").child("example"))
+    assert click_side(mut w, mut d, side().child("no_code").child("example"))
+    assert d.sent == [Msg.Open { tab: .Chat }, Msg.Open { tab: .Code }, Msg.Example, Msg.Example]
+}
+
+test "a closing bracket steps back over two spaces, and only over spaces" {
+    for (before, after) in [("a {\n    ", "a {\n  }"), ("a {\n ", "a {\n }"), ("a {\n\u{3000}", "a {\n\u{3000}}"), ("a {\n \u{a0}", "a {\n \u{a0}}")] {
+        let d = Draft.of(before)
+        d.apply_change(Change { act: .Select { anchor: before.len(), caret: before.len(), goal: .None }, top: 0.0 })
+        d.apply_change(Change { act: typed(d, "}"), top: 0.0 })
+        assert d.value == after
+    }
+}

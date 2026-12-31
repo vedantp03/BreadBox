@@ -15,10 +15,21 @@ priv const C_TEXT: u32 = 0xECEDEF
 priv const C_MUTED: u32 = 0xA6A9B2
 priv const C_FAINT: u32 = 0x858994
 priv const C_WARN: u32 = 0xF0A08C
+/// What is pointed at. Nothing on the workbench has this colour.
+priv const C_POINT: u32 = 0x8FC7FF
+/// In a program: words of the language, numbers, and text in quotes.
+priv const C_WORD: u32 = 0xC8A8F5
+priv const C_NUMBER: u32 = 0xF2C48A
+priv const C_QUOTE: u32 = 0xA3D6A4
+/// Behind a mistake, and behind selected text.
+priv const C_WRONG: u32 = 0x3A272A
+priv const C_PICK: u32 = 0x2C4059
+/// Something works.
+priv const C_GOOD: u32 = 0x8FD9A0
 
 priv fn type_style(mut v: ui.View<Msg>, pt: f32, face: u8, rgb: u32) -> ui.StyleId { v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink(rgb)) }) }
 
-priv fn button(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, msg: Msg) {
+priv fn button(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, move msg: Msg) {
     let look = ui.Style {
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
         text_align: .Some(.Center)
@@ -33,8 +44,55 @@ priv fn button(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, msg: Ms
     let style = v.style(look)
     let text = type_style(mut v, 13.0, ui.FACE_MEDIUM, C_FAINT)
     if enabled {
-        v.button_box(key, label, .Fixed(84.0), .Fixed(30.0), style, msg)
+        v.button_box(key, label, .Fixed(84.0), .Fixed(30.0), style, move msg)
     } else {
         v.row(key, ui.Box { w: .Fixed(84.0), h: .Fixed(30.0), align: .Center, justify: .Center, style }) { mut v => v.text_box("label", label, .Hug, .Hug, text) }
+    }
+}
+
+/// A button that is only text until the pointer is on it.
+priv fn quiet_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(ink(C_HOVER)), pressed_bg: .Some(ink(C_PRESS)), focus_for: v.scope_id().child(key) })
+    let text = type_style(mut v, 12.0, ui.FACE_MEDIUM, C_FAINT)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(26.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, style }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0, label)
+        v.text_box("label", label, .Hug, .Hug, text)
+    }
+}
+
+/// A button that looks like a link.
+priv fn link_button(mut v: ui.View<Msg>, key: str, label: str, enabled: bool, move msg: Msg) {
+    let look = ui.Style { radius: 6.0, focus_for: v.scope_id().child(key) }
+    if enabled { look.hover_bg = .Some(faded(C_POINT, 0.2)); look.pressed_bg = .Some(faded(C_POINT, 0.3)) }
+    let style = v.style(look)
+    let text = type_style(mut v, 13.0, ui.FACE_MEDIUM, if enabled { C_POINT } else { C_FAINT })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(26.0), pad: ui.Insets.xy(8.0, 0.0), align: .Center, style }) { mut v =>
+        if enabled { v.on_click(move msg) }
+        v.describe(if enabled { 0 } else { ui.DISABLED }, label)
+        v.text_box("label", label, .Hug, .Hug, text)
+    }
+}
+
+/// One of the Mac's own symbols.
+priv fn symbol(mut v: ui.View<Msg>, name: str, pt: f32, rgb: u32) {
+    v.system_symbol("symbol", name, pt + 4.0, pt, ui.FACE_SEMIBOLD, .Color { color: ink(rgb) })
+    v.decorative()
+}
+
+/// From a colour to nothing, or from nothing to it, going down.
+priv fn fade(mut v: ui.View<Msg>, rgb: u32, from_top: bool) -> ui.StyleId {
+    let (a, b) = if from_top { (ink(rgb), faded(rgb, 0.0)) } else { (faded(rgb, 0.0), ink(rgb)) }
+    v.style(ui.Style { gradient: .Some(ui.Gradient { from: a, to: b, vertical: true }), blocks_input: false })
+}
+
+/// The button for what to do next.
+priv fn bright_button(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, h: f32, move msg: Msg) {
+    let style = v.style(ui.Style { radius: 8.0, bg: .Some(ink(C_POINT)), hover_bg: .Some(ink(C_TEXT)), pressed_bg: .Some(ink(C_MUTED)), focus_for: v.scope_id().child(key) })
+    let text = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, C_STAGE)
+    v.row(key, ui.Box { w, h: .Fixed(h), pad: ui.Insets.xy(14.0, 0.0), align: .Center, justify: .Center, style }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0, label)
+        v.text_box("label", label, .Hug, .Fixed(18.0), text)
     }
 }

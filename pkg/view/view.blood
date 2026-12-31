@@ -1,11 +1,15 @@
-/// The window: the workbench on the left, and what the program says on the right.
+/// The window: the workbench on the left, and on the right what the program says, with the guide or the program's
+/// text below it.
 namespace view
 
-priv const SIDE_W: f32 = 270.0
+priv const SIDE_W: f32 = 380.0
 priv const BAR_H: f32 = 54.0
 /// Where the top bar's content starts, because the Mac draws the window's own buttons to the left of it.
 priv const WINDOW_BUTTONS_W: f32 = 96.0
 priv const LINE_H: f32 = 20.0
+/// How many lines of the program's are on screen, and the room for them.
+priv const SERIAL_LINES: u64 = 6
+priv const SERIAL_H: f32 = 132.0
 priv const RULE_W: f32 = 1.0
 
 /// How large the drawing of the workbench is in a window of `w` by `h`.
@@ -18,14 +22,45 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.row("window", ui.Box { w: .Fill, h: .Fill, style: stage }) { mut v =>
         v.stack("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             picture(mut v, s)
+            if s.marker is .Some(m) { ring(mut v, m) }
             v.col("front", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 top_bar(mut v, s)
                 handle(mut v, s)
                 bottom_bar(mut v, s)
             }
+            if s.marker is .Some(m) { card(mut v, m, stage_size(v.width(), v.height())) }
         }
         v.rect("rule", ui.Box { w: .Fixed(RULE_W), h: .Fill, style: rule })
-        v.col("side", ui.Box { w: .Fixed(SIDE_W), h: .Fill, style: side }) { mut v => serial(mut v, s) }
+        v.col("side", ui.Box { w: .Fixed(SIDE_W), h: .Fill, style: side }) { mut v =>
+            serial(mut v, s)
+            v.rect("rule", ui.Box { w: .Fill, h: .Fixed(RULE_W), style: rule })
+            let height = v.height() - BAR_H - SERIAL_H - RULE_W
+            head(mut v, s)
+            if s.tab is .Code { code_page(mut v, s, height - HEAD_H) } else { chat(mut v, s, height - HEAD_H) }
+        }
+    }
+}
+
+/// Switches between the guide and the program's text.
+priv fn head(mut v: ui.View<Msg>, s: State) {
+    v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD_H), pad: ui.Insets { left: 10.0, right: 10.0 }, gap: 4.0, align: .Center }) { mut v =>
+        tab_button(mut v, "ask", "Ask Claude", s.tab is .Chat, .Chat)
+        tab_button(mut v, "code", "Code", s.tab is .Code, .Code)
+        v.spacer("space", .Fill, .Fixed(1.0))
+        if s.tab is .Chat && !s.talk.is_empty() { quiet_button(mut v, "forget", "New chat", .Forget) }
+        if s.tab is .Code && s.has_code { quiet_button(mut v, "example", "Blink example", .Example) }
+    }
+}
+
+priv fn tab_button(mut v: ui.View<Msg>, key: str, label: str, here: bool, tab: Tab) {
+    let look = ui.Style { radius: 7.0, focus_for: v.scope_id().child(key) }
+    if here { look.bg = .Some(ink(C_HOVER)) } else { look.hover_bg = .Some(ink(C_HOVER)); look.pressed_bg = .Some(ink(C_PRESS)) }
+    let style = v.style(look)
+    let text = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, if here { C_TEXT } else { C_FAINT })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), pad: ui.Insets.xy(10.0, 0.0), align: .Center, style }) { mut v =>
+        v.on_click(.Open { tab })
+        v.describe(if here { ui.SELECTED } else { 0 }, label)
+        v.text_box("label", label, .Hug, .Fixed(18.0), text)
     }
 }
 
@@ -67,10 +102,9 @@ priv fn serial(mut v: ui.View<Msg>, s: State) {
     let faint = type_style(mut v, 13.0, ui.FACE_REGULAR, C_FAINT)
     let time = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO), color: .Some(ink(C_FAINT)) })
     let text = type_style(mut v, 12.0, ui.FACE_TABULAR_MONO, C_TEXT)
-    v.row("heading", ui.Box { w: .Fill, h: .Fixed(BAR_H), pad: ui.Insets.xy(18.0, 0.0), align: .Center }) { mut v => v.text_box("title", "Serial output", .Fill, .Fixed(18.0), title) }
-    let room = ((v.height() - BAR_H - 14.0) / LINE_H).max(1.0).to_u64()
-    let first = s.lines.len().saturating_sub(room)
-    v.col("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+    v.row("heading", ui.Box { w: .Fill, h: .Fixed(BAR_H), pad: ui.Insets.xy(18.0, 0.0), align: .Center }) { mut v => v.text_box("title", "Messages from the program", .Fill, .Fixed(18.0), title) }
+    let first = s.lines.len().saturating_sub(SERIAL_LINES)
+    v.col("lines", ui.Box { w: .Fill, h: .Fixed(SERIAL_H), pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
         if s.lines.is_empty() { v.text_box("none", "Nothing yet", .Fill, .Fixed(LINE_H), faint) }
         for i in first..s.lines.len() {
             v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(LINE_H), gap: 12.0, align: .Center }) { mut v =>

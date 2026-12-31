@@ -1,0 +1,111 @@
+/// Builds programs the way the window does, and runs them on the chip.
+namespace app
+
+test "a program that uses the whole language gets the answers the Mac's own compiler gets" {
+    provide { std.sys.Host } {
+        // `compare.sh` made the answers. The fourth round of `loop` would print more after 2.1 seconds.
+        let chip = c3.Chip.start(sketch.build(std.sys.Fs.read_text("firmware/language/language.ino")?)?)?
+        while chip.run(912_000_000u64) is .PinChanged { .. } {}
+        assert chip.crash is .None
+        assert std.text.from_utf8_lossy(chip.hardware.serial.take().view_of()).replace("\r", "") == std.sys.Fs.read_text("firmware/language/expected.txt")?
+    }
+}
+
+/// A bench on which `code` runs, at time 0.
+priv fn bench_of(code: str) -> Bench {
+    let b = Bench {}
+    b.ui.code = view.Draft.of(code)
+    assert app.build(mut b, 0)
+    b
+}
+
+test "the first program switches the light every half second" {
+    let b = bench_of(sketch.EXAMPLE)
+    assert b.ui.program == "Blink"
+    play(mut b, 0, 400)
+    assert b.ui.light == 1.0f32
+    play(mut b, 400, 800)
+    assert b.ui.light == 0.0f32
+    play(mut b, 800, 1200)
+    assert b.ui.light == 1.0f32 && b.ui.run == .Running { percent: 100 }
+    assert [(l.at, l.text.clone()) for l in b.ui.lines] == [(0u64, "on"), (5u64, "off"), (10u64, "on")]
+}
+
+test "a dimmed light is as bright as the program says, without a tremble" {
+    for (value, part) in [(0u64, 0.0f32), (64u64, 0.25f32), (128u64, 0.5f32), (255u64, 1.0f32)] {
+        let b = bench_of("void setup() { pinMode(4, OUTPUT); analogWrite(4, $value); } void loop() { }")
+        play(mut b, 0, 50)
+        // The frames don't fit the thousandth of a second that one round of switching takes.
+        for i in 0..20u64 {
+            advance(mut b, (50u64 + i * 7u64) * MS)
+            assert std.f32.abs(b.ui.light - part) < 0.01f32
+        }
+    }
+}
+
+test "a breathing light gets brighter and darker again in small steps" {
+    let b = bench_of("void setup() { } void loop() { for (int i = 0; i < 256; i++) { analogWrite(4, i); delay(2); } for (int i = 255; i >= 0; i--) { analogWrite(4, i); delay(2); } }")
+    let seen: Vec<f32> = []
+    for i in 0..64u64 { play(mut b, i * 16u64, i * 16u64 + 16u64); seen.push(b.ui.light) }
+    for i in 1..seen.len() { assert std.f32.abs(seen[i] - seen[i - 1u64]) < 0.06f32 }
+    assert seen[2] < 0.15f32 && seen[31] > 0.9f32 && seen[62] < 0.15f32
+}
+
+test "a mistake leaves the old program running and brings its line on screen" {
+    let b = bench_of(sketch.EXAMPLE)
+    play(mut b, 0, 800)
+    b.ui.code.put("void setup() { }\nvoid loop() { dely(1); }\n")
+    assert !app.build(mut b, 800u64 * MS)
+    let .Some(m) = b.ui.mistake else { assert false; return }
+    assert m.line == 2u64 && b.ui.code.caret == b.ui.code.value.len() - 1u64
+    assert b.ui.program == "Blink" && b.ui.running == sketch.EXAMPLE
+    play(mut b, 800, 1200)
+    assert b.ui.lines.len() == 3u64
+    // Once it is put right, the message goes.
+    b.ui.code.put("void setup() { }\nvoid loop() { delay(1); }\n")
+    assert app.build(mut b, 1200u64 * MS)
+    assert b.ui.mistake is .None && b.ui.program == "My program" && b.ui.lines.is_empty()
+}
+
+test "a program that was left with a mistake in it says so, and runs once it is put right" {
+    let b = Bench {}
+    b.ui.code = view.Draft.of("// Half done\nvoid setup() { }\nvoid loop() { delay(1) }")
+    assert !app.build(mut b, 0)
+    for _i in 0..2u64 {
+        assert b.ui.run == .Stopped && b.ui.program == "Half done" && b.ui.problem.contains("mistake") && b.ui.has_code
+        restart(mut b, 0)
+    }
+    b.ui.code.put("void setup() { }\nvoid loop() { delay(1); }")
+    assert app.build(mut b, 0)
+    assert b.ui.problem == "" && b.ui.run == .Running { percent: 100 }
+}
+
+test "restart begins the program again, even while its text is being changed" {
+    let b = bench_of(sketch.EXAMPLE)
+    play(mut b, 0, 800)
+    b.ui.code.put("something else")
+    restart(mut b, 800u64 * MS)
+    play(mut b, 800, 1000)
+    assert [l.text.clone() for l in b.ui.lines] == ["on"] && b.ui.program == "Blink"
+}
+
+test "a program is called what its first comment says" {
+    for (code, name) in [
+        ("// SOS signal\nvoid setup() { }", "SOS signal"), ("\n\n  //Two words  \n", "Two words"), ("//", "My program"), ("//\n// Second", "My program"), ("", "My program"), ("int x;", "My program")
+        ("// A name that is much too long to fit beside the buttons\n", "A name that is much too long to fit besi...")
+        ("// \u{2615}\u{2615}\r\nint x;", "\u{2615}\u{2615}")
+    ] { assert name_of(code) == name }
+}
+
+test "a crash is explained without addresses, and the two kinds are told apart" {
+    for (code, why) in [
+        ("int deep(int n) { return deep(n + 1) + 1; } void setup() { Serial.println(deep(0)); } void loop() { }", "A function probably calls itself and never stops."),
+        ("int a[3]; void setup() { int i = 500000000; a[i] = 1; } void loop() { }", "It probably went past the end of a list."),
+        // Just before the first list, where the stack would end up as well.
+        ("int a[3]; void setup() { for (int i = 0; i > -100000; i--) { a[i] = 1; } } void loop() { }", "It probably went past the end of a list."),
+    ] {
+        let b = bench_of(code)
+        play(mut b, 0, 500)
+        assert b.ui.run == .Stopped && b.ui.problem == "The program crashed. $why"
+    }
+}

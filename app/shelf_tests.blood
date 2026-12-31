@@ -1,0 +1,25 @@
+namespace app
+
+test "a program comes back the next time, and one that wasn't changed isn't written" {
+    provide { std.sys.MemFs } {
+        let path = "/home/Library/Application Support/BreadBox/program.ino"
+        let s = Shelf { path: .Some(path.clone()), last: "opened from a file" }
+        assert s.program() is .None
+        s.keep("opened from a file")
+        assert !std.sys.Fs.exists(path)?
+        s.keep("changed")
+        assert Shelf { path: .Some(path.clone()) }.program() == .Some("changed")
+        s.keep(" \n")
+        assert s.program() == .Some("changed")
+        s.keep("opened from a file")
+        assert s.program() == .Some("opened from a file")
+    }
+}
+
+test "without a home folder nothing is kept, and nothing goes wrong" {
+    provide { std.sys.MemFs } {
+        let s = Shelf {}
+        s.keep("x")
+        assert s.program() is .None
+    }
+}

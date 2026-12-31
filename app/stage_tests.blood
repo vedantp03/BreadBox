@@ -32,6 +32,26 @@ test "the picture comes to rest, and then only the light changes it" {
     }
 }
 
+test "a slow fade takes half the pictures, still ends where it should, and a blink never waits" {
+    provide { std.tasks.PoolTasks } {
+        let s = Stage.new()
+        let now: u64 = 0
+        let _ = settle(mut s, SMALL, 0.0, mut now)
+        let pictures: u64 = 0
+        for i in 1u64..=60u64 {
+            now += FRAME_NS
+            if s.update(SMALL, 1.0, i.to_f32() / 60.0, now) { pictures += 1u64 }
+        }
+        assert pictures >= 29u64 && pictures <= 31u64
+        let _ = settle(mut s, SMALL, 1.0, mut now)
+        assert s.fits(SMALL, 1.0, 1.0)
+        for light in [0.0f32, 1.0f32, 0.0f32] {
+            now += FRAME_NS
+            assert s.update(SMALL, 1.0, light, now) && !s.busy
+        }
+    }
+}
+
 test "turning it all the way back gives the first picture again" {
     provide { std.tasks.PoolTasks } {
         let s = Stage.new()
@@ -40,11 +60,11 @@ test "turning it all the way back gives the first picture again" {
         let first = s.pixels.clone()
         // The pointer reports how far it is from where it took hold, so going back to 0 undoes it.
         s.grab()
-        s.turn(50.0, 20.0)
+        assert s.turn(50.0, 20.0)
         assert s.busy
         let _ = settle(mut s, SMALL, 0.0, mut now)
         assert s.pixels != first
-        s.turn(90.0, 30.0)
+        assert s.turn(90.0, 30.0)
         s.go_home()
         let _ = settle(mut s, SMALL, 0.0, mut now)
         assert s.pixels == first

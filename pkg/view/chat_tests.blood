@@ -1,0 +1,185 @@
+/// Types, clicks and scrolls in the conversation the way a person would.
+namespace view
+
+priv fn tell(mut w: ui.Scene<Msg>, mut d: Desk, ev: ui.Input) {
+    w.input_with(mut d, ev, desk_draw, desk_on)
+    show(mut w, d)
+}
+
+priv fn side() -> ui.Id { ui.key("window").child("side") }
+
+/// Clicks the middle of something. False if it isn't there.
+priv fn click_on(mut w: ui.Scene<Msg>, mut d: Desk, id: ui.Id) -> bool {
+    let .Some(r) = w.rect_of(id) else { return false }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    tell(mut w, mut d, .Move { x, y })
+    tell(mut w, mut d, .Down { x, y })
+    tell(mut w, mut d, .Up { x, y })
+    true
+}
+
+priv fn person(text: str) -> Said { Said { who: .Person, pieces: [Piece { text: text.clone() }] } }
+
+/// An answer with one link, to place 7.
+priv fn answer() -> Said { Said { who: .Guide, pieces: [Piece { text: "It is held back by " }, Piece { text: "the resistor", place: .Some(7) }, Piece { text: "." }] } }
+
+test "a question is typed, and sent with Enter or the button" {
+    let d = drawn_desk()
+    let w = open_scene(d)
+    let row = side().child("field_row")
+    assert click_on(mut w, mut d, row.child("question"))
+    tell(mut w, mut d, .Commit { text: "Why?" })
+    assert d.sent == [Msg.Type { text: "Why?" }]
+    d.s.question = "Why?"
+    show(mut w, d)
+    tell(mut w, mut d, .Key { key: .Enter })
+    assert click_on(mut w, mut d, row.child("send"))
+    assert d.sent == [Msg.Type { text: "Why?" }, Msg.Ask, Msg.Ask]
+    d.s.answering = true
+    show(mut w, d)
+    assert click_on(mut w, mut d, row.child("send"))
+    assert d.sent[3] == Msg.Hush
+}
+
+test "an empty question can't be sent with the button" {
+    let d = drawn_desk()
+    d.s.question = "  "
+    let w = open_scene(d)
+    let _ = click_on(mut w, mut d, side().child("field_row").child("send"))
+    assert d.sent.is_empty()
+}
+
+test "a beginner can start with the walk or a question, and with only the walk if there is no Claude" {
+    let d = drawn_desk()
+    let w = open_scene(d)
+    let start = side().child("start")
+    assert click_on(mut w, mut d, start.child("walk"))
+    assert click_on(mut w, mut d, start.index(1))
+    assert d.sent == [Msg.Walk { step: 0 }, Msg.AskStarter { index: 1 }]
+    d.s.has_claude = false
+    show(mut w, d)
+    assert w.rect_of(start.index(1)) is .None
+    assert click_on(mut w, mut d, start.child("walk"))
+}
+
+test "a link in an answer shows its place" {
+    let d = drawn_desk()
+    d.s.talk = [person("Why does it need one?"), answer()]
+    let w = open_scene(d)
+    let line = side().child("talk").child("messages").index(1).child("answer").index(0)
+    assert click_on(mut w, mut d, line.index(1))
+    assert d.sent == [Msg.Show { place: 7 }]
+    // The words around it aren't links.
+    assert w.rect_of(line.index(0)) is .None && w.rect_of(line.index(2)) is .None
+}
+
+test "scrolling the conversation leaves the end and comes back to it, and the workbench stays still" {
+    let d = drawn_desk()
+    for i in 0..20u64 { d.s.talk.push(person("Question $i")); d.s.talk.push(answer()) }
+    let w = open_scene(d)
+    let messages = side().child("talk").child("messages")
+    let last = messages.index(39)
+    let .Some(r) = w.rect_of(last) else { assert false; return }
+    assert r.y + r.h <= 560.0 - FIELD_H + 1.0
+    let at = (r.x + 20.0, r.y)
+    tell(mut w, mut d, .Wheel { x: at.0, y: at.1, dy: -50.0, precise: true })
+    let .Scroll { to: .Some(up) } = d.sent[0] else { assert false; return }
+    d.s.scroll = .Some(up)
+    show(mut w, d)
+    let .Some(moved) = w.rect_of(last) else { assert false; return }
+    assert std.f32.abs(moved.y - r.y - 50.0) < 1.0
+    tell(mut w, mut d, .Wheel { x: at.0, y: at.1, dy: 80.0, precise: true })
+    assert d.sent == [Msg.Scroll { to: .Some(up) }, Msg.Scroll { to: .None }]
+}
+
+test "the card on the workbench leads through the walk, and closes" {
+    let d = drawn_desk()
+    d.s.marker = .Some(Marker { name: "Resistor", about: "It holds the current back.", x: 300.0, y: 300.0, r: 30.0, step: .Some((1, 3)) })
+    let w = open_scene(d)
+    let box = ui.key("window").child("stage").child("card_layer").child("place").child("card")
+    assert click_on(mut w, mut d, box.child("steps").child("next"))
+    assert click_on(mut w, mut d, box.child("steps").child("back"))
+    assert click_on(mut w, mut d, box.child("head").child("close"))
+    tell(mut w, mut d, .Key { key: .Escape })
+    assert d.sent == [Msg.Walk { step: 2 }, Msg.Walk { step: 0 }, Msg.Close, Msg.Close]
+    // Beside the card, the workbench is still there to be turned.
+    tell(mut w, mut d, .Down { x: 80.0, y: 420.0 })
+    assert d.sent[4] == Msg.Grab
+}
+
+test "the card stays between the bars, wherever its place is" {
+    for (x, y) in [(0.0f32, 0.0f32), (559.0f32, 0.0f32), (0.0f32, 560.0f32), (559.0f32, 560.0f32), (280.0f32, 280.0f32), (-500.0f32, 900.0f32)] {
+        let d = drawn_desk()
+        d.s.marker = .Some(Marker { name: "Breadboard", about: "A board for trying things out without soldering. The holes hold the parts, and metal strips inside join them in fives.", x, y, r: 60.0, step: .Some((0, 8)) })
+        let w = open_scene(d)
+        let .Some(r) = w.rect_of(ui.key("window").child("stage").child("card_layer").child("place").child("card")) else { assert false; return }
+        assert r.x >= 0.0 && r.x + r.w <= 559.0 && r.y >= BAR_H && r.y + r.h <= 560.0 - BAR_H
+    }
+}
+
+/// The lines of a message in a column of `width`, and how wide the widest of them is.
+priv fn wrapped(pieces: Vec<Piece>, width: f32) -> (Vec<Row>, f32) {
+    let rows: Vec<Row> = []
+    let widest: f32 = 0.0
+    let w = ui.Scene.open<Msg>(64, 400.0, 400.0)
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(pieces, mut sh, ui.OutlineText {}, { pieces, mut v =>
+        rows = wrap(mut v, pieces, chat_font(), width)
+        for row in rows {
+            let sum: f32 = 0.0
+            for s in row.runs { sum += v.measure_text(s.text, chat_font()) }
+            widest = std.f32.max(widest, sum)
+        }
+    })
+    (rows, widest)
+}
+
+priv fn as_text(rows: Vec<Row>) -> str {
+    let out = std.bytes.Bytes.new()
+    for r in rows {
+        for s in r.runs { out.push_str(s.text) }
+        out.push_str("/")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "lines break between words, and a mark stays with the word before it" {
+    let pieces = answer().pieces
+    let (whole, one_line) = wrapped(pieces, 1000.0)
+    assert as_text(whole) == "It is held back by the resistor./"
+    // One point too narrow for the mark, so the whole last word moves down with it.
+    let (broken, widest) = wrapped(pieces, one_line - 1.0)
+    assert as_text(broken) == "It is held back by the/resistor./"
+    assert widest <= one_line - 1.0
+    // The link goes on in the second line.
+    assert broken[1].runs[0].piece == 1u64 && broken[1].runs[1].piece == 2u64
+}
+
+test "a word that is wider than the column is cut, and nothing gets lost" {
+    let (rows, widest) = wrapped([Piece { text: "A averyveryverylongword\u{e9}\u{e9} b" }], 60.0)
+    assert rows.len() > 2u64 && widest <= 60.0
+    assert as_text(rows).replace("/", "").replace(" ", "") == "Aaveryveryverylongword\u{e9}\u{e9}b"
+}
+
+test "a new paragraph leaves a gap" {
+    let (rows, _) = wrapped([Piece { text: "One.\n\nTwo." }], 200.0)
+    assert as_text(rows) == "One.//Two./"
+}
+
+test "a program that came with an answer can be opened, and run again once another one runs" {
+    let d = Desk { s: State { program: "SOS", run: .Paused, has_claude: true, has_code: true, running: "sos" } }
+    d.s.talk = [person("SOS please"), Said { who: .Guide, pieces: [Piece { text: "Watch it." }], made: .Some(Made { name: "SOS", code: "sos", stage: .Writing }) }]
+    let w = open_scene(d)
+    let made = side().child("talk").child("messages").index(1).child("answer").child("made")
+    assert w.rect_of(made) is .Some(_)
+    // There is nothing to press until it is done.
+    assert !click_on(mut w, mut d, made.child("again")) && !click_on(mut w, mut d, made.child("show"))
+    d.s.talk[1].made = .Some(Made { name: "SOS", code: "sos", stage: .Ready })
+    show(mut w, d)
+    assert !click_on(mut w, mut d, made.child("again")) && click_on(mut w, mut d, made.child("show"))
+    d.s.running = "another"
+    show(mut w, d)
+    assert click_on(mut w, mut d, made.child("again"))
+    assert d.sent == [Msg.Open { tab: .Code }, Msg.RunMade { message: 1 }]
+}

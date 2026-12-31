@@ -1,13 +1,95 @@
 /// Usage: `blood run --release gallery.main -- OUT_FOLDER`. A development build draws much more slowly.
 namespace gallery
 
-priv struct Shot { name: str, state: view.State, w: f32 = 900.0, h: f32 = 560.0, camera: solid.Camera = board.first_view() }
+priv struct Shot { name: str, state: view.State, w: f32 = 1120.0, h: f32 = 700.0, camera: solid.Camera = board.first_view() }
 
 priv fn blinking(light: f32) -> view.State {
-    let lines: Vec<view.Line> = [view.Line { at: 0, text: "blink: light on pin 4" }]
-    for i in 0..9u64 { lines.push(view.Line { at: 5u64 * i, text: if i % 2u64 == 0u64 { "on" } else { "off" } }) }
-    view.State { program: "blink.bin", run: .Running { percent: 100 }, light, tenths: 42, lines }
+    let lines = [view.Line { at: 5u64 * i, text: if i % 2u64 == 0u64 { "on" } else { "off" } } for i in 0..9u64]
+    view.State { program: "Blink", run: .Running { percent: 100 }, light, tenths: 42, lines, code: view.Draft.of(sketch.EXAMPLE), running: sketch.EXAMPLE.clone(), has_code: true }
 }
+
+/// The program's text, as `code` and with the cursor in it.
+priv fn coding(code: str) -> view.State {
+    let s = blinking(1.0)
+    s.tab = .Code
+    s.code = view.Draft.of(code)
+    s.code.apply_change(view.Change { act: .Focus { on: true }, top: 0.0 })
+    s
+}
+
+/// An answer that came with a program.
+priv fn made(answer: str, name: str, stage: view.Stage) -> view.State {
+    let s = asked("Make the light blink SOS", answer)
+    s.talk[s.talk.len() - 1u64].made = .Some(view.Made { name: name.clone(), code: SOS.clone(), stage })
+    s
+}
+
+priv const SOS: str = r#"// SOS signal
+const int LIGHT = 4;
+const int SHORT = 200;  // milliseconds
+const int LONG = 600;
+
+/* Three flashes make one letter:
+   S is short, O is long. */
+void letter(int length) {
+  for (int i = 0; i < 3; i++) {
+    digitalWrite(LIGHT, HIGH);
+    delay(length);
+    digitalWrite(LIGHT, LOW);
+    delay(SHORT);
+  }
+}
+
+void setup() {
+  pinMode(LIGHT, OUTPUT);
+  Serial.begin(115200);
+}
+
+void loop() {
+  Serial.println("Sending SOS, which every ship once knew by heart");
+  letter(SHORT);
+  delay(LONG - SHORT);
+  letter(LONG);
+  delay(LONG - SHORT);
+  letter(SHORT);
+  delay(1400);  // a pause between words
+}
+"#
+priv const SOS_ANSWER: str = "[The light](light) now sends SOS: three short flashes, three long ones, three short ones. People have used it to call for help since 1905."
+
+/// A state with something marked, seen from the view the window goes to for it.
+priv fn marked(name: str, move state: view.State, id: str, explain: bool) -> Shot {
+    let all = board.places()
+    let i = board.place_named(all, id) ?? 0u64
+    let size = view.stage_size(1120.0, 700.0)
+    let camera = all[i].view()
+    state.shown = .Some(i)
+    state.moved = true
+    if camera.shows(size.w, size.h, all[i].at) is .Some((x, y, millimetre)) { state.marker = .Some(view.Marker { name: all[i].name.clone(), about: if explain { all[i].about.clone() } else { "" }, x, y, r: std.f32.min(std.f32.max(all[i].reach * millimetre, 13.0), size.h * 0.3) }) }
+    Shot { name: name.clone(), state: move state, camera }
+}
+
+/// A step of the walk around the workbench.
+priv fn walking(name: str, step: u64) -> Shot {
+    let shot = marked(name, blinking(1.0), board.WALK[step], true)
+    if shot.state.marker is .Some(m) {
+        let here = m.clone()
+        here.step = .Some((step, board.WALK.len()))
+        shot.state.marker = .Some(here)
+    }
+    shot
+}
+
+/// A conversation, with an answer the way Claude writes it.
+priv fn asked(question: str, answer: str) -> view.State {
+    let all = board.places()
+    let s = blinking(1.0)
+    s.talk.push(view.Said { who: .Person, pieces: [view.Piece { text: question.clone() }] })
+    if !answer.is_empty() { s.talk.push(view.Said { who: .Guide, pieces: [view.Piece { text: p.text.clone(), place: board.place_named(all, p.place) } for p in guide.read_answer(answer, true).pieces] }) }
+    s
+}
+
+priv const PATH_ANSWER: str = "The current starts at [pin 4](pin-4), which the program switches to 3.3 volts. It goes through [the yellow wire](signal-wire) to [the resistor](resistor), which keeps it small enough to be safe.\n\nThen it passes through [the light](light) and makes it glow. The black wires bring it back to [the ground pin](pin-gnd), which closes the loop."
 
 priv fn shots() -> Vec<Shot> {
     let long = blinking(1.0)
@@ -18,15 +100,65 @@ priv fn shots() -> Vec<Shot> {
     paused.run = .Paused
     let turned = blinking(1.0)
     turned.moved = true
+    let waiting = asked("Why does the light need a resistor?", "")
+    waiting.answering = true
+    let failed = asked("Why does the light need a resistor?", "")
+    failed.trouble = "Claude Code isn't signed in. Open Terminal, run claude, and sign in there. Then ask again."
+    let longer = asked("How does the current get to the light?", PATH_ANSWER)
+    for m in asked("And why is it so? Averyveryverylongwordthatdoesnotfitonasinglelineofthebubbleatall", PATH_ANSWER).talk { longer.talk.push(view.Said { who: m.who, pieces: [view.Piece { text: p.text.clone(), place: p.place } for p in m.pieces] }) }
+    longer.question = "What happens without it?"
+    let alone = blinking(1.0)
+    alone.has_claude = false
+    let sos = made(SOS_ANSWER, "SOS signal", .Ready)
+    sos.program = "SOS signal"
+    sos.running = SOS.clone()
+    let older = made(SOS_ANSWER, "SOS signal", .Ready)
+    let writing = made(SOS_ANSWER, "", .Writing)
+    writing.answering = true
+    let wrong = coding(SOS.replace("letter(LONG);", "leter(LONG);"))
+    wrong.mistake = .Some(view.Mistake { line: 26, why: "There is no function called leter. Did you mean letter?" })
+    wrong.code.go_to_line(26)
+    let half = wrong.clone()
+    half.running = ""
+    half.program = "SOS signal"
+    half.run = .Stopped
+    half.light = 0.0
+    half.tenths = 0
+    half.lines.clear()
+    half.problem = "This program has a mistake in it. The code on the right shows where."
+    let selected = coding(sketch.EXAMPLE.replace("500", "100"))
+    selected.code.apply_change(view.Change { act: .Select { anchor: 160, caret: 260, goal: .None }, top: 0.0 })
+    let file = blinking(1.0)
+    file.tab = .Code
+    file.has_code = false
+    file.program = "blink.bin"
     [
+        marked("made", move sos, "light", false)
+        marked("made_before", move older, "light", false)
+        marked("writing", move writing, "light", false)
+        Shot { name: "code", state: coding(sketch.EXAMPLE) }
+        Shot { name: "code_changed", state: move selected }
+        Shot { name: "code_wrong", state: move wrong }
+        Shot { name: "code_half", state: move half }
+        Shot { name: "code_file", state: move file }
+        Shot { name: "code_small", state: coding(SOS), w: 920.0, h: 560.0 }
+        marked("answer", asked("How does the current get to the light?", PATH_ANSWER), "resistor", false)
+        marked("clicked", blinking(1.0), "pin-4", true)
+        walking("walk", 2)
+        walking("walked", board.WALK.len() - 1u64)
+        marked("chip", blinking(1.0), "chip", true)
+        marked("scrolled", move longer, "light", false)
+        Shot { name: "waiting", state: move waiting }
+        Shot { name: "failed", state: move failed }
+        Shot { name: "alone", state: move alone }
         Shot { name: "on", state: blinking(1.0) }
         Shot { name: "half", state: blinking(0.4) }
         Shot { name: "off", state: blinking(0.0) }
         Shot { name: "paused", state: move paused }
-        Shot { name: "long", state: move long, w: 1200.0, h: 760.0 }
+        Shot { name: "long", state: move long, w: 1400.0, h: 860.0 }
         Shot { name: "turned", state: turned.clone(), camera: solid.Camera { yaw: -0.5, pitch: 0.4, distance: 95.0, ..board.first_view() } }
         Shot { name: "close", state: turned, camera: solid.Camera { target: solid.v3(-20.0, -14.0, 7.0), yaw: 0.6, pitch: 1.4, distance: 50.0, ..board.first_view() } }
-        Shot { name: "small", state: blinking(1.0), w: 840.0, h: 520.0 }
+        Shot { name: "small", state: blinking(1.0), w: 920.0, h: 560.0 }
         Shot { name: "problem", state: view.State { program: "sketch.bin", run: .Stopped, problem: "This is an ordinary ESP-IDF or Arduino program, and only programs built for direct boot work so far." } }
     ]
 }

@@ -1,0 +1,240 @@
+/// The conversation with the guide. While an answer comes in, it takes the person from one place to the next, and
+/// a program that comes with it is built and started.
+namespace app
+
+/// How long a place stays marked before the next one gets its turn.
+priv const STAY_NS: u64 = 1_900_000_000
+/// Older messages are dropped from the window. Claude still knows them.
+priv const MOST_SAID: u64 = 60
+/// How much of what the program printed goes along with a question.
+priv const LINES_TOLD: u64 = 15
+/// How often Claude gets to put right a program that can't be built.
+priv const MOST_REPAIRS: u64 = 2
+
+linear struct Talk {
+    priv claude: Option<guide.Claude> = .None
+    /// The answer so far, as Claude wrote it.
+    priv answer: str = ""
+    /// Answers that were stopped and haven't ended yet. What still comes of them is dropped.
+    priv stopped: u64 = 0
+    /// Places the answer points at that haven't been shown yet, and how many it has pointed at in all.
+    priv tour: Vec<u64> = []
+    priv pointed: u64 = 0
+    /// What was said before a program had to be put right. The new words go below it.
+    priv earlier: Vec<view.Piece> = []
+    priv repairs: u64 = 0
+    /// When the place that is marked now has been marked for long enough.
+    priv next_ns: u64 = 0
+}
+
+/// Whether it has to be looked after, even if nothing else happens.
+fn Talk.busy(t: Talk) -> bool { t.stopped > 0u64 || !t.tour.is_empty() }
+
+/// Asks `asked`. Claude starts with the first question, so that nothing runs until someone wants it.
+fn Talk.ask(mut t: Talk, mut b: Bench, places: Vec<board.Place>, asked: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let words = asked.trim().clone()
+    if words.is_empty() || b.ui.answering { return }
+    b.ui.trouble = ""
+    b.ui.scroll = .None
+    if !t.is_running() {
+        let .Some(path) = guide.find_claude() else {
+            b.ui.has_claude = false
+            b.ui.trouble = "Claude Code isn't on this Mac yet, so nobody can answer."
+            return
+        }
+        b.ui.has_claude = true
+        t.start(path, places) catch { guide.NotStarted { why } => { b.ui.trouble = why; return } }
+    }
+    let scene = report(b)
+    t.with_claude({ mut c => c.ask(guide.question(words, scene)) })
+    b.ui.question = ""
+    b.ui.answering = true
+    b.ui.talk.push(view.Said { who: .Person, pieces: [view.Piece { text: words }] })
+    if b.ui.talk.len() > MOST_SAID { b.ui.talk.drop_front(2u64) }
+    t.repairs = 0
+    t.earlier.clear()
+    t.begin_answer()
+    t.tour.clear()
+    t.next_ns = 0
+}
+
+priv fn Talk.begin_answer(mut t: Talk) {
+    t.answer = ""
+    t.pointed = 0
+}
+
+priv fn Talk.is_running(t: Talk) -> bool { if t.claude is .Some(c) { !c.has_ended() } else { false } }
+
+fn Talk.start(mut t: Talk, path: str, places: Vec<board.Place>) needs { std.sys.Env, std.sys.Process } fails { guide.NotStarted } {
+    let spots = [guide.Spot { id: p.id.clone(), name: p.name.clone(), about: p.about.clone() } for p in places]
+    t.set_claude(.Some(guide.Claude.start(path, guide.rules(spots))?))
+    t.stopped = 0
+}
+
+/// Takes in what Claude has said since the last call. Says whether it put another program on the bench.
+fn Talk.listen(mut t: Talk, mut b: Bench, places: Vec<board.Place>, now_ns: u64) -> bool needs { std.sys.Process } {
+    let new_program = false
+    let events: Vec<guide.Event> = []
+    t.with_claude({ mut c => events = c.listen() })
+    for e in events {
+        // Once the program has ended, its last event is about every question, not only the stopped one.
+        let ended = e is .Failed { .. } && !t.is_running()
+        if t.stopped > 0u64 && !ended {
+            if !(e is .Said { .. }) { t.stopped -= 1u64 }
+            continue
+        }
+        match e {
+            .Said { text } => { t.answer = "${t.answer}$text"; let _ = t.write_down(mut b.ui, places, false) }
+            .Finished => {
+                let made = t.write_down(mut b.ui, places, true)
+                b.ui.answering = false
+                if made is .Some(code) { new_program = t.try_out(mut b, code, now_ns) || new_program }
+            }
+            .Failed { why } => {
+                // If it stops while nobody is waiting, the next question starts it again.
+                if b.ui.answering { let _ = t.write_down(mut b.ui, places, true); b.ui.trouble = why.clone() }
+                t.give_up(mut b.ui)
+                b.ui.answering = false
+                t.stopped = 0
+            }
+        }
+    }
+    new_program
+}
+
+/// Runs a program Claude wrote. If it can't be built, Claude hears why and gets to write it again.
+priv fn Talk.try_out(mut t: Talk, mut b: Bench, code: str, now_ns: u64) -> bool needs { std.sys.Process } {
+    let bad: Option<sketch.Mistake> = .None
+    let _file: Vec<u8> = sketch.build(code) catch { m => { bad = .Some(m); [] } }
+    if bad is .Some(m) && t.repairs < MOST_REPAIRS && t.is_running() {
+        t.repairs += 1u64
+        t.with_claude({ mut c => c.ask(guide.repair(m.line, m.why)) })
+        let last = b.ui.talk.len() - 1u64
+        t.earlier = b.ui.talk[last].pieces.clone()
+        t.begin_answer()
+        set_stage(mut b.ui, .Mending)
+        b.ui.answering = true
+        return false
+    }
+    // What the person had is one undo away.
+    b.ui.code.put(code)
+    let ok = app.build(mut b, now_ns)
+    set_stage(mut b.ui, if ok { .Ready } else { .Broken })
+    // The editor may have tidied it, and the window tells by the text whether it is still running.
+    let last = b.ui.talk.len() - 1u64
+    if b.ui.talk[last].made is .Some(made) { b.ui.talk[last].made = .Some(view.Made { name: made.name.clone(), code: b.ui.code.value.clone(), stage: made.stage }) }
+    true
+}
+
+priv fn set_stage(mut s: view.State, stage: view.Stage) {
+    if s.talk.is_empty() { return }
+    let last = s.talk.len() - 1u64
+    if s.talk[last].made is .Some(made) { s.talk[last].made = .Some(view.Made { name: made.name.clone(), code: made.code.clone(), stage }) }
+}
+
+/// A program that isn't whole when the answer ends never will be.
+priv fn Talk.give_up(mut t: Talk, mut s: view.State) {
+    if s.talk.is_empty() { return }
+    if s.talk[s.talk.len() - 1u64].made is .Some(made) && made.stage is .Writing | .Mending { set_stage(mut s, .CutOff) }
+}
+
+/// Puts the answer so far on screen, and the places it points at on the tour. Gives back the program in it, once
+/// the answer is finished.
+priv fn Talk.write_down(mut t: Talk, mut s: view.State, places: Vec<board.Place>, finished: bool) -> Option<str> {
+    if t.answer.trim().is_empty() || s.talk.is_empty() { return .None }
+    let pieces = t.earlier.clone()
+    let answer = guide.read_answer(t.answer.trim(), finished)
+    if !pieces.is_empty() && !answer.pieces.is_empty() { pieces.push(view.Piece { text: "\n\n" }) }
+    let links: u64 = 0
+    for p in answer.pieces {
+        // A place that doesn't exist is only words.
+        let place = board.place_named(places, p.place)
+        if place is .Some(i) {
+            links += 1u64
+            if links > t.pointed { t.tour.push(i); t.pointed = links }
+        }
+        pieces.push(view.Piece { text: p.text.clone(), place })
+    }
+    let code: Option<str> = match answer.program { .Whole { code } => .Some(code.clone()), _ => .None }
+    let stage: view.Stage = if t.repairs > 0u64 { .Mending } else { .Writing }
+    let made: Option<view.Made> = if code is .Some(c) { .Some(view.Made { name: name_of(c), code: c.clone(), stage }) } else if answer.program is .Started || t.repairs > 0u64 { .Some(view.Made { stage }) } else { .None }
+    let said = view.Said { who: .Guide, pieces, made }
+    let last = s.talk.len() - 1u64
+    if s.talk[last].who is .Guide { s.talk[last] = said } else { s.talk.push(said) }
+    if finished { if code is .None { t.give_up(mut s) }; code } else { .None }
+}
+
+/// The next place to go to, once the last one has been marked for long enough.
+fn Talk.next_stop(mut t: Talk, now_ns: u64) -> Option<u64> {
+    if t.tour.is_empty() || now_ns < t.next_ns { return .None }
+    t.next_ns = now_ns + STAY_NS
+    let next = t.tour[0]
+    t.tour.drop_front(1u64)
+    .Some(next)
+}
+
+/// The person looks at something else now.
+fn Talk.leave_tour(mut t: Talk) { t.tour.clear() }
+
+/// Stops the answer. What was said of it stays.
+fn Talk.hush(mut t: Talk, mut s: view.State, places: Vec<board.Place>) needs { std.sys.Process } {
+    if !s.answering { return }
+    t.with_claude({ mut c => c.interrupt() })
+    t.stopped += 1u64
+    let _ = t.write_down(mut s, places, true)
+    t.give_up(mut s)
+    t.leave_tour()
+    s.answering = false
+}
+
+/// Forgets everything that was said.
+fn Talk.forget(mut t: Talk, mut s: view.State) needs { std.sys.Process } {
+    t.set_claude(.None)
+    t.stopped = 0
+    t.answer = ""
+    t.leave_tour()
+    s.talk.clear()
+    s.trouble = ""
+    s.answering = false
+    s.scroll = .None
+}
+
+/// Puts a Claude in place, ending any earlier one.
+priv fn Talk.set_claude(mut t: Talk, move next: Option<guide.Claude>) needs { std.sys.Process } {
+    let old = std.mem.replace(mut t.claude, move next)
+    if move old is .Some(c) { c.stop() }
+}
+
+priv fn Talk.with_claude(mut t: Talk, use_it: |mut guide.Claude| -> ()) needs { std.sys.Process } {
+    if std.mem.replace(mut t.claude, .None) is .Some(taken) {
+        let c = move taken
+        use_it(mut c)
+        t.set_claude(.Some(move c))
+    }
+}
+
+fn Talk.close(move t: Talk) needs { std.sys.Process } {
+    let Talk { claude, .. } = move t
+    if move claude is .Some(c) { c.stop() }
+}
+
+/// How the workbench is.
+priv fn report(b: Bench) -> guide.Scene {
+    let doing = match b.ui.run {
+        .Running { percent } => "is running, at $percent% of real speed."
+        .Paused => "is paused."
+        .Stopped => if b.ui.problem.is_empty() { "isn't running." } else { "isn't running. ${b.ui.problem}" }
+    }
+    let outputs = std.bytes.Bytes.new()
+    if b.chip is .Some(chip) {
+        for pin in 0..22u64 { if chip.hardware.pins.is_output(pin) { outputs.push_str(" Pin $pin is an output, and it is ${if chip.hardware.pins.is_high(pin) { "on" } else { "off" }} at this moment.") } }
+    }
+    let pins = if outputs.is_empty() { " The program uses no pin as an output." } else { std.text.from_utf8_lossy(outputs.view_of()) }
+    let light = if b.ui.light > 0.95 { "on" } else if b.ui.light > 0.0 { "dimmed" } else { "off" }
+    let printed = std.bytes.Bytes.new()
+    for i in b.ui.lines.len().saturating_sub(LINES_TOLD)..b.ui.lines.len() { printed.push_str("${seconds(b.ui.lines[i].at)} s: ${b.ui.lines[i].text}\n") }
+    let editing = if !b.ui.has_code || b.ui.code.value == b.ui.running { "" } else if b.ui.mistake is .Some(m) { " The text below isn't what is running. The person is changing it, and it can't be built. Line ${m.line}: ${m.why}" } else { " The text below isn't quite what is running. The person is changing it and hasn't pressed Run yet." }
+    guide.Scene { state: "The program ${b.ui.program} $doing It has run for ${seconds(b.ui.tenths)} seconds.$pins The light is $light at this moment.$editing", printed: std.text.from_utf8_lossy(printed.view_of()), program: if b.ui.has_code { b.ui.code.value.clone() } else { "" } }
+}
+
+priv fn seconds(tenths: u64) -> str { "${tenths / 10u64}.${tenths % 10u64}" }

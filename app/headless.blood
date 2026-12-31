@@ -1,4 +1,4 @@
-/// Runs a program without a window and prints what it does: `headless FILE [SECONDS]`.
+/// Runs a program without a window and prints what it does: `headless FILE [SECONDS]`. An `.ino` file is built first.
 namespace app.headless
 
 /// How often what the program printed is looked at, in ticks: a thousandth of a second.
@@ -16,6 +16,12 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("can't read ${args[0]}")
         return 1u8
     } }
+    if args[0].ends_with(".ino") {
+        program = sketch.build(std.text.from_utf8_lossy(program)) catch { sketch.Mistake { line, why } => {
+            std.sys.Stdio.eprintln("${args[0]}:$line: $why")
+            return 1u8
+        } }
+    }
     let chip = c3.Chip.start(program) catch { bad => {
         std.sys.Stdio.eprintln("can't run ${args[0]}: ${bad.explain()}")
         return 1u8
@@ -30,7 +36,7 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let million = (chip.instructions.to_f64() / took / 1e6).to_u64()
     std.sys.Stdio.eprintln("${chip.instructions} instructions, $million million a second")
     let .Some(t) = chip.crash else { return 0u8 }
-    std.sys.Stdio.eprintln("${app.crash_sentence(t)} (at ${app.hex(t.at)}, value ${app.hex(t.value)})")
+    std.sys.Stdio.eprintln("${if args[0].ends_with(".ino") { app.own_crash(chip) } else { app.crash_sentence(t) }} (at ${app.hex(t.at)}, value ${app.hex(t.value)})")
     1u8
 }
 

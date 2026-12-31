@@ -1,0 +1,205 @@
+/// The conversation with the guide: what was said, and the field to ask in.
+namespace view
+
+priv const CHAT_PAD: f32 = 18.0
+priv const CHAT_W: f32 = SIDE_W - 2.0 * CHAT_PAD
+/// A question sits in a bubble that leaves some room at its left.
+priv const BUBBLE_W: f32 = CHAT_W - 34.0
+priv const BUBBLE_X: f32 = 11.0
+priv const BUBBLE_Y: f32 = 7.0
+priv const MESSAGE_GAP: f32 = 14.0
+priv const HEAD_H: f32 = 44.0
+priv const FIELD_H: f32 = 58.0
+
+/// What to start with: two things for the light to do, and two questions about what is on the workbench.
+pub const STARTERS: [str; 4] = ["Make the light blink SOS", "Make the light breathe", "How does the current get to the light?", "Why does the light need a resistor?"]
+
+priv fn chat_font() -> ui.Font { ui.Font.sized(13.0, ui.FACE_REGULAR) }
+
+priv fn chat(mut v: ui.View<Msg>, s: State, height: f32) {
+    let room = std.f32.max(height - FIELD_H, 1.0)
+    if s.talk.is_empty() { start_page(mut v, s, room) } else { talk(mut v, s, room) }
+    field(mut v, s)
+}
+
+/// What is there before the first question: the walk for everyone, and questions for those who have Claude.
+priv fn start_page(mut v: ui.View<Msg>, s: State, height: f32) {
+    let text = type_style(mut v, 13.0, ui.FACE_REGULAR, C_FAINT)
+    let sorry = type_style(mut v, 13.0, ui.FACE_REGULAR, C_WARN)
+    v.col("start", ui.Box { w: .Fill, h: .Fixed(height), pad: ui.Insets { left: CHAT_PAD, right: CHAT_PAD, top: 2.0 }, gap: 8.0 }) { mut v =>
+        bright_button(mut v, "walk", "Show me around", .Fill, 38.0, .Walk { step: 0 })
+        v.spacer("gap", .Fill, .Fixed(2.0))
+        if s.has_claude {
+            v.text_box("about", "Or tell Claude what the light should do, or ask about anything here. It uses your own Claude Code account.", .Fill, .Hug, text)
+            for i in 0..STARTERS.len() { starter(mut v, i) }
+        } else {
+            v.text_box("about", "You can also click any part to read what it is, or change the program under Code and run it.", .Fill, .Hug, text)
+            v.text_box("install", "To have programs written for you and ask questions too, install Claude Code from claude.com/claude-code and sign in. Then come back here.", .Fill, .Hug, text)
+        }
+        if !s.trouble.is_empty() { v.text_box("trouble", s.trouble, .Fill, .Hug, sorry) }
+    }
+}
+
+priv fn starter(mut v: ui.View<Msg>, i: u64) {
+    let style = v.style(ui.Style { radius: 9.0, border_w: 1.0, border: .Some(ink(C_LINE)), hover_bg: .Some(ink(C_HOVER)), pressed_bg: .Some(ink(C_PRESS)), focus_for: v.scope_id().index(i) })
+    let text = type_style(mut v, 13.0, ui.FACE_REGULAR, C_TEXT)
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(34.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center, style }) { mut v =>
+        v.on_click(.AskStarter { index: i })
+        v.describe(0, STARTERS[i])
+        v.text_box("text", STARTERS[i], .Fill, .Fixed(18.0), text)
+    }
+}
+
+/// A message, laid out.
+priv struct Block { rows: Vec<Row>, h: f32 }
+
+priv fn lay_out(mut v: ui.View<Msg>, m: Said) -> Block {
+    let mine = m.who is .Person
+    let rows = wrap(mut v, m.pieces, chat_font(), if mine { BUBBLE_W - 2.0 * BUBBLE_X } else { CHAT_W })
+    let h: f32 = MESSAGE_GAP + (if mine { 2.0 * BUBBLE_Y } else { 0.0 })
+    for r in rows { h += row_height(r) }
+    if m.made is .Some(_) { h += MADE_H + (if rows.is_empty() { 0.0 } else { MADE_GAP }) }
+    Block { rows: move rows, h }
+}
+
+priv fn talk(mut v: ui.View<Msg>, s: State, height: f32) {
+    let blocks = [lay_out(mut v, m) for m in s.talk]
+    let total: f32 = 0.0
+    for b in blocks { total += b.h }
+    // Claude hasn't said anything yet, or can't.
+    let waiting = s.answering && s.talk[s.talk.len() - 1u64].who is .Person
+    if waiting { total += ROW_H + MESSAGE_GAP }
+    let trouble = if s.trouble.is_empty() { Block { rows: [], h: 0.0 } } else { lay_out(mut v, Said { who: .Guide, pieces: [Piece { text: s.trouble.clone() }] }) }
+    total += trouble.h
+    let most = std.f32.max(total - height, 0.0)
+    let top = if s.scroll is .Some(t) { std.f32.min(t, most) } else { most }
+    let count = blocks.len() + 2u64
+    v.stack("talk", ui.Box { w: .Fill, h: .Fixed(height) }) { mut v =>
+        v.list("messages", ui.Box { w: .Fill, h: .Fill }, ui.ListAt { first: 0, end: count, anchor: 0, top: 0.0 - top, sticky: .None, count }) { mut v =>
+            for i in 0..blocks.len() { v.row_ix(i, message_box(blocks[i].h)) { mut v => message(mut v, s, i, blocks[i]) } }
+            v.row_ix(blocks.len(), message_box(if waiting { ROW_H + MESSAGE_GAP } else { 0.0 })) { mut v => if waiting { thinking(mut v) } }
+            v.row_ix(blocks.len() + 1u64, message_box(trouble.h)) { mut v => if !s.trouble.is_empty() { sorry(mut v, s.trouble, trouble.rows) } }
+        }
+        // What is scrolled out of sight fades away instead of being cut off.
+        if top > 0.0 { v.rect("above", ui.Box { w: .Fill, h: .Fixed(18.0), style: fade(mut v, C_SIDE, true) }) }
+        if top < most - 1.0 { v.col("below", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => v.rect("fade", ui.Box { w: .Fill, h: .Fixed(18.0), style: fade(mut v, C_SIDE, false) }) } }
+    }
+    v.on_input { move ev =>
+        let .Wheel { dy, .. } = ev.kind else { return .Pass }
+        if most <= 0.0 { return .Pass }
+        let to = std.f32.max(top + dy, 0.0)
+        // At the end it goes back to following what is being said.
+        .Send(Msg.Scroll { to: if to >= most - 1.0 { .None } else { .Some(to) } })
+    }
+}
+
+priv fn message_box(h: f32) -> ui.Box { ui.Box { w: .Fill, h: .Fixed(h), pad: ui.Insets { left: CHAT_PAD, right: CHAT_PAD, bottom: if h > 0.0 { MESSAGE_GAP } else { 0.0 } } } }
+
+priv fn message(mut v: ui.View<Msg>, s: State, i: u64, b: Block) {
+    let m = s.talk[i]
+    if m.who is .Guide {
+        v.col("answer", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            rows(mut v, m.pieces, b.rows, s.shown)
+            if m.made is .Some(made) {
+                if !b.rows.is_empty() { v.spacer("gap", .Fill, .Fixed(MADE_GAP)) }
+                program_box(mut v, made, i, made.code == s.running)
+            }
+        }
+        return
+    }
+    let bubble = v.style(ui.Style { bg: .Some(ink(C_HOVER)), radius: 12.0 })
+    v.row("turn", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+        v.col("question", ui.Box { w: .Hug, h: .Fill, max_w: BUBBLE_W, pad: ui.Insets.xy(BUBBLE_X, BUBBLE_Y), style: bubble }) { mut v => rows(mut v, m.pieces, b.rows, .None) }
+    }
+}
+
+priv const MADE_H: f32 = 54.0
+priv const MADE_GAP: f32 = 10.0
+
+/// The program that came with an answer: what it is called, how it is doing, and a way to run it again.
+priv fn program_box(mut v: ui.View<Msg>, made: Made, message: u64, runs: bool) {
+    let style = v.style(ui.Style { bg: .Some(ink(C_STAGE)), radius: 10.0, border_w: 1.0, border: .Some(ink(C_LINE)) })
+    let title = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, C_TEXT)
+    let (about, colour) = match made.stage {
+        .Writing => ("Writing the program", C_FAINT)
+        .Mending => ("Putting a mistake right", C_FAINT)
+        .Broken => ("This one can't be built", C_WARN)
+        .CutOff => ("Stopped before it was done", C_FAINT)
+        .Ready => if runs { ("Running on the board", C_GOOD) } else { ("Not running any more", C_FAINT) }
+    }
+    let text = type_style(mut v, 12.0, ui.FACE_REGULAR, colour)
+    v.row("made", ui.Box { w: .Fill, h: .Fixed(MADE_H), pad: ui.Insets { left: 12.0, right: 10.0 }, gap: 11.0, align: .Center, style }) { mut v =>
+        v.row("mark", ui.Box { w: .Fixed(20.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if made.stage is .Writing | .Mending { ui.kit.spinner(mut v, "spinner", 14.0, ink(C_POINT)) } else { symbol(mut v, "cpu", 15.0, colour) }
+        }
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            v.text_box("title", if made.name.is_empty() { "New program" } else { made.name }, .Fill, .Fixed(18.0), title)
+            v.text_box("about", about, .Fill, .Fixed(16.0), text)
+        }
+        if made.stage is .Ready && !runs { link_button(mut v, "again", "Run again", true, .RunMade { message }) }
+        if made.stage is .Broken || made.stage is .Ready && runs { link_button(mut v, "show", "See the code", true, .Open { tab: .Code }) }
+    }
+}
+
+/// The lines of a message. A link shows its place on the workbench.
+priv fn rows(mut v: ui.View<Msg>, pieces: Vec<Piece>, lines: Vec<Row>, shown: Option<u64>) {
+    let plain = v.style(ui.Style { font: chat_font(), color: .Some(ink(C_TEXT)) })
+    let linked = type_style(mut v, 13.0, ui.FACE_MEDIUM, C_POINT)
+    let marked = type_style(mut v, 13.0, ui.FACE_MEDIUM, C_STAGE)
+    for i in 0..lines.len() {
+        v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(row_height(lines[i])), align: .Center }) { mut v =>
+            for k in 0..lines[i].runs.len() {
+                let run = lines[i].runs[k]
+                let .Some(place) = pieces[run.piece].place else { v.text_box("text$k", run.text, .Hug, .Fixed(17.0), plain); continue }
+                let here = shown == .Some(place)
+                let style = v.style(ui.Style { radius: 4.0, bg: if here { .Some(ink(C_POINT)) } else { .None }, hover_bg: if here { .None } else { .Some(faded(C_POINT, 0.2)) }, focus_for: v.scope_id().index(k) })
+                v.row_ix(k, ui.Box { w: .Hug, h: .Fixed(17.0), style }) { mut v =>
+                    v.on_click(.Show { place })
+                    v.describe(0, "Show ${run.text}")
+                    v.text_box("text", run.text, .Hug, .Fixed(17.0), if here { marked } else { linked })
+                }
+            }
+        }
+    }
+}
+
+priv fn thinking(mut v: ui.View<Msg>) {
+    let text = type_style(mut v, 13.0, ui.FACE_REGULAR, C_FAINT)
+    v.row("thinking", ui.Box { w: .Fill, h: .Fixed(ROW_H), gap: 8.0, align: .Center }) { mut v =>
+        ui.kit.spinner(mut v, "spinner", 12.0, ink(C_POINT))
+        v.text_box("text", "Thinking", .Fill, .Fixed(17.0), text)
+    }
+}
+
+/// Why there is no answer.
+priv fn sorry(mut v: ui.View<Msg>, why: str, lines: Vec<Row>) {
+    let text = type_style(mut v, 13.0, ui.FACE_REGULAR, C_WARN)
+    v.col("sorry", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.describe(0, why)
+        for i in 0..lines.len() {
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(row_height(lines[i])), align: .Center }) { mut v => for r in lines[i].runs { v.text_box("text", r.text, .Fill, .Fixed(17.0), text) } }
+        }
+    }
+}
+
+priv fn field(mut v: ui.View<Msg>, s: State) {
+    // The hint has the style of what is typed, so it gets its own colour here.
+    let look = v.style(ui.Style { font: chat_font(), color: .Some(ink(if s.question.is_empty() { C_FAINT } else { C_TEXT })), caret_ink: .Some(ink(C_TEXT)), bg: .Some(ink(C_STAGE)), radius: 9.0, border_w: 1.0, border: .Some(ink(C_LINE)), pressed_border: .Some(ink(C_MUTED)), pad: ui.Insets.xy(11.0, 0.0) })
+    v.row("field_row", ui.Box { w: .Fill, h: .Fixed(FIELD_H), pad: ui.Insets { left: 14.0, right: 14.0, bottom: 6.0 }, gap: 8.0, align: .Center }) { mut v =>
+        v.field("question", "Ask, or say what the light should do", s.question, ui.FieldSpec { h: .Fixed(34.0), style: look }) { move text => .Type { text } }
+        v.on_key(.Enter, ui.Mods {}, .Ask)
+        send_button(mut v, s)
+    }
+}
+
+priv fn send_button(mut v: ui.View<Msg>, s: State) {
+    let ready = s.answering || !s.question.trim().is_empty()
+    let look = ui.Style { radius: 17.0, bg: .Some(if ready { ink(C_POINT) } else { ink(C_HOVER) }), focus_for: v.scope_id().child("send") }
+    if ready { look.hover_bg = .Some(ink(C_TEXT)); look.pressed_bg = .Some(ink(C_MUTED)) }
+    let style = v.style(look)
+    v.row("send", ui.Box { w: .Fixed(34.0), h: .Fixed(34.0), align: .Center, justify: .Center, style }) { mut v =>
+        if ready { v.on_click(if s.answering { .Hush } else { .Ask }) }
+        v.describe(if ready { 0 } else { ui.DISABLED }, if s.answering { "Stop" } else { "Ask" })
+        symbol(mut v, if s.answering { "stop.fill" } else { "arrow.up" }, if s.answering { 11.0 } else { 14.0 }, if ready { C_STAGE } else { C_FAINT })
+    }
+}

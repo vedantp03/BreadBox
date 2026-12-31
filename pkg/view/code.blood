@@ -1,0 +1,478 @@
+/// The program: its text, with line numbers and colours, and the button that runs it.
+namespace view
+
+priv const CODE_LINE: f32 = 19.0
+priv const GUTTER_W: f32 = 40.0
+/// Between the numbers and the text, and at the right edge.
+priv const CODE_PAD: f32 = 12.0
+priv const CODE_TOP: f32 = 4.0
+priv const FOOT_H: f32 = 58.0
+
+priv fn code_font() -> ui.Font { ui.Font.sized(12.0, ui.FACE_MONO) }
+
+/// A line on screen. A long line of the program takes several, and only the first one has its number.
+@derive(Copy)
+priv struct Strip { from: u64, to: u64, number: u64, begins: bool }
+
+/// How wide letters are. The plain ones are all the same. The others, such as emoji, are listed with their offsets.
+struct Widths { letter: f32, others: Vec<(u64, f32)> = [] }
+
+fn Widths.at(w: Widths, text: str, at: u64) -> f32 {
+    if text.byte(at) < 0x80u8 { return w.letter }
+    let (low, high): (u64, u64) = (0, w.others.len())
+    while low < high {
+        let middle = (low + high) / 2u64
+        if w.others[middle].0 < at { low = middle + 1u64 } else { high = middle }
+    }
+    if low < w.others.len() { w.others[low].1 } else { w.letter }
+}
+
+priv fn measure(mut v: ui.View<Msg>, text: str) -> Widths {
+    let w = Widths { letter: v.measure_text("0", code_font()) }
+    let at: u64 = 0
+    while at < text.len() {
+        let next = ui.next_utf8_cluster(text, at, text.len())
+        if text.byte(at) >= 0x80u8 { w.others.push((at, v.measure_text(text[at..next], code_font()))) }
+        at = next
+    }
+    w
+}
+
+/// The program, laid out.
+priv struct Sheet {
+    /// With the text that an input method is still composing put in at the cursor.
+    text: str
+    strips: Vec<Strip>
+    widths: Widths
+    caret: u64
+    row: u64
+    x: f32
+    /// The first line on screen, and how many there is room for.
+    first: u64
+    shown: u64
+}
+
+priv fn code_page(mut v: ui.View<Msg>, s: State, height: f32) {
+    if !s.has_code { no_code(mut v, height); return }
+    let why = if s.mistake is .Some(m) { wrap(mut v, [Piece { text: "Line ${m.line}: ${m.why}" }], chat_font(), CHAT_W - 24.0) } else { [] }
+    let note_h = if why.is_empty() { 0.0 } else { why.len().to_f32() * ROW_H + 20.0 + (if s.has_claude { 32.0 } else { 0.0 }) }
+    let room = std.f32.max(height - FOOT_H - note_h, CODE_LINE)
+    let sheet = lay_sheet(mut v, s.code, SIDE_W - GUTTER_W - CODE_PAD, room - 2.0 * CODE_TOP)
+    editor(mut v, s, sheet, room)
+    if !why.is_empty() { mistake(mut v, s, why, note_h) }
+    foot(mut v, s)
+}
+
+/// What is there instead when only a finished file is running.
+priv fn no_code(mut v: ui.View<Msg>, height: f32) {
+    let text = type_style(mut v, 13.0, ui.FACE_REGULAR, C_FAINT)
+    v.col("no_code", ui.Box { w: .Fill, h: .Fixed(height), pad: ui.Insets { left: CHAT_PAD, right: CHAT_PAD, top: 6.0 }, gap: 14.0 }) { mut v =>
+        v.text_box("about", "This program came as a finished file, so its text isn't here. You can write one of your own instead.", .Fill, .Hug, text)
+        bright_button(mut v, "example", "Start with the blink example", .Fill, 38.0, .Example)
+    }
+}
+
+// Laying it out.
+
+priv fn lay_sheet(mut v: ui.View<Msg>, d: Draft, width: f32, height: f32) -> Sheet {
+    let caret = d.caret
+    let text = d.value.clone()
+    if !d.composing.is_empty() {
+        text = "${d.value[0..d.caret]}${d.composing}${d.value[d.caret..d.value.len()]}"
+        caret += d.composing.len()
+    }
+    let widths = measure(mut v, text)
+    let strips = strips_of(text, widths, width)
+    let shown = std.num.max((height / CODE_LINE).to_u64(), 1u64)
+    let p = Sheet { text, strips: move strips, widths: move widths, caret, row: 0, x: 0.0, first: 0, shown }
+    p.row = row_of(p, caret)
+    p.x = x_of(p, mut v, p.row, caret)
+    p.first = first_row(d, p)
+    p
+}
+
+/// Breaks every line that is wider than `room`, after a space if there is one.
+fn strips_of(text: str, widths: Widths, room: f32) -> Vec<Strip> {
+    let out: Vec<Strip> = []
+    let number: u64 = 1
+    let from: u64 = 0
+    let begins = true
+    let space: Option<u64> = .None
+    let used: f32 = 0.0
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) == '\n' {
+            out.push(Strip { from, to: at, number, begins })
+            number += 1u64
+            at += 1u64
+            from = at
+            begins = true
+            space = .None
+            used = 0.0
+            continue
+        }
+        let w = widths.at(text, at)
+        if used + w > room && at > from {
+            let cut = space ?? at
+            out.push(Strip { from, to: cut, number, begins })
+            begins = false
+            from = cut
+            space = .None
+            used = 0.0
+            at = cut
+            continue
+        }
+        let next = ui.next_utf8_cluster(text, at, text.len())
+        // The spaces a line begins with aren't a place to break it.
+        if text.byte(at) == ' ' && !text[from..at].trim().is_empty() { space = .Some(next) }
+        used += w
+        at = next
+    }
+    out.push(Strip { from, to: text.len(), number, begins })
+    out
+}
+
+/// The first line to show. The cursor stays on screen unless the wheel has moved away from it.
+priv fn first_row(d: Draft, p: Sheet) -> u64 {
+    let most = p.strips.len().saturating_sub(p.shown)
+    let first = std.num.min(std.f32.max(d.top, 0.0).round().to_u64(), most)
+    if d.adrift { return first }
+    if p.row < first { return p.row }
+    if p.row >= first + p.shown { p.row + 1u64 - p.shown } else { first }
+}
+
+/// The line holding offset `at`. Where a long line was broken, that is the start of the next one.
+priv fn row_of(p: Sheet, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = p.strips.len() - 1u64
+    while low < high {
+        let middle = (low + high + 1u64) / 2u64
+        if p.strips[middle].from <= at { low = middle } else { high = middle - 1u64 }
+    }
+    low
+}
+
+/// The furthest the cursor goes on a line. A broken line's very end belongs to the next one.
+priv fn line_end(p: Sheet, row: u64) -> u64 {
+    let l = p.strips[row]
+    if row + 1u64 < p.strips.len() && p.strips[row + 1u64].from == l.to { ui.prev_utf8_cluster(p.text, l.from, l.to) } else { l.to }
+}
+
+/// How far offset `at` is from the start of its line.
+priv fn x_of(p: Sheet, mut v: ui.View<Msg>, row: u64, at: u64) -> f32 {
+    let l = p.strips[row]
+    if at <= l.from { 0.0 } else { v.measure_text(p.text[l.from..std.num.min(at, l.to)], code_font()) }
+}
+
+/// The offset nearest to `x` on a line.
+priv fn offset_at(p: Sheet, row: u64, x: f32) -> u64 {
+    let end = line_end(p, row)
+    let at = p.strips[row].from
+    let left: f32 = 0.0
+    while at < end {
+        let w = p.widths.at(p.text, at)
+        if left + w / 2.0 >= x { break }
+        left += w
+        at = ui.next_utf8_cluster(p.text, at, end)
+    }
+    at
+}
+
+/// The offset under a point. Above the text it is the line before the first one, and below it the one after the last.
+priv fn offset_under(p: Sheet, x: f32, y: f32) -> u64 {
+    let down = (y - CODE_TOP) / CODE_LINE
+    let row = if down < 0.0 { p.first.saturating_sub(1u64) } else { std.num.min(p.first + down.to_u64(), std.num.min(p.first + p.shown, p.strips.len() - 1u64)) }
+    offset_at(p, row, x - GUTTER_W)
+}
+
+// Keys and clicks.
+
+/// What a click selects: a place, a word or a line, or everything up to it with Shift.
+priv fn press_at(d: Draft, at: u64, clicks: u32, extend: bool) -> Edit {
+    if extend { return .Press { anchor: d.anchor, caret: at } }
+    if clicks == 2u32 {
+        let (low, high) = ui.edit_run(d.value, 0, d.value.len(), at)
+        return .Press { anchor: low, caret: high }
+    }
+    if clicks >= 3u32 {
+        let to = std.text.find_from(d.value, "\n", at) catch { std.NotFound => d.value.len() }
+        return .Press { anchor: line_start(d.value, at), caret: to }
+    }
+    .Press { anchor: at, caret: at }
+}
+
+priv fn line_start(text: str, at: u64) -> u64 {
+    let from = at
+    while from > 0u64 && text.byte(from - 1u64) != '\n' { from -= 1u64 }
+    from
+}
+
+/// A new line begins as far in as the one before it, and one step further inside a bracket.
+priv fn new_line(d: Draft) -> str {
+    let at = std.num.min(d.anchor, d.caret)
+    let from = line_start(d.value, at)
+    let spaces: u64 = 0
+    while from + spaces < at && d.value.byte(from + spaces) == ' ' { spaces += 1u64 }
+    if d.value[from..at].trim().ends_with("{") { spaces += 2u64 }
+    let out = std.bytes.Bytes.new()
+    out.push_str("\n")
+    for _i in 0..spaces { out.push_str(" ") }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// A bracket that closes a block goes one step back out.
+priv fn typed(d: Draft, text: str) -> Edit {
+    let line = d.value[line_start(d.value, d.caret)..d.caret]
+    if text == "}" && d.anchor == d.caret && line.len() >= 2u64 && line.trim().is_empty() { return .Replace { from: d.caret - 2u64, to: d.caret, text: "}" } }
+    .Insert { text: text.clone() }
+}
+
+/// What a key does to the text, or nothing when it isn't an editing key.
+priv fn edit_of(p: Sheet, d: Draft, key: ui.KeyIn, mods: ui.Mods) -> Option<Edit> {
+    let n = d.value.len()
+    let l = p.strips[p.row]
+    let chosen = d.anchor != d.caret
+    match ui.edit_key(key, mods) {
+        .Move { unit, right, extend } => {
+            let to = if unit is .Line { if right { line_end(p, p.row) } else { l.from } } else if chosen && !extend && unit is .Grapheme {
+                if right { std.num.max(d.anchor, d.caret) } else { std.num.min(d.anchor, d.caret) }
+            } else { ui.edit_step(d.value, 0, n, d.caret, right, unit) }
+            return .Some(moved_to(d, to, extend, .None))
+        }
+        .Delete { unit, right } => {
+            if chosen { return .Some(.Insert { text: "" }) }
+            let to = if unit is .Line { if right { l.to } else { l.from } } else { ui.edit_step(d.value, 0, n, d.caret, right, unit) }
+            // At the edge of a line, deleting to the edge takes the line break.
+            if to == d.caret { to = ui.edit_step(d.value, 0, n, d.caret, right, .Grapheme) }
+            return .Some(.Replace { from: d.caret, to, text: "" })
+        }
+        .SelectAll => return .Some(.Select { anchor: 0, caret: n, goal: .None })
+        .Undo => return .Some(.Undo)
+        .Redo => return .Some(.Redo)
+        _ => ()
+    }
+    if mods.ctrl { return .None }
+    match key {
+        .Up | .Down => {
+            let down = key is .Down
+            if mods.cmd { return .Some(moved_to(d, if down { n } else { 0u64 }, mods.shift, .None)) }
+            let goal = d.goal ?? p.x
+            if !down && p.row == 0u64 { return .Some(moved_to(d, 0, mods.shift, .None)) }
+            if down && p.row + 1u64 == p.strips.len() { return .Some(moved_to(d, n, mods.shift, .None)) }
+            .Some(moved_to(d, offset_at(p, if down { p.row + 1u64 } else { p.row - 1u64 }, goal), mods.shift, .Some(goal)))
+        }
+        .Enter => if mods.cmd { .None } else { .Some(.Insert { text: new_line(d) }) }
+        .Tab => if mods.cmd || mods.shift || mods.opt { .None } else { .Some(.Insert { text: "  " }) }
+        .Space => if mods.cmd { .None } else { .Some(.Insert { text: " " }) }
+        _ => .None
+    }
+}
+
+priv fn moved_to(d: Draft, to: u64, extend: bool, goal: Option<f32>) -> Edit { .Select { anchor: if extend { d.anchor } else { to }, caret: to, goal } }
+
+/// Answers one input event sent to the editor.
+priv fn respond(p: Sheet, d: Draft, ev: ui.InputEvent) -> ui.Reply<Msg> {
+    let act: Edit = match ev.kind {
+        .Down { button, clicks } => if button is .Left { press_at(d, offset_under(p, ev.x, ev.y), clicks, ev.mods.shift) } else { return .Pass }
+        .Move => if d.dragging { .Select { anchor: d.anchor, caret: offset_under(p, ev.x, ev.y), goal: .None } } else { return .Pass }
+        .Up { .. } => .Release
+        .Cancel => .Release
+        .Wheel { dy, .. } => if p.strips.len() > p.shown && dy != 0.0 { turned(p, d, dy / CODE_LINE) } else { return .Pass }
+        .Key { key, .. } => {
+            // The text system copies the selection itself, and cutting comes back as a field change.
+            match ui.edit_key(key, ev.mods) {
+                .Copy | .Cut => return .Pass
+                .Paste => return .Send(.Paste)
+                _ => ()
+            }
+            if edit_of(p, d, key, ev.mods) is .Some(act) { act } else { return .Pass }
+        }
+        .Text { text } => typed(d, text)
+        .Composing { text, .. } => .Compose { text: text.clone() }
+        .Focus => .Focus { on: true }
+        .Blur => .Focus { on: false }
+        _ => return .Pass
+    }
+    .Send(.Write { change: Change { act: move act, top: p.first.to_f32() } })
+}
+
+/// What the field itself reports: a cut, or a screen reader's edits.
+priv fn field_edit(d: Draft, change: ui.FieldChange) -> Edit {
+    let (from, to) = (change.selection.anchor, change.selection.caret)
+    match change.operation {
+        .Select => .Select { anchor: from, caret: to, goal: .None }
+        .Undo => .Undo
+        .Redo => .Redo
+        .Type | .Commit | .Paste | .Cut => .Replace { from, to, text: change.text.clone() }
+        .Backspace | .ForwardDelete => {
+            let after = change.operation is .ForwardDelete
+            .Replace { from, to: if from == to { ui.edit_step(d.value, 0, d.value.len(), to, after, .Grapheme) } else { to }, text: "" }
+        }
+    }
+}
+
+/// Scrolls by some lines. Small turns add up, and none count past either end.
+priv fn turned(p: Sheet, d: Draft, by: f32) -> Edit {
+    let from = if d.adrift { d.top } else { p.first.to_f32() }
+    .Scroll { to: std.f32.min(std.f32.max(from + by, 0.0), (p.strips.len() - p.shown).to_f32()) }
+}
+
+// Drawing it.
+
+priv fn editor(mut v: ui.View<Msg>, s: State, p: Sheet, height: f32) {
+    let d = s.code
+    let hidden = v.style(ui.Style { color: .Some(ui.Color.clear()), caret_ink: .Some(ui.Color.clear()) })
+    let cover = v.style(ui.Style { bg: .Some(ink(C_SIDE)) })
+    let number = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(ink(C_FAINT)), text_align: .Some(.Right) })
+    let colours = [v.style(ui.Style { font: code_font(), color: .Some(ink(rgb)) }) for rgb in [C_TEXT, C_WORD, C_NUMBER, C_QUOTE, C_FAINT]]
+    let wrong = v.style(ui.Style { bg: .Some(ink(C_WRONG)) })
+    let spans = colour(p.text)
+    v.stack("editor", ui.Box { w: .Fill, h: .Fixed(height) }) { mut v =>
+        // Blood's field does what only a field can: it holds the keyboard, brings up input methods and speaks to
+        // screen readers. It draws one line, so it is covered and drawn again here.
+        let field = ui.TextField { value: d.value.clone(), rev: d.rev, selection: ui.FieldSelection { anchor: d.anchor, caret: d.caret } }
+        v.text_field("field", "The program", field, ui.FieldSpec { h: .Fill, font: .Some(code_font()), style: hidden }) { move change => .Write { change: Change { act: field_edit(d, change), top: p.first.to_f32() } } }
+        v.on_key(.Enter, ui.Mods { cmd: true }, .Run)
+        v.on_input { move ev => respond(p, s.code, ev) }
+        v.rect("cover", ui.Box { w: .Fill, h: .Fill, style: cover })
+        v.col("lines", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: CODE_TOP } }) { mut v =>
+            // Screen readers read the field.
+            v.decorative()
+            for i in p.first..std.num.min(p.first + p.shown, p.strips.len()) {
+                let l = p.strips[i]
+                let is_wrong = if s.mistake is .Some(m) { m.line == l.number } else { false }
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(CODE_LINE), style: if is_wrong { wrong } else { ui.StyleId.none() } }) { mut v =>
+                    v.row("gutter", ui.Box { w: .Fixed(GUTTER_W), h: .Fill, align: .Center, pad: ui.Insets { right: CODE_PAD } }) { mut v => if l.begins { v.text_box("number", "${l.number}", .Fill, .Fixed(15.0), number) } }
+                    strip(mut v, p, d, i, spans, colours)
+                }
+            }
+        }
+        if p.strips.len() > p.shown { thumb(mut v, p, height) }
+    }
+}
+
+/// One line: what is selected, the text in its colours, and the cursor.
+priv fn strip(mut v: ui.View<Msg>, p: Sheet, d: Draft, i: u64, spans: Vec<Span>, colours: Vec<ui.StyleId>) {
+    let l = p.strips[i]
+    v.stack("text", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let (from, to) = (std.num.min(d.anchor, d.caret), std.num.max(d.anchor, d.caret))
+        if d.composing.is_empty() && from < to && from <= l.to && to > l.from {
+            let x1 = x_of(p, mut v, i, from)
+            // A selected line break shows as a little extra.
+            let x2 = x_of(p, mut v, i, to) + (if to > l.to { 5.0 } else { 0.0 })
+            let style = v.style(ui.Style { bg: .Some(ink(C_PICK)) })
+            if x2 > x1 { v.row("selected", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x1 } }) { mut v => v.rect("mark", ui.Box { w: .Fixed(x2 - x1), h: .Fill, style }) } }
+        }
+        v.row("words", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            for k in 0..spans.len() {
+                let (a, b) = (std.num.max(spans[k].from, l.from), std.num.min(spans[k].to, l.to))
+                if a >= b { continue }
+                // Its exact width, so that the cursor and the letters agree on where they are.
+                let w = v.measure_text(p.text[a..b], code_font())
+                v.text_box("t$k", p.text[a..b], .Fixed(w), .Fixed(16.0), colours[spans[k].ink])
+            }
+        }
+        if d.focused && i == p.row {
+            let ink = v.style(ui.Style { bg: .Some(ink(C_POINT)), radius: 1.0 })
+            v.row("cursor", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: std.f32.max(p.x - 1.0, 0.0) } }) { mut v => v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fixed(CODE_LINE - 3.0), style: ink }) }
+        }
+    }
+}
+
+/// Shows which part of a long program is on screen.
+priv fn thumb(mut v: ui.View<Msg>, p: Sheet, height: f32) {
+    let track = height - 2.0 * CODE_TOP
+    let all = p.strips.len().to_f32()
+    let h = std.f32.max(track * p.shown.to_f32() / all, 24.0)
+    let y = (track - h) * p.first.to_f32() / (all - p.shown.to_f32())
+    let style = v.style(ui.Style { bg: .Some(ink(C_PRESS)), radius: 2.0 })
+    v.col("scroll", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { top: CODE_TOP + y, right: 3.0 } }) { mut v => v.rect("thumb", ui.Box { w: .Fixed(4.0), h: .Fixed(h), style }) }
+}
+
+/// Why the program can't be built.
+priv fn mistake(mut v: ui.View<Msg>, s: State, lines: Vec<Row>, height: f32) {
+    let text = type_style(mut v, 13.0, ui.FACE_REGULAR, C_WARN)
+    let box_style = v.style(ui.Style { bg: .Some(ink(C_WRONG)), radius: 9.0 })
+    v.row("mistake", ui.Box { w: .Fill, h: .Fixed(height), pad: ui.Insets { left: 14.0, right: 14.0, top: 4.0 } }) { mut v =>
+        v.col("box", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 4.0, right: 4.0, top: 8.0 }, style: box_style }) { mut v =>
+            v.describe(0, if s.mistake is .Some(m) { "Line ${m.line}: ${m.why}" } else { "" })
+            for i in 0..lines.len() { v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(ROW_H), align: .Center, pad: ui.Insets { left: 8.0, right: 8.0 } }) { mut v => for r in lines[i].runs { v.text_box("text", r.text, .Fill, .Fixed(17.0), text) } } }
+            if s.has_claude { v.row("ask", ui.Box { w: .Fill, h: .Fixed(30.0), align: .Center }) { mut v => link_button(mut v, "fix", "Ask Claude to fix it", !s.answering, .Fix) } }
+        }
+    }
+}
+
+priv fn foot(mut v: ui.View<Msg>, s: State) {
+    let changed = s.code.value != s.running
+    let text = type_style(mut v, 12.0, ui.FACE_REGULAR, C_FAINT)
+    v.row("foot", ui.Box { w: .Fill, h: .Fixed(FOOT_H), pad: ui.Insets { left: CHAT_PAD, right: 14.0, bottom: 6.0 }, gap: 10.0, align: .Center }) { mut v =>
+        v.text_box("about", if !changed && s.code.replaced { "Command+Z brings the old program back" } else if !changed { "This is what the board runs" } else if s.running.is_empty() { "Press Run once it is put right" } else if s.mistake is .Some(_) { "The program before it is still running" } else { "Press Run to try your changes" }, .Fill, .Hug, text)
+        if changed { bright_button(mut v, "run", "Run", .Fixed(84.0), 32.0, .Run) } else { button(mut v, "run", "Run", true, .Run) }
+    }
+}
+
+// Colours.
+
+/// `ink` counts the colours: plain, words of the language, numbers, text in quotes, and comments.
+@derive(Copy)
+priv struct Span { from: u64, to: u64, ink: u64 }
+
+priv const LANGUAGE: [str; 31] = [
+    "void", "int", "long", "unsigned", "signed", "short", "bool", "boolean", "char", "byte", "const", "static", "enum", "uint8_t", "int8_t", "uint16_t", "int16_t", "uint32_t", "int32_t"
+    "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "return", "sizeof"
+]
+priv const FIXED_WORDS: [str; 5] = ["HIGH", "LOW", "OUTPUT", "true", "false"]
+
+/// Splits the whole program into stretches of one colour.
+priv fn colour(text: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let i: u64 = 0
+    let plain: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        let (end, ink): (u64, u64) = if has(text, i, "//") { (up_to(text, i, "\n", 0u64), 4) } else if has(text, i, "/*") { (up_to(text, i + 2u64, "*/", 2u64), 4) } else if c == '"' || c == '\'' { (quote_end(text, i), 3) } else if c == '#' { (word_end(text, i + 1u64), 1) } else if is_word(c) {
+            let end = word_end(text, i)
+            let word = text[i..end]
+            (end, if c >= '0' && c <= '9' || contains(FIXED_WORDS, word) { 2u64 } else if contains(LANGUAGE, word) { 1u64 } else { 0u64 })
+        } else { (i + 1u64, 0) }
+        if ink > 0u64 {
+            if plain < i { out.push(Span { from: plain, to: i, ink: 0 }) }
+            out.push(Span { from: i, to: end, ink })
+            plain = end
+        }
+        i = end
+    }
+    if plain < text.len() { out.push(Span { from: plain, to: text.len(), ink: 0 }) }
+    out
+}
+
+priv fn contains(words: [str], word: str) -> bool {
+    for w in words { if w == word { return true } }
+    false
+}
+
+priv fn has(text: str, at: u64, what: str) -> bool { at + what.len() <= text.len() && text.byte(at) == what.byte(0u64) && text.byte(at + 1u64) == what.byte(1u64) }
+
+priv fn is_word(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' }
+
+priv fn word_end(text: str, from: u64) -> u64 {
+    let end = from
+    while end < text.len() && is_word(text.byte(end)) { end += 1u64 }
+    end
+}
+
+/// Up to the next `mark`, and `more` letters of it.
+priv fn up_to(text: str, from: u64, mark: str, more: u64) -> u64 {
+    let end = std.text.find_from(text, mark, from) catch { std.NotFound => return text.len() }
+    end + more
+}
+
+/// Text in quotes ends on its own line, whether it is closed or not.
+priv fn quote_end(text: str, from: u64) -> u64 {
+    let end = from + 1u64
+    while end < text.len() && text.byte(end) != '\n' {
+        if text.byte(end) == text.byte(from) { return end + 1u64 }
+        end += if text.byte(end) == '\\' && end + 1u64 < text.len() && text.byte(end + 1u64) != '\n' { 2u64 } else { 1u64 }
+    }
+    end
+}
