@@ -10,8 +10,8 @@ The name is a placeholder.
 - The processor: every RV32IMC instruction, the basic control registers and traps.
 - Pins as outputs, the first serial port (sending only), the system timer's first counter, and all of the chip's memory except its ROM.
 - A window with the board on a breadboard in 3D, wired to a light on pin 4, and what the program prints.
-  Drag to turn it, scroll to zoom, and double-click to go back.
-  The arrow keys turn it too.
+  Drag or use the arrow keys to turn it, and scroll to zoom.
+  A double click or the Reset view button goes back to the first view.
 
 ## What doesn't work yet
 
@@ -22,6 +22,9 @@ The name is a placeholder.
   A program that uses one of these stops there.
 - Interrupts, buttons and other inputs, PWM, I2C, SPI, Wi-Fi and Bluetooth.
   A register that isn't modelled keeps what was written to it, and `headless` lists the ones a program used.
+- Changing the wiring, or clicking a part.
+  The light stays on pin 4, so the window doesn't show what a program does with other pins.
+  `headless` prints every pin that changes.
 - Watchdogs.
   They never restart the chip here, so `headless` lists the registers of one that a program turns on.
   It leaves out those of one that stays off, because turning a watchdog off works.

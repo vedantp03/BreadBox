@@ -1,7 +1,7 @@
 /// The window loop. `app FILE` runs a program. Without a file it runs the blink example.
 namespace app
 
-/// How often the chip is moved on: about once for each frame on screen.
+/// How often the chip and the camera are moved on: about once for each frame on screen.
 priv const FRAME_MS: i64 = 16
 
 pub fn main() -> u8 {

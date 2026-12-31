@@ -1,4 +1,4 @@
-/// Usage: `blood run gallery.main -- OUT_FOLDER`.
+/// Usage: `blood run --release gallery.main -- OUT_FOLDER`. A development build draws much more slowly.
 namespace gallery
 
 priv struct Shot { name: str, state: view.State, w: f32 = 900.0, h: f32 = 560.0, camera: solid.Camera = board.first_view() }
