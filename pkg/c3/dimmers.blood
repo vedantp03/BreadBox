@@ -1,0 +1,135 @@
+namespace c3
+
+/// The LED controller: six dimmers, each of which switches a pin on and off so fast that a light on it only looks
+/// less bright. Four timers count the rounds, and a pin is on for a part of each round.
+///
+/// What a program asks for counts from the moment it says so, and not from the next round on, as in the chip. That
+/// is a difference of one round at most. Dimmers that change their part on their own aren't modelled.
+pub struct Dimmers {
+    /// The registers, as they were written.
+    priv channels: [[u32; 4]; 6] = [[0u32, 0u32, 0u32, 0x4000_0000u32]; 6]
+    priv timers: [u32; 4] = [TIMER_HELD; 4]
+    priv clock: u32 = 0
+    /// What was taken over from them.
+    priv dimmers: [Dimmer; 6] = [Dimmer {}; 6]
+    priv rounds: [Round; 4] = [Round {}; 4]
+    /// The system's registers that switch on the controller's clock, and hold it in reset.
+    priv clocks_on: u32 = 0xF9C1_E06F
+    priv resets_on: u32 = 0
+    /// When the next dimmer switches.
+    priv next: u64 = NEVER
+}
+
+@derive(Copy)
+priv struct Dimmer { on: bool = false, idle_high: bool = false, timer: u64 = 0, from: u64 = 0, count: u64 = 0 }
+
+/// `step` is how long each count takes, in 256ths of a tick, and `counts` how many there are in a round.
+@derive(Copy)
+priv struct Round { step: u64 = 0, counts: u64 = 1, since: u64 = 0 }
+
+priv const NEVER: u64 = 0xFFFF_FFFF_FFFF_FFFF
+priv const LED_CLOCK: u32 = 0x800
+/// The number of the first dimmer in a pin's routing register.
+priv const ROUTE_DIMMER: u32 = 45
+/// In a timer's register: stopped, held at zero, and take over what was written.
+priv const TIMER_PAUSED: u32 = 0x40_0000
+priv const TIMER_HELD: u32 = 0x80_0000
+priv const TIMER_TAKE: u32 = 0x200_0000
+/// In a dimmer's first register: switch the pin, its level when it isn't switched, and take over what was written.
+priv const DIMMER_ON: u32 = 4
+priv const DIMMER_IDLE_HIGH: u32 = 8
+priv const DIMMER_TAKE: u32 = 0x10
+/// How much a dimmer changes its part on its own.
+priv const DIMMER_FADE: u32 = 0x3FF
+
+priv fn read_dimmers(d: Dimmers, offset: u32) -> Option<u32> {
+    if offset < 0x78u32 {
+        let field = (offset % 20u32 / 4u32).to_u64()
+        // The fifth register says what part is in use.
+        return .Some(d.channels[(offset / 20u32).to_u64()][if field == 4u64 { 2u64 } else { field }])
+    }
+    match offset {
+        0xA0 | 0xA8 | 0xB0 | 0xB8 => .Some(d.timers[((offset - 0xA0u32) / 8u32).to_u64()])
+        0xD0 => .Some(d.clock)
+        _ => .None
+    }
+}
+
+/// False if the register isn't modelled, or is asked for something that isn't.
+priv fn write_dimmers(mut d: Dimmers, offset: u32, value: u32, now: u64) -> bool {
+    if offset < 0x78u32 {
+        let i = (offset / 20u32).to_u64()
+        match offset % 20u32 / 4u32 {
+            0 => {
+                d.channels[i][0u64] = value & (DIMMER_TAKE ^ 0xFFFF_FFFFu32)
+                if value & DIMMER_TAKE != 0u32 {
+                    let on = value & DIMMER_ON != 0u32
+                    // The lowest 4 bits are parts of a count.
+                    d.dimmers[i] = Dimmer { on, idle_high: value & DIMMER_IDLE_HIGH != 0u32, timer: (value & 3u32).to_u64(), from: (d.channels[i][1u64] & 0x3FFFu32).to_u64(), count: ((d.channels[i][2u64] & 0x7_FFFFu32) >> 4u32).to_u64() }
+                }
+            }
+            1 => d.channels[i][1u64] = value
+            2 => d.channels[i][2u64] = value
+            3 => { d.channels[i][3u64] = value; return value & DIMMER_FADE == 0u32 }
+            // What is in use can only be read.
+            _ => {}
+        }
+        return true
+    }
+    match offset {
+        0xA0 | 0xA8 | 0xB0 | 0xB8 => {
+            let i = ((offset - 0xA0u32) / 8u32).to_u64()
+            let started = d.timers[i] & TIMER_HELD != 0u32 && value & TIMER_HELD == 0u32
+            d.timers[i] = value & (TIMER_TAKE ^ 0xFFFF_FFFFu32)
+            if value & TIMER_TAKE != 0u32 || started {
+                let source: u64 = match d.clock & 3u32 { 1 => 24, 3 => 12, _ => 0 }
+                d.rounds[i] = Round { step: source * (value >> 4u32 & 0x3_FFFFu32).to_u64(), counts: 1u64 << (value & 15u32).to_u64(), since: now }
+            }
+        }
+        0xD0 => d.clock = value
+        _ => return false
+    }
+    true
+}
+
+/// Whether a timer is counting. A stopped one stays at zero.
+priv fn counts(d: Dimmers, timer: u64) -> bool { d.timers[timer] & (TIMER_HELD | TIMER_PAUSED) == 0u32 && d.rounds[timer].step > 0u64 }
+
+priv fn has_power(d: Dimmers) -> bool { d.clocks_on & LED_CLOCK != 0u32 && d.resets_on & LED_CLOCK == 0u32 }
+
+/// Where in its round a dimmer is, and where it goes on and off, all in 256ths of a tick.
+priv fn round_of(d: Dimmers, i: u64, now: u64) -> (u64, u64, u64, u64) {
+    let dimmer = d.dimmers[i]
+    let r = d.rounds[dimmer.timer]
+    let long = r.step * r.counts
+    let at = if counts(d, dimmer.timer) { (now - r.since) * 256u64 % long } else { 0u64 }
+    let off = std.num.min(dimmer.from + dimmer.count, r.counts) * std.num.max(r.step, 1u64)
+    (at, dimmer.from * std.num.max(r.step, 1u64), off, long)
+}
+
+/// Works out every dimmer's level at `now`, one bit each, and when the next one changes.
+priv fn dimmer_levels(mut d: Dimmers, now: u64) -> u32 {
+    let levels: u32 = 0
+    d.next = NEVER
+    if !has_power(d) { return levels }
+    for i in 0..6u64 {
+        let bit = 1u32 << i.to_u32()
+        if !d.dimmers[i].on { if d.dimmers[i].idle_high { levels = levels | bit }; continue }
+        let (at, on, off, long) = round_of(d, i, now)
+        if at >= on && at < off { levels = levels | bit }
+        // One that is on or off all the time never switches.
+        if !counts(d, d.dimmers[i].timer) || on >= off || off - on >= long { continue }
+        let goal = if at < on { on } else if at < off { off } else { long + on }
+        d.next = std.num.min(d.next, now + (goal - at + 255u64) / 256u64)
+    }
+    levels
+}
+
+/// What part of the time a dimmer is on, from 0 to 1.
+priv fn dimmer_part(d: Dimmers, i: u64, now: u64) -> f32 {
+    if !has_power(d) { return 0.0 }
+    if !d.dimmers[i].on { return if d.dimmers[i].idle_high { 1.0 } else { 0.0 } }
+    let (at, on, off, long) = round_of(d, i, now)
+    if !counts(d, d.dimmers[i].timer) { return if at >= on && at < off { 1.0 } else { 0.0 } }
+    if on >= off { 0.0 } else { ((off - on).to_f64() / long.to_f64()).to_f32() }
+}

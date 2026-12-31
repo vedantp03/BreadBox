@@ -1,0 +1,67 @@
+/// What to say when a program uses something that isn't there.
+namespace sketch
+
+/// Why a name that other boards or programs know doesn't work here, if it is one of those.
+fn Maker.unsupported(m: Maker, name: str) -> Option<str> {
+    if !m.mine { return .None }
+    let why = match name {
+        "LED_BUILTIN" | "RGB_BUILTIN" | "rgbLedWrite" | "neopixelWrite" => "This is the color light on the board itself, and it doesn't work yet. The light on this workbench is on pin 4."
+        "INPUT" | "INPUT_PULLUP" | "INPUT_PULLDOWN" | "analogRead" | "analogReadMilliVolts" | "touchRead" | "pulseIn" => "Buttons and sensors don't work yet, so a pin can only be an OUTPUT."
+        "attachInterrupt" | "detachInterrupt" | "noInterrupts" | "interrupts" => "Interrupts don't work yet."
+        "tone" | "noTone" => "There is no speaker on this workbench yet."
+        "ledcSetup" | "ledcAttachPin" | "ledcAttach" | "ledcWrite" | "ledcFade" => "Use analogWrite instead, with the pin and a number from 0 (off) to 255 (bright)."
+        "printf" | "sprintf" | "snprintf" | "String" | "strcmp" | "strlen" | "strcpy" | "std" => "$name doesn't work yet. Text can be printed with Serial.print, one part after the other."
+        "sin" | "cos" | "tan" | "sqrt" | "pow" | "exp" | "log" | "round" | "floor" | "ceil" | "PI" | "sinf" | "cosf" => "$name needs numbers with a decimal point, and those don't work yet."
+        "WiFi" | "WiFiClient" | "WebServer" | "HTTPClient" | "BLEDevice" | "BluetoothSerial" => "Wi-Fi and Bluetooth don't work yet."
+        "Wire" | "SPI" | "Servo" | "EEPROM" | "Preferences" | "FastLED" | "Adafruit_NeoPixel" => "Libraries such as $name don't work yet."
+        "xTaskCreate" | "vTaskDelay" | "xTaskCreatePinnedToCore" | "esp_sleep_enable_timer_wakeup" | "esp_deep_sleep_start" => "$name belongs to the chip's own system software, which isn't here. Use delay to wait."
+        "new" | "malloc" | "free" | "delete" | "nullptr" | "NULL" => "$name doesn't work yet. Lists need a fixed length, such as int steps[8]."
+        _ => return .None
+    }
+    .Some(why.clone())
+}
+
+/// What to say about a name that nothing has.
+fn Maker.unknown(m: Maker, name: str, is_function: bool) -> str {
+    let best = ""
+    let closest: u64 = 3
+    for f in m.functions { if is_function && !f.name.starts_with("__") { closer(name, f.name, mut best, mut closest) } }
+    if !is_function {
+        for v in m.shared { closer(name, v.name, mut best, mut closest) }
+        for v in m.locals { closer(name, v.name, mut best, mut closest) }
+        for w in ["true", "false", "HIGH", "LOW", "OUTPUT", "Serial"] { closer(name, w, mut best, mut closest) }
+    }
+    let what = if is_function { "There is no function called $name." } else { "Nothing here is called $name." }
+    if best.is_empty() { what } else { "$what Did you mean $best?" }
+}
+
+priv fn closer(name: str, other: str, mut best: str, mut closest: u64) {
+    let away = if std.text.ascii_lower_str(name) == std.text.ascii_lower_str(other) { 0u64 } else if is_swapped(name, other) { 1u64 } else { changes_between(name, other) }
+    // A short name with two letters changed is simply another name.
+    if away < closest && away * 3u64 <= name.len() { best = other.clone(); closest = away }
+}
+
+/// Whether two letters next to each other are the wrong way around, and nothing else.
+priv fn is_swapped(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() && a.byte(i) == b.byte(i) { i += 1u64 }
+    if i + 1u64 >= a.len() || a.byte(i) != b.byte(i + 1u64) || a.byte(i + 1u64) != b.byte(i) { return false }
+    for k in i + 2u64..a.len() { if a.byte(k) != b.byte(k) { return false } }
+    true
+}
+
+/// How many letters have to be changed, added or left out to turn `a` into `b`.
+priv fn changes_between(a: str, b: str) -> u64 {
+    let row = [i for i in 0..b.len() + 1u64]
+    for i in 0..a.len() {
+        let corner = row[0]
+        row[0] = i + 1u64
+        for k in 0..b.len() {
+            let same = corner + (if a.byte(i) == b.byte(k) { 0u64 } else { 1u64 })
+            corner = row[k + 1u64]
+            row[k + 1u64] = std.num.min(same, std.num.min(corner, row[k]) + 1u64)
+        }
+    }
+    row[b.len()]
+}

@@ -15,6 +15,7 @@ pub struct Hardware {
     pub pins: Pins = Pins {}
     pub serial: Serial = Serial {}
     priv timer: Timer = Timer {}
+    priv dimmers: Dimmers = Dimmers {}
     /// The main memory. Programs see it twice: at 0x3FC80000 for data and at 0x40380000 for code.
     priv ram: Vec<u8> = Vec.filled<u8>(RAM_BYTES, 0u8)
     priv code_ram: Vec<u8> = Vec.filled<u8>(CODE_RAM_BYTES, 0u8)
@@ -159,11 +160,29 @@ priv fn held(h: Hardware, address: u32) -> Option<u32> {
         0x6000_0000 => read_serial(h.serial, offset, h.now)
         0x6000_4000 => read_pins(h.pins, offset)
         0x6000_9000 => read_function(h.pins, offset)
+        0x6001_9000 => read_dimmers(h.dimmers, offset)
         0x6002_3000 => read_timer(h.timer, offset)
         0x6004_3000 => read_usb(h.pins, offset)
+        0x600C_0000 => match offset { 0x10 => .Some(h.dimmers.clocks_on), 0x18 => .Some(h.dimmers.resets_on), _ => .None }
         _ => .None
     }
     if known is .Some(_) { known } else { h.others.get_cloned(address) }
+}
+
+/// Puts every dimmer's level at `at` on its pins.
+priv fn switch_dimmers(mut h: Hardware, at: u64) {
+    let levels = dimmer_levels(mut h.dimmers, at)
+    set_dimmed(mut h.pins, levels, at)
+}
+
+/// How bright a light on `pin` looks while a dimmer switches it, from 0 to 1. `.None` if the program sets the pin
+/// itself.
+pub fn Hardware.dimmed(h: Hardware, pin: u64) -> Option<f32> {
+    let .Some(i) = dimmer_of(h.pins, pin) else { return .None }
+    let (reaches, turned) = routing(h.pins, pin)
+    if !reaches { return .Some(0.0) }
+    let part = dimmer_part(h.dimmers, i, h.now)
+    .Some(if turned { 1.0 - part } else { part })
 }
 
 priv fn read_register(mut h: Hardware, address: u32) -> u32 {
@@ -181,10 +200,17 @@ priv fn write_register(mut h: Hardware, address: u32, value: u32, written: u32) 
         0x6000_0000 => write_serial(mut h.serial, offset, whole, h.now)
         0x6000_4000 => write_pins(mut h.pins, offset, whole, h.now)
         0x6000_9000 => write_function(mut h.pins, offset, whole, h.now)
+        0x6001_9000 => write_dimmers(mut h.dimmers, offset, whole, h.now)
         0x6002_3000 => write_timer(mut h.timer, offset, whole, h.now)
         0x6004_3000 => write_usb(mut h.pins, offset, whole, h.now)
+        0x600C_0000 => match offset {
+            0x10 => { h.dimmers.clocks_on = whole; true }
+            0x18 => { h.dimmers.resets_on = whole; true }
+            _ => false
+        }
         _ => false
     }
+    if address & 0xFFFF_F000u32 == 0x6001_9000u32 || address & 0xFFFF_F000u32 == 0x600C_0000u32 { switch_dimmers(mut h, h.now) }
     if done { return }
     h.others.insert(address, whole)
     if turns_on_watchdog(address, whole) && watchdog_at(address) is .Some(dog) { h.watchdogs_used[dog] = true }

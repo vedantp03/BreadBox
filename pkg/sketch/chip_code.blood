@@ -1,0 +1,48 @@
+/// The chip's instructions, one 32-bit word each. Chapter "RV32I" and "M" of the RISC-V unprivileged specification.
+namespace sketch
+
+priv const ZERO: u32 = 0
+priv const RA: u32 = 1
+priv const SP: u32 = 2
+priv const T0: u32 = 5
+priv const T1: u32 = 6
+priv const T2: u32 = 7
+priv const S0: u32 = 8
+priv const A0: u32 = 10
+priv const A1: u32 = 11
+
+/// `count` bits of `x` from bit `from` up, moved to bit `to`.
+priv fn field(x: u32, from: u32, count: u32, to: u32) -> u32 { (x >> from & (1u32 << count) - 1u32) << to }
+
+priv fn op_r(funct7: u32, rs2: u32, rs1: u32, funct3: u32, rd: u32) -> u32 { funct7 << 25u32 | rs2 << 20u32 | rs1 << 15u32 | funct3 << 12u32 | rd << 7u32 | 0x33u32 }
+
+priv fn op_i(imm: u32, rs1: u32, funct3: u32, rd: u32, opcode: u32) -> u32 { field(imm, 0u32, 12u32, 20u32) | rs1 << 15u32 | funct3 << 12u32 | rd << 7u32 | opcode }
+
+priv fn add_number(rd: u32, rs1: u32, imm: u32) -> u32 { op_i(imm, rs1, 0u32, rd, 0x13u32) }
+
+priv fn copy(rd: u32, rs1: u32) -> u32 { add_number(rd, rs1, 0u32) }
+
+priv fn load_word(rd: u32, rs1: u32, imm: u32) -> u32 { op_i(imm, rs1, 2u32, rd, 0x03u32) }
+
+/// `funct3` is 0, 1 or 2 for 1, 2 or 4 bytes.
+priv fn op_store(funct3: u32, rs2: u32, rs1: u32, imm: u32) -> u32 { field(imm, 5u32, 7u32, 25u32) | rs2 << 20u32 | rs1 << 15u32 | funct3 << 12u32 | field(imm, 0u32, 5u32, 7u32) | 0x23u32 }
+
+/// `funct3` says when to go: 0 equal, 1 not equal, 7 not below.
+priv fn op_branch(funct3: u32, rs1: u32, rs2: u32, by: u32) -> u32 {
+    field(by, 12u32, 1u32, 31u32) | field(by, 5u32, 6u32, 25u32) | rs2 << 20u32 | rs1 << 15u32 | funct3 << 12u32 | field(by, 1u32, 4u32, 8u32) | field(by, 11u32, 1u32, 7u32) | 0x63u32
+}
+
+priv fn op_jump(rd: u32, by: u32) -> u32 {
+    field(by, 20u32, 1u32, 31u32) | field(by, 1u32, 10u32, 21u32) | field(by, 11u32, 1u32, 20u32) | field(by, 12u32, 8u32, 12u32) | rd << 7u32 | 0x6Fu32
+}
+
+/// Puts the upper 20 bits of a number in `rd`.
+priv fn op_upper(rd: u32, upper: u32) -> u32 { upper << 12u32 | rd << 7u32 | 0x37u32 }
+
+/// A number as its upper 20 bits, and the lower 12 to add to them. The lower ones count as negative when their
+/// first bit is set, so the upper ones make up for it.
+@overflow(wrap) priv fn halves(value: u32) -> (u32, u32) { ((value + 0x800u32) >> 12u32, value & 0xFFFu32) }
+
+priv const RETURN: u32 = 0x0000_8067
+/// Sets where the chip goes when a program does something impossible, from t0.
+priv const SET_TRAPS: u32 = 0x3052_9073

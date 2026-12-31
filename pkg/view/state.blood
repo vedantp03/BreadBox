@@ -12,10 +12,48 @@ pub enum Run {
     Stopped
 }
 
+/// A piece of a message. `place` is what a link shows, counted among the places on the workbench.
+pub struct Piece { pub text: str, pub place: Option<u64> = .None }
+
+@derive(Copy, Eq)
+pub enum Who { Person, Guide }
+
+/// How far a program that Claude writes has got.
+@derive(Copy, Eq)
+pub enum Stage {
+    Writing
+    /// It had a mistake, and Claude is at it again.
+    Mending
+    Ready
+    /// It can't be built, and Claude has given up on it.
+    Broken
+    /// The answer was stopped before the program was whole.
+    CutOff
+}
+
+/// A program that came with an answer.
+pub struct Made { pub name: str = "", pub code: str = "", pub stage: Stage = .Writing }
+
+pub struct Said { pub who: Who, pub pieces: Vec<Piece>, pub made: Option<Made> = .None }
+
+/// What the right side shows below the program's messages.
+@derive(Copy, Eq)
+pub enum Tab { Chat, Code }
+
+/// Why the program can't be built, and on which line.
+pub struct Mistake { pub line: u64, pub why: str }
+
 /// Everything the window shows.
 pub struct State {
-    /// The name of the program's file.
+    /// What the program is called.
     pub program: str = ""
+    pub tab: Tab = .Chat
+    /// The program's text, and the text of the one on the chip, even once that has crashed. There is none if only a
+    /// finished file is there.
+    pub code: Draft = Draft {}
+    pub running: str = ""
+    pub has_code: bool = false
+    pub mistake: Option<Mistake> = .None
     pub run: Run = .Paused
     /// How bright the light looks, from 0 to 1.
     pub light: f32 = 0.0
@@ -29,9 +67,24 @@ pub struct State {
     pub scene: Option<ui.ImageId> = .None
     /// Whether the workbench was turned or zoomed, so there is a first view to go back to.
     pub moved: bool = false
+    /// The place that is marked, and which one it is.
+    pub marker: Option<Marker> = .None
+    pub shown: Option<u64> = .None
+    /// What was said, oldest first.
+    pub talk: Vec<Said> = []
+    /// What is in the field.
+    pub question: str = ""
+    /// Whether Claude is still at the last question.
+    pub answering: bool = false
+    /// Why there is no answer, or "".
+    pub trouble: str = ""
+    /// Whether Claude Code is installed.
+    pub has_claude: bool = true
+    /// How far the conversation is scrolled from its start, or `.None` to stay at the end.
+    pub scroll: Option<f32> = .None
 }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Msg {
     /// Time went by.
     Tick
@@ -47,4 +100,34 @@ pub enum Msg {
     Zoom { by: f32, x: f32, y: f32 }
     /// Back to the first view.
     Home
+    /// The pointer lets go at `(x, y)` on the stage. It was a click if it hadn't turned the workbench.
+    Release { x: f32, y: f32 }
+    /// Go to a place and mark it.
+    Show { place: u64 }
+    /// Go to a step of the walk that shows a beginner around.
+    Walk { step: u64 }
+    /// Point at nothing any more.
+    Close
+    Type { text: str }
+    /// Ask what is in the field, or one of the questions to start with.
+    Ask
+    AskStarter { index: u64 }
+    /// Stop answering.
+    Hush
+    Open { tab: Tab }
+    /// Change the program's text.
+    Write { change: Change }
+    /// Put what is on the clipboard in it.
+    Paste
+    /// Build the program and start it.
+    Run
+    /// Go back to the program BreadBox begins with.
+    Example
+    /// Ask Claude about the mistake.
+    Fix
+    /// Run the program that came with a message once more.
+    RunMade { message: u64 }
+    /// Start a new conversation.
+    Forget
+    Scroll { to: Option<f32> }
 }

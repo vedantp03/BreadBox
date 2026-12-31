@@ -1,0 +1,110 @@
+/// Runs Claude Code in the background and talks to it. It gets no tools and none of the user's settings, so all it
+/// can do is answer.
+namespace guide
+
+/// A conversation. The program keeps running between questions, so it remembers the earlier ones.
+pub linear struct Claude {
+    priv child: std.sys.IoChild
+    /// What has come of a line that isn't complete yet.
+    priv line: std.bytes.Bytes
+    /// The end of what the program complained about.
+    priv complaint: std.bytes.Bytes
+    priv ended: bool
+}
+
+pub struct NotStarted { pub why: str }
+
+/// How much of the end of a complaint is kept.
+priv const LONGEST_COMPLAINT: u64 = 4_000
+
+/// Starts the program at `path`. `rules` tells it what it is there for.
+pub fn Claude.start(path: str, rules: str) -> Claude needs { std.sys.Env, std.sys.Process } fails { NotStarted } {
+    // Some installations are scripts that look for their own helpers beside them.
+    let folder = std.path.parent(path) catch { NotFound { .. } => "/" }
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args = [
+        "PATH=$folder:${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", path.clone(), "-p"
+        "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose"
+        "--restricted", "--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--no-session-persistence"
+        "--system-prompt", rules.clone()
+    ]
+    // Not in a folder that could have instructions of its own.
+    cmd.cwd = "/"
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { kind, .. } => fail NotStarted { why: "Claude Code couldn't start: ${kind.message()}." } }
+    Claude { child: move child, line: std.bytes.Bytes.new(), complaint: std.bytes.Bytes.new(), ended: false }
+}
+
+/// Sends a question. If the program is gone, `listen` says so.
+pub fn Claude.ask(mut c: Claude, question: str) { c.send("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${quoted(question)}}}\n") }
+
+/// Asks it to stop answering. `listen` reports `.Finished` once it has, and the conversation goes on.
+pub fn Claude.interrupt(mut c: Claude) { c.send("{\"type\":\"control_request\",\"request_id\":\"stop\",\"request\":{\"subtype\":\"interrupt\"}}\n") }
+
+priv fn Claude.send(mut c: Claude, line: str) {
+    // It only fails when the program is gone, and then its output ends too, which `listen` notices.
+    c.child.write_all(line) catch { std.sys.IoError { .. } => return }
+}
+
+priv fn quoted(text: str) -> str { std.json.Value.encode(.Str { value: text.clone() }) }
+
+/// What has come since the last call. Never waits.
+pub fn Claude.listen(mut c: Claude) -> Vec<Event> {
+    let events: Vec<Event> = []
+    if c.ended { return events }
+    let news = std.bytes.Bytes.new()
+    loop {
+        let n = c.child.read_stdout_within(mut news, 0u64) catch { std.sys.IoError { kind, .. } => {
+            // Nothing more for now.
+            if kind == .TimedOut { break }
+            0u64
+        } }
+        if n == 0u64 { c.ended = true; break }
+    }
+    loop {
+        // Its complaints are only worth something if it stops, so there being none for now is fine.
+        let n = c.child.read_stderr_within(mut c.complaint, 0u64) catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0u64 { break }
+    }
+    if c.complaint.len() > LONGEST_COMPLAINT {
+        let end = std.bytes.Bytes.new()
+        end.push_bytes(c.complaint.view_of()[c.complaint.len() - LONGEST_COMPLAINT..])
+        c.complaint = move end
+    }
+    for byte in news.view_of() {
+        if byte != '\n' { c.line.push_byte(byte); continue }
+        if read_event(std.text.from_utf8_lossy(c.line.view_of())) is .Some(e) { events.push(e) }
+        c.line.clear()
+    }
+    if c.ended { events.push(.Failed { why: last_words(c.complaint) }) }
+    events
+}
+
+/// Whether the program is gone, so that a new one has to be started.
+pub fn Claude.has_ended(c: Claude) -> bool { c.ended }
+
+priv fn last_words(complaint: std.bytes.Bytes) -> str {
+    let last = ""
+    for line in std.text.from_utf8_lossy(complaint.view_of()).lines() { if !line.trim().is_empty() { last = line.trim().clone() } }
+    if last.contains("unknown option") { return "This version of Claude Code is too old. Update it, and then ask again." }
+    if last.is_empty() { "Claude Code stopped. Ask again to start it." } else { "Claude Code stopped: $last" }
+}
+
+pub fn Claude.stop(move c: Claude) needs { std.sys.Process } {
+    let Claude { child, .. } = move c
+    child.abort()
+}
+
+/// Where Claude Code is installed. An app that was opened from the Finder gets a short `PATH`, so the usual places
+/// are looked at too.
+pub fn find_claude() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let folders = [f.clone() for f in (std.sys.Env.var("PATH") ?? "").split(":") if f.starts_with("/")]
+    if std.sys.Env.var("HOME") is .Some(home) { for f in [".local/bin", ".claude/local", ".npm-global/bin", ".bun/bin"] { folders.push(std.path.join(home, f)) } }
+    folders.push("/opt/homebrew/bin")
+    folders.push("/usr/local/bin")
+    for f in folders {
+        let path = std.path.join(f, "claude")
+        if std.sys.Fs.exists(path) ?? false { return .Some(path) }
+    }
+    .None
+}

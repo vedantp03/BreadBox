@@ -53,3 +53,14 @@ test "a crash is told in words, with the address and value after it" {
         }
     }
 }
+
+test "headless builds a program in text form, and says where its mistake is" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("good.ino", std.bytes.of_str("void setup() { Serial.begin(115200); Serial.println(6 * 7); } void loop() { }"))?
+        std.sys.Fs.write("bad.ino", std.bytes.of_str("void setup() { }\nvoid loop() { delay(5) }"))?
+        assert run(["good.ino", "0.1"]) == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("  serial  42\n")
+        assert run(["bad.ino", "0.1"]) == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("bad.ino:2: A ; is missing")
+    }
+}

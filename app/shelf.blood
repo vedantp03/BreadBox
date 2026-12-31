@@ -1,0 +1,33 @@
+/// Keeps the program from one time to the next. A file the person opened is never changed.
+namespace app
+
+struct Shelf {
+    /// `.None` if there is no home folder to keep anything in.
+    path: Option<str> = .None
+    /// The text it began with or that was kept last. Only something else is worth writing.
+    last: str = ""
+}
+
+fn Shelf.new() -> Shelf needs { std.sys.Env } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return Shelf {} }
+    Shelf { path: .Some(std.path.join(home, "Library/Application Support/BreadBox/program.ino")) }
+}
+
+/// The program from last time, if there is one.
+fn Shelf.program(s: Shelf) -> Option<str> needs { std.sys.Fs } {
+    let .Some(path) = s.path else { return .None }
+    let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    let text = std.text.from_utf8_lossy(file)
+    if text.trim().is_empty() { .None } else { .Some(text) }
+}
+
+/// Without room to write, BreadBox only begins with an older program the next time. An empty editor isn't worth
+/// losing the old one for.
+fn Shelf.keep(mut s: Shelf, code: str) needs { std.sys.Fs } {
+    let .Some(path) = s.path else { return }
+    if code == s.last || code.trim().is_empty() { return }
+    let folder = std.path.parent(path) catch { NotFound { .. } => return }
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return }
+    std.sys.Fs.write_atomic(path, code) catch { std.sys.IoError { .. } => return }
+    s.last = code.clone()
+}

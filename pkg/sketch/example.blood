@@ -1,0 +1,23 @@
+namespace sketch
+
+/// The program BreadBox begins with.
+pub const EXAMPLE: str = r#"// Blink
+// The light is on pin 4 of the board.
+const int LIGHT = 4;
+
+// This part runs once, at the start.
+void setup() {
+  pinMode(LIGHT, OUTPUT);
+  Serial.begin(115200);
+}
+
+// This part runs over and over.
+void loop() {
+  digitalWrite(LIGHT, HIGH);
+  Serial.println("on");
+  delay(500);  // half a second
+  digitalWrite(LIGHT, LOW);
+  Serial.println("off");
+  delay(500);
+}
+"#

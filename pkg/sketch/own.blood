@@ -1,0 +1,205 @@
+/// The functions a program can use without writing them, in the language they are built from.
+///
+/// They work the chip the way its own documents describe, so nothing in here is special to BreadBox. Addresses and
+/// bits come from Espressif's headers for the chip, in ESP-IDF under `components/soc/esp32c3/register/soc`.
+namespace sketch
+
+priv const OWN_PROGRAM: str = r#"
+// Watchdogs restart the chip when a program stops checking in. Each has a key that unlocks it.
+void __start() {
+  __write(0x600080A8, 0x50D83AA1);
+  __write(0x60008090, 0);
+  __write(0x600080A8, 0);
+  __write(0x600080B0, 0x8F1D312A);
+  __write(0x600080AC, __read(0x600080AC) | 0x80000000);
+  __write(0x600080B0, 0);
+  __write(0x6001F064, 0x50D83AA1);
+  __write(0x6001F048, 0);
+  __write(0x6001F064, 0);
+}
+
+// The system timer counts 16 times each microsecond, whatever the processor does.
+unsigned __ticks() {
+  __write(0x60023004, 0x40000000);
+  while (!(__read(0x60023004) & 0x20000000)) { }
+  return __read(0x60023044);
+}
+
+unsigned micros() {
+  unsigned low = __ticks();
+  return __read(0x60023040) << 28 | low >> 4;
+}
+
+// The whole count divided by 16000, sixteen bits at a time, because it needs more than 32.
+unsigned millis() {
+  unsigned low = __ticks();
+  unsigned high = __read(0x60023040);
+  low = high << 25 | low >> 7;
+  high = high >> 7;
+  unsigned rest = high % 125;
+  rest = rest << 16 | low >> 16;
+  unsigned result = rest / 125 << 16;
+  rest = rest % 125 << 16 | low & 0xFFFF;
+  return result | rest / 125;
+}
+
+// Each step is timed from the one before, so small delays never add up.
+void delay(unsigned ms) {
+  unsigned next = __ticks();
+  while (ms > 0) {
+    next += 16000;
+    while ((int)(__ticks() - next) < 0) { }
+    ms--;
+  }
+}
+
+void delayMicroseconds(unsigned us) {
+  unsigned start = __ticks();
+  while (us > 100000000) {
+    while (__ticks() - start < 1600000000) { }
+    start += 1600000000;
+    us -= 100000000;
+  }
+  while (__ticks() - start < us * 16) { }
+}
+
+void yield() { }
+
+// Which dimmer each pin has, counted from 1, and whether the pin follows it at the moment.
+byte __dimmer[22];
+bool __is_dimmed[22];
+int __dimmers = 0;
+
+// Connects a pin to the outside. A program may also read what it puts on the pin itself.
+void __connect(int pin) {
+  unsigned mux = 0x60009004 + 4 * pin;
+  __write(mux, __read(mux) & ~0x7000 | 0x1200);
+}
+
+void pinMode(int pin, int mode) {
+  if (pin < 0 || pin > 21) return;
+  __connect(pin);
+  __write(0x60004554 + 4 * pin, 128);
+  __is_dimmed[pin] = false;
+  if (mode == OUTPUT) __write(0x60004024, 1u << pin);
+  else __write(0x60004028, 1u << pin);
+}
+
+void digitalWrite(int pin, int level) {
+  if (pin < 0 || pin > 21) return;
+  if (level) __write(0x60004008, 1u << pin);
+  else __write(0x6000400C, 1u << pin);
+  if (__is_dimmed[pin]) {
+    __write(0x60004554 + 4 * pin, 128);
+    __is_dimmed[pin] = false;
+  }
+}
+
+int digitalRead(int pin) {
+  if (pin < 0 || pin > 21) return 0;
+  return __read(0x6000403C) >> pin & 1;
+}
+
+// The LED controller switches a pin on and off a thousand times a second. How long it is on each time is how
+// bright a light looks. There are six of them.
+void analogWrite(int pin, int value) {
+  if (pin < 0 || pin > 21) return;
+  if (value < 0) value = 0;
+  // All the way up has no gap at all.
+  if (value >= 255) value = 256;
+  if (__dimmer[pin] == 0) {
+    if (__dimmers == 6) return;
+    if (__dimmers == 0) {
+      __write(0x600C0010, __read(0x600C0010) | 0x800);
+      __write(0x600C0018, __read(0x600C0018) & ~0x800);
+      __write(0x600190D0, 0x80000003);
+      // 256 steps, and the 40 MHz crystal divided by 156.25, which makes 1000 rounds a second.
+      __write(0x600190A0, 40000 << 4 | 8);
+      __write(0x600190A0, 1 << 25 | 40000 << 4 | 8);
+    }
+    __dimmers++;
+    __dimmer[pin] = __dimmers;
+  }
+  int which = __dimmer[pin] - 1;
+  unsigned at = 0x60019000 + 20 * which;
+  __write(at + 4, 0);
+  __write(at + 8, value << 4);
+  __write(at + 12, 0xC0100400);
+  __write(at, 0x14);
+  if (!__is_dimmed[pin]) {
+    __connect(pin);
+    __write(0x60004554 + 4 * pin, 45 + which);
+    __write(0x60004024, 1u << pin);
+    __is_dimmed[pin] = true;
+  }
+}
+
+int abs(int x) { return x < 0 ? -x : x; }
+int min(int a, int b) { return a < b ? a : b; }
+int max(int a, int b) { return a > b ? a : b; }
+int constrain(int x, int low, int high) { return x < low ? low : x > high ? high : x; }
+
+// The same if at least one of the values is unsigned.
+unsigned __min(unsigned a, unsigned b) { return a < b ? a : b; }
+unsigned __max(unsigned a, unsigned b) { return a > b ? a : b; }
+unsigned __constrain(int x, int low, int high, bool low_unsigned, bool high_unsigned) {
+  if (low_unsigned ? (unsigned)x < (unsigned)low : x < low) return low;
+  if (high_unsigned ? (unsigned)x > (unsigned)high : x > high) return high;
+  return x;
+}
+
+int map(int x, int from_low, int from_high, int to_low, int to_high) {
+  if (from_low == from_high) return -1;
+  return (x - from_low) * (to_high - to_low) / (from_high - from_low) + to_low;
+}
+
+unsigned __seed = 2463534242;
+
+void randomSeed(unsigned seed) { __seed = seed == 0 ? 1 : seed; }
+
+// Marsaglia's xorshift generator.
+int random(int most) {
+  __seed ^= __seed << 13;
+  __seed ^= __seed >> 17;
+  __seed ^= __seed << 5;
+  return most <= 0 ? 0 : __seed % (unsigned)most;
+}
+
+int random(int least, int most) { return least >= most ? least : least + random(most - least); }
+
+void __send(char c) {
+  while ((__read(0x6000001C) >> 16 & 0x3FF) >= 126) { }
+  __write(0x60000000, c);
+}
+
+void __line() { __send(13); __send(10); }
+
+void __text(const char* text) {
+  for (int i = 0; text[i] != 0; i++) __send(text[i]);
+}
+
+void __unsigned(unsigned value, unsigned base) {
+  char digits[32];
+  int count = 0;
+  if (base < 2 || base > 36) base = 10;
+  do {
+    unsigned digit = value % base;
+    digits[count] = digit < 10 ? '0' + digit : 'A' + digit - 10;
+    count++;
+    value /= base;
+  } while (value > 0);
+  while (count > 0) {
+    count--;
+    __send(digits[count]);
+  }
+}
+
+// As on Arduino, only base 10 has a sign.
+void __number(int value, unsigned base) {
+  if (base == 10 && value < 0) {
+    __send('-');
+    value = -value;
+  }
+  __unsigned(value, base);
+}
+"#

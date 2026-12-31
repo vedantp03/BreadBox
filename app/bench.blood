@@ -16,6 +16,8 @@ priv const LONGEST_LINE: u64 = 400
 struct Bench {
     ui: view.State = view.State {}
     chip: Option<c3.Chip> = .None
+    /// The program as it is in the chip's flash.
+    priv file: Vec<u8> = []
     /// When the chip was last moved on, on the Mac's clock.
     at_ns: u64 = 0
     /// What the program has sent of a line it hasn't ended. The last line on screen shows it.
@@ -24,9 +26,60 @@ struct Bench {
     priv pace: f64 = 1.0
 }
 
+/// Longer names don't fit beside the buttons.
+priv const LONGEST_NAME: u64 = 40
+
+/// What a program is called: its first comment, if it begins with one.
+fn name_of(code: str) -> str {
+    let first = code.trim()
+    if !first.starts_with("//") { return "My program" }
+    let line_end = std.text.find(first, "\n") catch { std.NotFound => first.len() }
+    let name = first[2u64..line_end].trim()
+    if name.is_empty() { return "My program" }
+    let end: u64 = 0
+    let count: u64 = 0
+    while end < name.len() && count < LONGEST_NAME { end = ui.next_utf8_cluster(name, end, name.len()); count += 1u64 }
+    if end < name.len() { "${name[..end].trim()}..." } else { name.clone() }
+}
+
+/// Builds the program in the editor and starts it. If it can't be built, the one that is running goes on, and the
+/// window says what is wrong.
+fn build(mut b: Bench, now_ns: u64) -> bool {
+    let code = b.ui.code.value.clone()
+    let file = sketch.build(code) catch { sketch.Mistake { line, why } => {
+        b.ui.mistake = .Some(view.Mistake { line, why })
+        b.ui.code.go_to_line(line)
+        b.ui.has_code = true
+        if b.file.is_empty() {
+            // As when it was closed in the middle of a change.
+            clear(mut b)
+            b.ui.program = name_of(code)
+            b.ui.problem = "This program has a mistake in it. The code on the right shows where."
+        }
+        return false
+    } }
+    b.ui.mistake = .None
+    b.ui.has_code = true
+    b.ui.program = name_of(code)
+    b.ui.running = code
+    start(mut b, file, now_ns)
+    true
+}
+
+/// Whether the program is a finished file: the one on the chip or, without one, the one that was asked for.
+fn Bench.is_file(b: Bench) -> bool { if b.file.is_empty() { !b.ui.has_code } else { b.ui.running.is_empty() } }
+
+/// Starts the program from the beginning.
+fn restart(mut b: Bench, now_ns: u64) {
+    if b.file.is_empty() { let _ = build(mut b, now_ns); return }
+    let file = std.mem.take(mut b.file)
+    start(mut b, file, now_ns)
+}
+
 /// Puts `program` on a new chip and starts it.
 fn start(mut b: Bench, program: [u8], now_ns: u64) {
     clear(mut b)
+    b.file = program.to_vec()
     b.chip = .Some(c3.Chip.start(program) catch { bad => {
         b.ui.problem = "${b.ui.program} can't run: ${bad.explain()}."
         return
@@ -35,12 +88,16 @@ fn start(mut b: Bench, program: [u8], now_ns: u64) {
     b.at_ns = now_ns
 }
 
-/// Empties the bench: no chip, nothing printed, the light off. It stays turned the way it is.
+/// Empties the bench: no chip, nothing printed, the light off. What was said and how it is turned stay.
 fn clear(mut b: Bench) {
     b.chip = .None
     b.unfinished.clear()
     b.pace = 1.0
-    b.ui = view.State { program: b.ui.program.clone(), run: .Stopped, scene: b.ui.scene, moved: b.ui.moved }
+    b.ui.run = .Stopped
+    b.ui.light = 0.0
+    b.ui.tenths = 0
+    b.ui.lines.clear()
+    b.ui.problem = ""
 }
 
 fn pause(mut b: Bench) { if b.ui.run is .Running { .. } { b.ui.run = .Paused } }
@@ -70,18 +127,20 @@ priv fn move_on(mut s: view.State, mut unfinished: std.bytes.Bytes, mut chip: c3
     if ticks == 0u64 { return }
     let from = chip.hardware.now
     let bright = chip.hardware.pins.high_time(LIGHT_PIN, from)
-    let stopped = false
-    while !stopped && chip.hardware.now < from + ticks { stopped = chip.run(from + ticks) == .Stopped }
+    while chip.run(from + ticks) is .PinChanged { .. } {}
     s.tenths = tenths(chip.hardware.now)
     listen(mut s, mut unfinished, chip.hardware.serial.take().view_of())
     // A light that blinks too fast to see looks dimmer instead.
     let now = chip.hardware.now
     if now > from { s.light = ((chip.hardware.pins.high_time(LIGHT_PIN, now) - bright).to_f64() / (now - from).to_f64()).to_f32() }
-    if chip.crash is .Some(trap) {
-        s.run = .Stopped
-        s.problem = crash_sentence(trap)
+    // A frame isn't a whole number of a dimmer's rounds, so counting would make a steady light tremble.
+    if chip.hardware.dimmed(LIGHT_PIN) is .Some(part) { s.light = part } else if chip.crash is .Some(_) {
         // From here on the pin stays as it is.
         s.light = if chip.hardware.pins.is_high(LIGHT_PIN) { 1.0 } else { 0.0 }
+    }
+    if chip.crash is .Some(trap) {
+        s.run = .Stopped
+        s.problem = if s.running.is_empty() { crash_sentence(trap) } else { own_crash(chip) }
     }
 }
 
@@ -117,6 +176,13 @@ fn crash_sentence(t: rv32.Trap) -> str {
         .EnvironmentCall => "it asked for an operating system at ${hex(t.at)}"
     }
     "The program crashed: $did."
+}
+
+/// The same for a program that was written here. Its author has never seen an address, and nearly everything
+/// that gets past the compiler is one of two mistakes.
+fn own_crash(chip: c3.Chip) -> str {
+    if chip.stack_ran_out() { return "The program crashed. A function probably calls itself and never stops." }
+    "The program crashed. It probably went past the end of a list."
 }
 
 fn hex(x: u32) -> str {

@@ -1,0 +1,542 @@
+/// Statements: what a program does, one after the other, and the variables it makes on the way.
+namespace sketch
+
+priv const TYPE_WORDS: [str; 22] = [
+    "void", "bool", "boolean", "char", "byte", "int", "unsigned", "signed", "long", "short", "word", "const", "static", "volatile"
+    "uint8_t", "int8_t", "uint16_t", "int16_t", "uint32_t", "int32_t", "size_t", "constexpr"
+]
+priv const NOT_YET_TYPES: [str; 9] = ["float", "double", "String", "auto", "struct", "class", "uint64_t", "int64_t", "typedef"]
+priv const OTHER_WORDS: [str; 16] = ["if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "return", "enum", "goto", "true", "false", "Serial"]
+
+fn Maker.is_type_at(m: Maker, at: u64) -> bool {
+    if m.words[at].kind != .Name { return false }
+    let text = m.words[at].text
+    for w in TYPE_WORDS { if text == w { return true } }
+    for w in NOT_YET_TYPES { if text == w { return true } }
+    for k in m.kinds { if text == k { return true } }
+    false
+}
+
+/// What was said about a kind of value besides the kind itself.
+@derive(Copy)
+struct Extra { fixed: bool = false, stays: bool = false }
+
+/// The kind of value that was read, or `many` of them.
+fn type_of(base: Base, many: bool, extra: Extra) -> Type { Type { base, many, fixed_inside: many && extra.fixed } }
+
+/// Reads a kind of value, such as `const unsigned long`.
+fn Maker.type_here(mut m: Maker) -> (Base, Extra) fails { Mistake } {
+    let extra = Extra {}
+    let base: Option<Base> = .None
+    let unsigned = false
+    let signed = false
+    let longs: u64 = 0
+    let is_short = false
+    while m.is_type_at(m.at) {
+        let line = m.line()
+        let text = m.words[m.at].text.clone()
+        m.at += 1u64
+        let found: Option<Base> = match text {
+            "const" | "constexpr" => { extra.fixed = true; continue }
+            "static" => { extra.stays = true; continue }
+            "volatile" => continue
+            "signed" => { signed = true; continue }
+            "unsigned" => { unsigned = true; continue }
+            "long" => { longs += 1u64; continue }
+            "short" => { is_short = true; continue }
+            "void" => .Some(.Void)
+            "bool" | "boolean" => .Some(.Bool)
+            "char" => .Some(.Char)
+            "byte" | "uint8_t" => .Some(.Byte)
+            "int8_t" => .Some(.Tiny)
+            "int16_t" => .Some(.Short)
+            "uint16_t" => .Some(.UShort)
+            "word" | "uint32_t" | "size_t" => .Some(.Unsigned)
+            "int" | "int32_t" => .Some(.Int)
+            "float" | "double" => fail Mistake { line, why: "Numbers with a decimal point don't work yet, so there is no $text. Use int and whole numbers." }
+            "String" => fail Mistake { line, why: "String doesn't work yet. Use const char* for text that stays the same." }
+            "auto" => fail Mistake { line, why: "auto doesn't work yet. Say which kind of value it is, such as int." }
+            "struct" | "class" | "typedef" => fail Mistake { line, why: "Kinds of values of your own don't work yet, only enum does." }
+            "uint64_t" | "int64_t" => fail Mistake { line, why: "$text is larger than what works yet. Use unsigned long." }
+            // An enum is a number with names.
+            _ => .Some(.Int)
+        }
+        if base is .Some(_) { fail Mistake { line, why: "There are two kinds of value here, and a variable has only one." } }
+        base = found
+    }
+    if longs > 1u64 { fail Mistake { line: m.line_before(), why: NO_LONG_LONG.clone() } }
+    let plain = base ?? .Int
+    if is_short { plain = .Short }
+    if signed && plain == .Char { plain = .Tiny }
+    if unsigned { plain = match plain { .Char | .Tiny => .Byte, .Short => .UShort, .Int => .Unsigned, _ => plain } }
+    (plain, extra)
+}
+
+/// The name of something new.
+fn Maker.new_name(mut m: Maker) -> str fails { Mistake } {
+    let w = m.words[m.at]
+    if w.kind != .Name { fail Mistake { line: m.line_before(), why: "A name is missing after ${m.shown_before()}." } }
+    for o in OTHER_WORDS { if w.text == o { fail Mistake { line: w.line, why: "$o means something already, so it can't be a name." } } }
+    if m.is_type_at(m.at) { fail Mistake { line: w.line, why: "${w.text} is a kind of value, so it can't be a name." } }
+    m.at += 1u64
+    m.words[m.at - 1u64].text.clone()
+}
+
+/// `{ ... }`, with its own variables.
+fn Maker.block(mut m: Maker) fails { Mistake } {
+    let opened = m.line()
+    m.need("{")?
+    let (outer, frame, count) = (m.outer, m.frame, m.locals.len())
+    m.outer = count
+    while !m.is_mark("}") {
+        if m.is_end() { fail Mistake { line: opened, why: "The { on this line is never closed with a }." } }
+        m.step()?
+    }
+    m.at += 1u64
+    m.locals.truncate(count)
+    m.outer = outer
+    m.frame = frame
+}
+
+/// One statement.
+priv fn Maker.step(mut m: Maker) fails { Mistake } {
+    m.deeper()?
+    m.step_inside()?
+    m.depth -= 1u64
+}
+
+priv fn Maker.step_inside(mut m: Maker) fails { Mistake } {
+    let line = m.line()
+    if m.is_mark("{") { m.block()?; return }
+    if m.take(";") { return }
+    if m.words[m.at].kind != .Name { m.plain_step()?; return }
+    let word = m.words[m.at].text.clone()
+    match word {
+        "if" => m.if_step()?
+        "while" => m.while_step()?
+        "do" => m.do_step()?
+        "for" => m.for_step()?
+        "switch" => m.switch_step()?
+        "break" => {
+            m.at += 1u64
+            if m.loops.is_empty() { fail Mistake { line, why: "break only works inside a loop or a switch." } }
+            let jump = m.put_jump()
+            let last = m.loops.len() - 1u64
+            m.loops[last].breaks.push(jump)
+            m.need(";")?
+        }
+        "continue" => {
+            m.at += 1u64
+            let to: Option<u64> = .None
+            for i in 0..m.loops.len() { if !m.loops[i].is_switch { to = .Some(i) } }
+            let .Some(i) = to else { fail Mistake { line, why: "continue only works inside a loop." } }
+            let jump = m.put_jump()
+            m.loops[i].continues.push(jump)
+            m.need(";")?
+        }
+        "return" => {
+            m.at += 1u64
+            if m.gives == NO_TYPE {
+                if !m.is_mark(";") { fail Mistake { line, why: "This function is void, so it gives nothing back. Write only return; here." } }
+            } else {
+                if m.is_mark(";") { fail Mistake { line, why: "This function has to give a value back, so return needs one after it." } }
+                let v = m.value_to_cut()?
+                m.fetch_as(v, m.gives)?
+            }
+            let jump = m.put_jump()
+            m.returns.push(jump)
+            m.need(";")?
+        }
+        "else" => fail Mistake { line, why: "This else has no if before it. Maybe there is a ; or a } too many above." }
+        "case" | "default" => fail Mistake { line, why: "$word only works inside a switch." }
+        "goto" => fail Mistake { line, why: "goto doesn't work here. Use a loop." }
+        "enum" => fail Mistake { line, why: "An enum has to be at the top of the program, outside of any function." }
+        _ => if m.is_type_at(m.at) { m.variables(false)?; m.need(";")? } else { m.plain_step()? }
+    }
+}
+
+/// A calculation or a call on its own line.
+priv fn Maker.plain_step(mut m: Maker) fails { Mistake } {
+    let _ = m.value()?
+    m.need(";")?
+}
+
+/// `( test )`. Gives the jump that is taken when it isn't true.
+priv fn Maker.condition(mut m: Maker) -> u64 fails { Mistake } {
+    m.need("(")?
+    let start = m.at
+    let v = m.value()?
+    if m.assigned == .Some(start) { fail Mistake { line: m.words[start].line, why: "A single = puts a value into a variable. To compare two values, use ==." } }
+    m.need(")")?
+    m.fetch_as(v, BOOL)?
+    m.put_jump_unless()
+}
+
+priv fn Maker.if_step(mut m: Maker) fails { Mistake } {
+    m.at += 1u64
+    let to_else = m.condition()?
+    if m.is_mark(";") { fail Mistake { line: m.line_before(), why: "The ; right after the brackets ends this if, so it would do nothing. Take the ; away." } }
+    m.step()?
+    if !m.is_name("else") { m.land(to_else); return }
+    m.at += 1u64
+    let to_end = m.put_jump()
+    m.land(to_else)
+    m.step()?
+    m.land(to_end)
+}
+
+priv fn Maker.open_loop(mut m: Maker, is_switch: bool) { m.loops.push(Loop { is_switch }) }
+
+/// Ends a loop. `again` is where `continue` goes.
+priv fn Maker.close_loop(mut m: Maker, again: u64) {
+    let done = m.loops[m.loops.len() - 1u64].breaks.clone()
+    let more = m.loops[m.loops.len() - 1u64].continues.clone()
+    m.loops.truncate(m.loops.len() - 1u64)
+    for jump in done { m.land(jump) }
+    for jump in more { m.point(jump, again) }
+}
+
+priv fn Maker.while_step(mut m: Maker) fails { Mistake } {
+    m.at += 1u64
+    let again = m.code.len()
+    let to_end = m.condition()?
+    m.open_loop(false)
+    m.step()?
+    m.jump_back(again)
+    m.land(to_end)
+    m.close_loop(again)
+}
+
+priv fn Maker.do_step(mut m: Maker) fails { Mistake } {
+    m.at += 1u64
+    let start = m.code.len()
+    m.open_loop(false)
+    m.step()?
+    if !m.is_name("while") { fail Mistake { line: m.line_before(), why: "A do needs a while at its end." } }
+    m.at += 1u64
+    let again = m.code.len()
+    let to_end = m.condition()?
+    m.jump_back(start)
+    m.land(to_end)
+    m.close_loop(again)
+    m.need(";")?
+}
+
+priv fn Maker.for_step(mut m: Maker) fails { Mistake } {
+    m.at += 1u64
+    m.need("(")?
+    m.check_for_parts()?
+    let (outer, frame, count) = (m.outer, m.frame, m.locals.len())
+    m.outer = count
+    if m.is_type_at(m.at) { m.variables(false)? } else if !m.is_mark(";") { m.values()? }
+    m.need(";")?
+    let test_at = m.code.len()
+    let to_end: Option<u64> = .None
+    if !m.is_mark(";") {
+        let start = m.at
+        let v = m.value()?
+        if m.assigned == .Some(start) { fail Mistake { line: m.words[start].line, why: "A single = puts a value into a variable. To compare two values, use ==." } }
+        m.fetch_as(v, BOOL)?
+        to_end = .Some(m.put_jump_unless())
+    }
+    m.need(";")?
+    let to_body = m.put_jump()
+    let again = m.code.len()
+    if !m.is_mark(")") { m.values()? }
+    m.need(")")?
+    m.jump_back(test_at)
+    m.land(to_body)
+    m.open_loop(false)
+    m.step()?
+    m.jump_back(again)
+    if to_end is .Some(jump) { m.land(jump) }
+    m.close_loop(again)
+    m.locals.truncate(count)
+    m.outer = outer
+    m.frame = frame
+}
+
+/// Counts the semicolons in the brackets of a `for` first, because a comma in place of one makes the rest look wrong.
+priv fn Maker.check_for_parts(m: Maker) fails { Mistake } {
+    let i = m.at
+    let depth: u64 = 0
+    let found: u64 = 0
+    // All brackets are known to be closed.
+    while m.words[i].kind != .End {
+        if m.words[i].kind == .Mark {
+            match m.words[i].text {
+                "(" | "[" | "{" => depth += 1u64
+                ")" if depth == 0u64 => break
+                ")" | "]" | "}" => depth -= 1u64
+                ";" => found += 1u64
+                _ => {}
+            }
+        }
+        i += 1u64
+    }
+    if found != 2u64 { fail Mistake { line: m.line_before(), why: "A for needs three parts with a ; between them, such as for (int i = 0; i < 3; i++)." } }
+}
+
+/// Values with commas between them.
+priv fn Maker.values(mut m: Maker) fails { Mistake } {
+    loop {
+        let _ = m.value()?
+        if !m.take(",") { return }
+    }
+}
+
+priv fn Maker.switch_step(mut m: Maker) fails { Mistake } {
+    let line = m.line()
+    m.at += 1u64
+    m.need("(")?
+    let v = m.value()?
+    m.fetch_as(v, joined(v.ty, INT))?
+    m.need(")")?
+    let (outer, frame, count) = (m.outer, m.frame, m.locals.len())
+    m.outer = count
+    let spot = m.borrow(4u32)?
+    m.store(spot)
+    m.open_loop(true)
+    // Each case is a test that jumps on to the next one when it doesn't match.
+    let next = m.put_jump()
+    let default_at: Option<u64> = .None
+    m.need("{")?
+    if !m.is_name("case") && !m.is_name("default") && !m.is_mark("}") { fail Mistake { line: m.line(), why: "Inside a switch, everything has to come after a case or default." } }
+    let used: Vec<u32> = []
+    while !m.is_mark("}") {
+        if m.is_end() { fail Mistake { line, why: "This switch is never closed with a }." } }
+        if m.is_name("case") {
+            m.at += 1u64
+            let here = m.line()
+            let c = m.value()?
+            let .Known { value } = c.held else { fail Mistake { line: here, why: "A case needs a number that never changes." } }
+            if used.contains(value) { fail Mistake { line: here, why: "This switch has the same case twice." } }
+            used.push(value)
+            m.need(":")?
+            let fall = m.put_jump()
+            m.land(next)
+            m.fetch(Value { ty: INT, held: .There { spot } }, A0)?
+            m.put_number(A1, value)
+            m.put(op_branch(0u32, A0, A1, 8u32))
+            next = m.put_jump()
+            m.land(fall)
+            continue
+        }
+        if m.is_name("default") {
+            if default_at is .Some(_) { fail Mistake { line: m.line(), why: "A switch can have only one default." } }
+            m.at += 1u64
+            m.need(":")?
+            default_at = .Some(m.code.len())
+            continue
+        }
+        m.step()?
+    }
+    m.at += 1u64
+    let to_end = m.put_jump()
+    m.land(next)
+    if default_at is .Some(goal) { m.jump_back(goal) }
+    m.land(to_end)
+    m.close_loop(0u64)
+    m.locals.truncate(count)
+    m.outer = outer
+    m.frame = frame
+}
+
+/// New variables, from their kind up to the semicolon. `shared` ones belong to the whole program.
+fn Maker.variables(mut m: Maker, shared: bool) fails { Mistake } {
+    let (base, extra) = m.type_here()?
+    loop {
+        let points = m.take("*")
+        if m.is_mark("&") { fail Mistake { line: m.line(), why: "References, with & before a name, don't work yet." } }
+        // `const char* const` makes both the text and the variable fixed.
+        if points && m.is_name("const") { m.at += 1u64 }
+        let line = m.line()
+        let name = m.new_name()?
+        m.not_twice(name, shared, line)?
+        if base == .Void { fail Mistake { line, why: "A variable can't be void. Say which kind of value it holds, such as int." } }
+        if m.is_mark("[") {
+            if points { fail Mistake { line, why: "Lists of text don't work yet." } }
+            m.list(name, base, extra, shared)?
+        } else {
+            m.variable(name, type_of(base, points, extra), extra, shared)?
+        }
+        if !m.take(",") { return }
+    }
+}
+
+priv fn Maker.not_twice(m: Maker, name: str, shared: bool, line: u64) fails { Mistake } {
+    let twice = false
+    if shared { for v in m.shared { if v.name == name { twice = true } } }
+    if !shared { for i in m.outer..m.locals.len() { if m.locals[i].name == name { twice = true } } }
+    if twice { fail Mistake { line, why: "There are two variables called $name here. Give one of them another name, or leave the kind away to use the first one again." } }
+}
+
+priv fn Maker.add_variable(mut m: Maker, shared: bool, move v: Variable) { if shared { m.shared.push(v) } else { m.locals.push(v) } }
+
+/// Works out a value before the program begins, or finds that it is known already.
+priv fn Maker.early(mut m: Maker, stays: bool, ty: Type) -> (Value, Option<u64>) fails { Mistake } {
+    let line = m.line()
+    let start = m.code.len()
+    if m.in_function {
+        let v = m.value_to_cut()?
+        if v.held is .Known { .. } | .Quoted { .. } { return (v, .None) }
+        fail Mistake { line, why: if stays { "A static variable has to start with a number that is known already." } else { "This has to be a number that is known already." } }
+    }
+    let piece = m.open_function()
+    let v = m.value_to_cut()?
+    if v.held is .Known { .. } && v.ty.many == ty.many { m.code.truncate(start); return (v, .None) }
+    (v, .Some(piece))
+}
+
+priv fn Maker.variable(mut m: Maker, name: str, ty: Type, extra: Extra, shared: bool) fails { Mistake } {
+    let line = m.line_before()
+    // For text, const is about the letters. The variable can still get another text.
+    let fixed = extra.fixed && !ty.many
+    if !m.take("=") {
+        if m.is_mark("(") || m.is_mark("{") { fail Mistake { line, why: "Give $name its value with =, such as $name = 0." } }
+        if fixed { fail Mistake { line, why: "$name is a const, so it needs its value right here." } }
+        // Text can come later, because nothing can be written into it. It is empty until then.
+        if ty.many && ty != TEXT { fail Mistake { line, why: "$name has nothing to point at. Give it a list right here, or make it a list itself, such as $name[10]." } }
+        let spot = if shared || extra.stays { m.keep(4u32)? } else { m.borrow(4u32)? }
+        if ty == TEXT { if spot is .Fixed { address } { m.presets.push(Preset { address, base: .Unsigned, value: EMPTY_TEXT }) } else { m.put_number(A0, EMPTY_TEXT); m.store(spot) } }
+        m.add_variable(shared, Variable { name: name.clone(), value: Value { ty, held: .There { spot } } })
+        return
+    }
+    if m.is_mark("{") { fail Mistake { line, why: "Only a list gets its values in { }. Write $name[] to make it one." } }
+    if !shared && !extra.stays {
+        let v = m.value_to_cut()?
+        if fixed && v.held is .Known { value } && !v.ty.many {
+            m.add_variable(shared, Variable { name: name.clone(), value: Value { ty, held: .Known { value: narrow(value, ty.base) }, fixed } })
+            return
+        }
+        m.fetch_as(v, ty)?
+        let spot = m.borrow(4u32)?
+        m.store(spot)
+        m.add_variable(shared, Variable { name: name.clone(), value: Value { ty, held: .There { spot }, fixed } })
+        return
+    }
+    let (v, piece) = m.early(extra.stays, ty)?
+    if v.held is .Known { value } && piece is .None && fixed {
+        m.add_variable(shared, Variable { name: name.clone(), value: Value { ty, held: .Known { value: narrow(value, ty.base) }, fixed } })
+        return
+    }
+    let spot = m.keep(4u32)?
+    let .Fixed { address } = spot else { return }
+    if piece is .Some(start) {
+        m.fetch_as(v, ty)?
+        m.store(spot)
+        m.close_function(start)
+        m.first_steps.push(start)
+    } else if v.held is .Known { value } {
+        if ty.many { fail Mistake { line, why: "This has to be text in double quotes, not a number." } }
+        m.presets.push(Preset { address, base: .Unsigned, value: narrow(value, ty.base) })
+    } else {
+        fail Mistake { line, why: "A static text doesn't work yet. Put it at the top of the program instead." }
+    }
+    m.add_variable(shared, Variable { name: name.clone(), value: Value { ty, held: .There { spot }, fixed } })
+}
+
+/// A list, from its first square bracket on.
+priv fn Maker.list(mut m: Maker, name: str, base: Base, extra: Extra, shared: bool) fails { Mistake } {
+    let line = m.line()
+    m.at += 1u64
+    let length: Option<u32> = .None
+    if !m.is_mark("]") {
+        let start = m.code.len()
+        let v = m.value()?
+        let .Known { value } = v.held else { fail Mistake { line, why: "How long a list is has to be known already. Use a number or a const." } }
+        m.code.truncate(start)
+        if value == 0u32 || value > MOST_VARIABLES { fail Mistake { line, why: if value == 0u32 || v.ty.base.is_signed() && value.cast_signed() < 0i32 { "A list needs room for at least one value." } else { "This list is too long for the chip's memory." } } }
+        length = .Some(value)
+    }
+    m.need("]")?
+    if m.is_mark("[") { fail Mistake { line, why: "Lists inside lists don't work yet." } }
+    let given: u32 = 0
+    let has_values = m.take("=")
+    if has_values { given = m.count_given(base)? }
+    if length is .None && has_values {
+        if given == 0u32 { fail Mistake { line, why: "A list needs room for at least one value." } }
+        length = .Some(given)
+    }
+    let .Some(n) = length else { fail Mistake { line, why: "How long is this list? Put a number in the square brackets, or give it values with = { }." } }
+    if given > n { fail Mistake { line, why: "This list has room for $n values, and it gets $given." } }
+    if !has_values && extra.fixed { fail Mistake { line, why: "$name is a const, so it needs its values right here." } }
+    let stays = shared || extra.stays
+    let bytes = n * base.size()
+    let spot = if stays { m.keep(bytes)? } else { m.borrow(bytes)? }
+    if has_values && !stays { m.empty(spot, bytes) }
+    if has_values { m.fill(spot, base, stays, extra.stays)? }
+    m.add_variable(shared, Variable { name: name.clone(), value: Value { ty: type_of(base, true, extra), held: .List { spot }, fixed: true }, length: n })
+}
+
+/// How many values a list gets, without reading past them.
+priv fn Maker.count_given(m: Maker, base: Base) -> u32 fails { Mistake } {
+    if m.words[m.at].kind == .Text && base == .Char { return m.words[m.at].text.len().to_u32() + 1u32 }
+    if !m.is_mark("{") { fail Mistake { line: m.line(), why: "A list gets its values in { }, such as { 1, 2, 3 }." } }
+    let count: u32 = 0
+    let inside: u64 = 0
+    // A comma after the last value adds nothing.
+    let open = false
+    for i in m.at..m.words.len() {
+        let w = m.words[i]
+        if w.kind == .End { break }
+        if w.kind == .Mark {
+            match w.text {
+                "{" if inside > 0u64 => fail Mistake { line: w.line, why: "Lists inside lists don't work yet." }
+                "(" | "[" | "{" => { inside += 1u64; continue }
+                ")" | "]" | "}" => { inside -= 1u64; if inside == 0u64 { return count + (if open { 1u32 } else { 0u32 }) }; continue }
+                "," if inside == 1u64 => { if open { count += 1u32 }; open = false; continue }
+                _ => {}
+            }
+        }
+        open = true
+    }
+    fail Mistake { line: m.line(), why: "The { on this line is never closed with a }." }
+}
+
+/// Sets `bytes` of a function's own memory to zero. What a list isn't given is zero.
+priv fn Maker.empty(mut m: Maker, spot: Spot, bytes: u32) {
+    m.put_address(T0, spot)
+    m.put_number(T1, bytes + 3u32 & 0xFFFF_FFFCu32)
+    m.put(op_r(0u32, T0, T1, 0u32, T1))
+    m.put(op_store(2u32, ZERO, T0, 0u32))
+    m.put(add_number(T0, T0, 4u32))
+    m.put(op_branch(1u32, T0, T1, 0xFFFF_FFF8u32))
+}
+
+/// Puts the values a list is given in their places.
+priv fn Maker.fill(mut m: Maker, spot: Spot, base: Base, stays: bool, in_static: bool) fails { Mistake } {
+    if m.words[m.at].kind == .Text {
+        let text = m.words[m.at].text.clone()
+        m.at += 1u64
+        for i in 0..text.len() { m.fill_one(spot, base, i.to_u32(), known(text.byte(i).to_u32(), CHAR), .None, stays)? }
+        return
+    }
+    m.at += 1u64
+    let i: u32 = 0
+    while !m.is_mark("}") {
+        if stays {
+            let (v, piece) = m.early(in_static, Type { base })?
+            m.fill_one(spot, base, i, v, piece, true)?
+        } else {
+            let v = m.value_to_cut()?
+            m.fill_one(spot, base, i, v, .None, false)?
+        }
+        i += 1u32
+        if !m.is_mark("}") { m.need(",")? }
+    }
+    m.at += 1u64
+}
+
+priv fn Maker.fill_one(mut m: Maker, spot: Spot, base: Base, i: u32, v: Value, piece: Option<u64>, stays: bool) fails { Mistake } {
+    let by = i * base.size()
+    let there: Spot = match spot { .Fixed { address } => .Fixed { address: address + by }, .Frame { below } => .Frame { below: below - by } }
+    if stays && piece is .None && v.held is .Known { value } && there is .Fixed { address } {
+        m.presets.push(Preset { address, base, value: narrow(value, base) })
+        return
+    }
+    m.fetch_as(v, Type { base })?
+    let (from, distance) = m.reach(there)
+    m.put(op_store(base.size_code(), A0, from, distance))
+    if piece is .Some(start) { m.close_function(start); m.first_steps.push(start) }
+}

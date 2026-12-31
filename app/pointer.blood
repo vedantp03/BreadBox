@@ -1,0 +1,57 @@
+/// What is pointed at on the workbench, and the walk that shows a beginner around it.
+namespace app
+
+/// Wide things, such as the breadboard, are marked where they were clicked instead of around their middle.
+priv const WIDE: f32 = 8.0
+priv const SPOT: f32 = 1.5
+
+@derive(Copy)
+struct Pointer {
+    priv place: Option<u64> = .None
+    priv at: simd<f32, 4> = solid.v3(0.0, 0.0, 0.0)
+    priv reach: f32 = 0.0
+    /// Whether the card says what the place is for. While Claude points, the answer does that.
+    priv explain: bool = false
+    /// How far the walk is, when there is one.
+    priv step: Option<u64> = .None
+}
+
+fn Pointer.clear(mut p: Pointer) { p = Pointer {} }
+
+/// Points at a place, and moves the camera there.
+fn Pointer.go(mut p: Pointer, mut s: Stage, places: Vec<board.Place>, i: u64, explain: bool) {
+    p = Pointer { place: .Some(i), at: places[i].at, reach: places[i].reach, explain }
+    s.visit(places[i])
+}
+
+/// Points at what is under `(x, y)` on the stage, and says what it is. Beside everything, it points at nothing.
+fn Pointer.touch(mut p: Pointer, s: Stage, places: Vec<board.Place>, x: f32, y: f32) {
+    p.clear()
+    if s.under(places, x, y) is .Some((i, at)) {
+        let wide = places[i].reach > WIDE
+        p = Pointer { place: .Some(i), at: if wide { at } else { places[i].at }, reach: if wide { SPOT } else { places[i].reach }, explain: true }
+    }
+}
+
+/// Goes to a step of the walk. After the last one it ends, and the camera goes back.
+fn Pointer.walk(mut p: Pointer, mut s: Stage, places: Vec<board.Place>, step: u64) {
+    p.clear()
+    if step >= board.WALK.len() { s.go_home(); return }
+    if board.place_named(places, board.WALK[step]) is .Some(i) {
+        p.go(mut s, places, i, true)
+        p.step = .Some(step)
+    }
+}
+
+fn Pointer.is_walking(p: Pointer) -> bool { p.step is .Some(_) }
+
+/// Shows on the window what is pointed at, where the camera sees it now.
+fn Pointer.mark(p: Pointer, s: Stage, places: Vec<board.Place>, mut ui: view.State) {
+    ui.shown = p.place
+    ui.marker = .None
+    let .Some(i) = p.place else { return }
+    let .Some((x, y, r)) = s.ring(p.at, p.reach) else { return }
+    let m = view.Marker { name: places[i].name.clone(), about: if p.explain { places[i].about.clone() } else { "" }, x, y, r }
+    if p.step is .Some(n) { m.step = .Some((n, board.WALK.len())) }
+    ui.marker = .Some(m)
+}

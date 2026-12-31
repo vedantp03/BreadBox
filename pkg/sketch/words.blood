@@ -1,0 +1,217 @@
+/// Splits a program into words, and puts the values of `#define` in place of their names.
+namespace sketch
+
+/// What is wrong with a program, for a person who is new to this, and on which line.
+@derive(Eq, Show)
+pub struct Mistake { pub line: u64, pub why: str }
+
+@derive(Copy, Eq)
+enum Kind {
+    Name
+    Number { value: u32, ty: Type }
+    /// One character in single quotes.
+    Letter { value: u8 }
+    Text
+    Mark
+    End
+}
+
+struct Word { kind: Kind, text: str, line: u64 }
+
+struct Define { name: str, words: Vec<Word> }
+
+/// Longer programs are refused, so that everything stays within reach of one jump.
+priv const LONGEST_SOURCE: u64 = 64_000
+/// How deep one `#define` can lead to another.
+priv const DEEPEST_DEFINE: u64 = 16
+
+/// The longest ones come first, because `<` also begins `<<=`.
+priv const MARKS: [str; 45] = [
+    "<<=", ">>=", "...", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "->"
+    "+", "-", "*", "/", "%", "=", "<", ">", "!", "~", "&", "|", "^", "?", ":", ";", ",", ".", "(", ")", "[", "]", "{"
+]
+
+priv fn is_letter(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// All the words of a program, with one `.End` after the last.
+priv fn split(source: str) -> Vec<Word> fails { Mistake } {
+    if source.len() > LONGEST_SOURCE { fail Mistake { line: 1, why: "The program is too long. It can have up to $LONGEST_SOURCE characters." } }
+    let words: Vec<Word> = []
+    let defines: Vec<Define> = []
+    let line: u64 = 1
+    let i: u64 = 0
+    while i < source.len() {
+        let c = source.byte(i)
+        if c == '\n' { line += 1u64; i += 1u64; continue }
+        if c == ' ' || c == '\t' || c == '\r' { i += 1u64; continue }
+        if starts(source, i, "//") { i = line_end(source, i); continue }
+        if starts(source, i, "/*") { i = comment_end(source, i, mut line)?; continue }
+        if c == '#' { i = directive(source, i, mut line, mut defines)?; continue }
+        let (word, end) = word_at(source, i, line)?
+        i = end
+        place(mut words, defines, word, line, 0u64)?
+    }
+    words.push(Word { kind: .End, text: "", line })
+    words
+}
+
+/// Adds `word`, or what `#define` says it stands for.
+priv fn place(mut words: Vec<Word>, defines: Vec<Define>, word: Word, line: u64, depth: u64) fails { Mistake } {
+    if word.kind == .Name {
+        for d in defines {
+            if d.name != word.text { continue }
+            if depth == DEEPEST_DEFINE { fail Mistake { line, why: "The #define of ${word.text} leads back to itself." } }
+            for w in d.words { place(mut words, defines, w, line, depth + 1u64)? }
+            return
+        }
+    }
+    words.push(Word { kind: word.kind, text: word.text.clone(), line })
+}
+
+/// Compares bytes, because `at + what.len()` can be in the middle of a letter that takes several.
+priv fn starts(source: str, at: u64, what: str) -> bool {
+    if at + what.len() > source.len() { return false }
+    for k in 0..what.len() { if source.byte(at + k) != what.byte(k) { return false } }
+    true
+}
+
+/// Where the line that `at` is on ends.
+priv fn line_end(source: str, at: u64) -> u64 {
+    let end = at
+    while end < source.len() && source.byte(end) != '\n' { end += 1u64 }
+    end
+}
+
+/// Where the comment that begins at `at` ends. `line` goes along when that is further down.
+priv fn comment_end(source: str, at: u64, mut line: u64) -> u64 fails { Mistake } {
+    let began = line
+    let end = at + 2u64
+    while end < source.len() && !starts(source, end, "*/") {
+        if source.byte(end) == '\n' { line += 1u64 }
+        end += 1u64
+    }
+    if end >= source.len() { fail Mistake { line: began, why: "This comment never ends. It needs a */ at its end." } }
+    end + 2u64
+}
+
+/// Reads the line that begins with the `#` at `at`, and gives where it ends. As in C++, a comment in it is only a
+/// space, so the line goes on after one that ends further down.
+priv fn directive(source: str, at: u64, mut line: u64, mut defines: Vec<Define>) -> u64 fails { Mistake } {
+    let began = line
+    let rest = source[at + 1u64..line_end(source, at)].trim()
+    let is_define = rest.starts_with("define")
+    if rest.starts_with("include") {
+        let file = rest[7u64..].trim()
+        if !file.starts_with("<Arduino.h>") && !file.starts_with("\"Arduino.h\"") { fail Mistake { line, why: "Libraries don't work yet, so nothing can be included. Leave this line out." } }
+    } else if !is_define && !rest.starts_with("pragma") { fail Mistake { line, why: "This kind of # line doesn't work yet. Only #define does." } }
+    // For a #define: the word `define`, its name, and what it stands for.
+    let words: Vec<Word> = []
+    // A name with a bracket right after it takes values, and that is more than a name for a value.
+    let takes_values = false
+    let i = at + 1u64
+    while i < source.len() && source.byte(i) != '\n' {
+        let c = source.byte(i)
+        if starts(source, i, "//") { i = line_end(source, i); break }
+        if starts(source, i, "/*") { i = comment_end(source, i, mut line)?; continue }
+        if !is_define || c == ' ' || c == '\t' || c == '\r' { i += 1u64; continue }
+        let (word, end) = word_at(source, i, line)?
+        i = end
+        if words.len() == 1u64 && i < source.len() && source.byte(i) == '(' { takes_values = true }
+        words.push(word)
+    }
+    if !is_define { return i }
+    if words.len() < 2u64 || words[0].text != "define" || words[1].kind != .Name { fail Mistake { line: began, why: "A #define needs a name and a value, such as #define LED 4." } }
+    if takes_values { fail Mistake { line: began, why: "A #define with brackets after its name doesn't work yet. Write a function instead." } }
+    let name = words[1].text.clone()
+    for d in defines { if d.name == name { fail Mistake { line: began, why: "There are two #defines called $name. Take one of them away, or give it another name." } } }
+    words.drop_front(2u64)
+    for w in words { if w.text == ";" && w.kind == .Mark { fail Mistake { line: began, why: "A #define has no ; at its end." } } }
+    defines.push(Define { name, words })
+    i
+}
+
+/// The word that begins at `at`, and where it ends.
+priv fn word_at(source: str, at: u64, line: u64) -> (Word, u64) fails { Mistake } {
+    let c = source.byte(at)
+    if is_letter(c) {
+        let end = at + 1u64
+        while end < source.len() && (is_letter(source.byte(end)) || is_digit(source.byte(end))) { end += 1u64 }
+        return (Word { kind: .Name, text: source[at..end].clone(), line }, end)
+    }
+    if is_digit(c) || c == '.' && at + 1u64 < source.len() && is_digit(source.byte(at + 1u64)) { return number_at(source, at, line)? }
+    if c == '"' { return text_at(source, at, line)? }
+    if c == '\'' {
+        if at + 2u64 >= source.len() { fail Mistake { line, why: "A ' is missing here." } }
+        let (value, end) = if source.byte(at + 1u64) == '\\' { escape_at(source, at + 2u64, line)? } else { (source.byte(at + 1u64), at + 2u64) }
+        if end >= source.len() || source.byte(end) != '\'' { fail Mistake { line, why: "Single quotes hold exactly one character, such as 'a'. Use double quotes for more." } }
+        return (Word { kind: .Letter { value }, text: source[at..end + 1u64].clone(), line }, end + 1u64)
+    }
+    if c == '}' { return (Word { kind: .Mark, text: "}", line }, at + 1u64) }
+    for m in MARKS { if starts(source, at, m) { return (Word { kind: .Mark, text: m.clone(), line }, at + m.len()) } }
+    if c >= 0x80u8 { fail Mistake { line, why: "There is a character here that programs can't use outside of quotes. Curly quotes and long dashes often come along when text is copied." } }
+    fail Mistake { line, why: "The character ${source[at..at + 1u64]} means nothing here." }
+}
+
+priv fn number_at(source: str, at: u64, line: u64) -> (Word, u64) fails { Mistake } {
+    let end = at
+    while end < source.len() && (is_letter(source.byte(end)) || is_digit(source.byte(end)) || source.byte(end) == '.') { end += 1u64 }
+    let text = source[at..end]
+    let (base, from): (u64, u64) = if text.starts_with("0x") || text.starts_with("0X") { (16, 2) } else if text.starts_with("0b") || text.starts_with("0B") { (2, 2) } else if text.len() > 1u64 && text.byte(0u64) == '0' && is_digit(text.byte(1u64)) { (8, 1) } else { (10, 0) }
+    if text.contains(".") { fail Mistake { line, why: "Numbers with a decimal point don't work yet. Use whole numbers, such as 1500 milliseconds for 1.5 seconds." } }
+    let value: u64 = 0
+    let i = from
+    let digits: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        let digit: u64 = if is_digit(c) { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10u64 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10u64 } else { 99 }
+        if digit >= base { break }
+        value = value * base + digit
+        if value > 0xFFFF_FFFFu64 { fail Mistake { line, why: "$text is too large. The largest number is 4294967295." } }
+        digits += 1u64
+        i += 1u64
+    }
+    let ending = std.text.ascii_lower_str(text[i..].clone())
+    if ending == "ll" || ending == "ull" || ending == "llu" { fail Mistake { line, why: NO_LONG_LONG.clone() } }
+    let unsigned = ending == "u" || ending == "ul" || ending == "lu"
+    if digits == 0u64 || !unsigned && !ending.is_empty() && ending != "l" { fail Mistake { line, why: "$text isn't a number. A name can't begin with a digit." } }
+    // As in C: what doesn't fit an int is unsigned, but a longer kind if it is a decimal number.
+    let fits = value <= 0x7FFF_FFFFu64
+    let ty = if unsigned || !fits && base != 10u64 { UNSIGNED } else if fits { INT } else { LARGE }
+    (Word { kind: .Number { value: value.to_u32(), ty }, text: text.clone(), line }, end)
+}
+
+/// Text in double quotes. The word holds what it means, without the quotes.
+priv fn text_at(source: str, at: u64, line: u64) -> (Word, u64) fails { Mistake } {
+    let out = std.bytes.Bytes.new()
+    let i = at + 1u64
+    loop {
+        if i >= source.len() || source.byte(i) == '\n' { fail Mistake { line, why: "This text never ends. It needs a \" at its end." } }
+        let c = source.byte(i)
+        if c == '"' { break }
+        if c == '\\' {
+            let (value, end) = escape_at(source, i + 1u64, line)?
+            out.push_byte(value)
+            i = end
+            continue
+        }
+        out.push_byte(c)
+        i += 1u64
+    }
+    (Word { kind: .Text, text: std.text.from_utf8_lossy(out.view_of()), line }, i + 1u64)
+}
+
+/// What a backslash and the character at `at` mean together, and where to go on.
+priv fn escape_at(source: str, at: u64, line: u64) -> (u8, u64) fails { Mistake } {
+    let c: u8 = if at < source.len() { source.byte(at) } else { ' ' }
+    let value: u8 = match c {
+        'n' => 10
+        'r' => 13
+        't' => 9
+        '0' => 0
+        '\\' | '\'' | '"' => c
+        _ => fail Mistake { line, why: "A \\ inside quotes works with n, r, t, 0, quotes and another \\ only." }
+    }
+    (value, at + 1u64)
+}

@@ -60,21 +60,28 @@ priv fn resistor(mut m: solid.Mesh, ends: (Hole, Hole)) {
 priv fn wires(mut m: solid.Mesh, w: Wiring) {
     let yellow = m.surface(solid.Surface { color: solid.paint(0xF2B51D), rough: 0.38 })
     let black = m.surface(solid.Surface { color: solid.paint(0x1E1F23), rough: 0.38 })
-    jumper(mut m, w.signal, 14.5, 8.0, yellow)
-    jumper(mut m, w.to_rail, 9.0, 1.0, black)
-    jumper(mut m, w.from_rail, 9.0, 1.0, black)
+    jumper(mut m, w.signal, yellow)
+    jumper(mut m, w.to_rail, black)
+    jumper(mut m, w.from_rail, black)
 }
 
-/// A wire that rises `high` out of one hole and drops into another, leaning `lean` towards the front.
-priv fn jumper(mut m: solid.Mesh, ends: (Hole, Hole), high: f32, lean: f32, surface: u32) {
+/// Where a wire goes: up out of one hole, and down into another. Long ones rise higher and lean to the front.
+priv fn jumper_path(ends: (Hole, Hole)) -> Vec<simd<f32, 4>> {
+    let (a, b) = (ends.0.middle(), ends.1.middle())
+    let (high, lean) = if std.f32.hypot(b.0 - a.0, b.1 - a.1) > 20.0 { (14.5f32, 8.0f32) } else { (9.0f32, 1.0f32) }
+    let foot = TOP + 1.2
+    let path: Vec<simd<f32, 4>> = [solid.v3(a.0, a.1, foot)]
+    for p in solid.curve(solid.v3(a.0, a.1, foot + 1.2), solid.v3(a.0, a.1 - lean, TOP + high), solid.v3(b.0, b.1 - lean, TOP + high), solid.v3(b.0, b.1, foot + 1.2), 40) { path.push(p) }
+    path.push(solid.v3(b.0, b.1, foot))
+    path
+}
+
+priv fn jumper(mut m: solid.Mesh, ends: (Hole, Hole), surface: u32) {
     let (a, b) = (ends.0.middle(), ends.1.middle())
     let steel = m.surface(solid.Surface { color: solid.paint(0xC6C8CC), metal: 1.0, rough: 0.3 })
     let foot = TOP + 1.2
     for (x, y) in [a, b] { m.turned(solid.Place.at(x, y, TOP - 2.0), [(0.3, 0.0), (0.3, 3.4)], 10, steel) }
-    let path: Vec<simd<f32, 4>> = [solid.v3(a.0, a.1, foot)]
-    for p in solid.curve(solid.v3(a.0, a.1, foot + 1.2), solid.v3(a.0, a.1 - lean, TOP + high), solid.v3(b.0, b.1 - lean, TOP + high), solid.v3(b.0, b.1, foot + 1.2), 40) { path.push(p) }
-    path.push(solid.v3(b.0, b.1, foot))
-    m.wire(path, 0.75, 14, surface)
+    m.wire(jumper_path(ends), 0.75, 14, surface)
     // The ends of the plastic, where the metal comes out.
     for (x, y) in [a, b] { m.turned(solid.Place.at(x, y, foot), [(0.3, 0.0), (0.75, 0.0)], 14, surface, false) }
 }

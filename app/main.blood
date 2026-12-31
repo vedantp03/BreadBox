@@ -1,4 +1,5 @@
-/// The window loop. `app FILE` runs a program. Without a file it runs the blink example.
+/// The window loop. `app FILE` runs a finished program, or an `.ino` file, which is built first. Without a file it
+/// goes on with the program from last time, and the first time that is the blink example.
 namespace app
 
 /// How often the chip and the camera are moved on: about once for each frame on screen.
@@ -11,63 +12,144 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("usage: app [FILE]")
             return 2u8
         }
-        run(if args.is_empty() { example() } else { args[0].clone() })
+        run(if args.is_empty() { .None } else { .Some(args[0].clone()) })
     }
 }
 
-/// The blink example: inside the app when there is one, and otherwise where this repository keeps it.
-priv fn example() -> str needs { std.sys.Fs, std.sys.Process } {
-    let here = "firmware/blink/blink.bin"
-    let me = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return here }
-    let folder = std.path.parent(me) catch { NotFound { .. } => return here }
-    let bundled = std.path.normalize(std.path.join(folder, "../Resources/blink.bin"))
-    if std.sys.Fs.exists(bundled) ?? false { bundled } else { here }
+/// Everything behind the window but the conversation.
+struct Workshop {
+    b: Bench = Bench {}
+    stage: Stage
+    places: Vec<board.Place>
+    pointer: Pointer = Pointer {}
+    shelf: Shelf
+    /// The file it was opened with.
+    path: Option<str> = .None
+    /// Whether time went by, so there may be something new to draw.
+    priv frame: bool = true
+    priv paste: bool = false
 }
 
-priv fn run(path: str) -> u8 needs { std.sys.Fs, std.tasks.Tasks, ui.WindowHost } {
-    let b = Bench {}
-    b.ui.program = std.path.file_name(path) ?? path.clone()
-    let stage = Stage.new()
+priv fn run(path: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost } {
+    let w = Workshop { stage: Stage.new(), places: board.places(), shelf: Shelf.new(), path: path.clone() }
+    let talk = Talk {}
+    w.b.ui.has_claude = guide.find_claude() is .Some(_)
     let r = ui.app.Runner.open<ui.app.Main, view.Msg>()
-    load(mut b, path)
-    let open = true
-    let frame = true
-    while open {
-        if r.window(ui.app.MAIN) is .Some(w) {
-            let size = view.stage_size(w.w, w.h)
-            if frame || !stage.fits(size, w.scale, b.ui.light) {
-                if stage.update(size, w.scale, b.ui.light, std.perf.now_ns()) { show(mut r, stage, mut b.ui) }
-            }
-        }
-        frame = false
-        let awake = b.ui.run is .Running { .. } || stage.busy
-        open = r.next(
-            mut b,
-            { _, mut sh =>
-                sh.window_with(ui.app.MAIN, "Cochlea", window_spec())
-                if awake { sh.every("frame", std.time.millis(FRAME_MS), .Tick) }
-            },
-            { _, b, mut v => view.draw(b.ui, mut v) },
-            { mut b, move msg, mut _cmds =>
-                match msg {
-                    .Tick => {
-                        app.advance(mut b, std.perf.now_ns())
-                        frame = true
-                    }
-                    .Pause => app.pause(mut b)
-                    .Resume => app.resume(mut b, std.perf.now_ns())
-                    .Restart => load(mut b, path)
-                    .Grab => stage.grab()
-                    .Turn { dx, dy } => { stage.turn(dx, dy); b.ui.moved = true }
-                    .Nudge { dx, dy } => { stage.nudge(dx, dy); b.ui.moved = true }
-                    .Zoom { by, x, y } => { if stage.zoom(by, x, y) { b.ui.moved = true } }
-                    .Home => { stage.go_home(); b.ui.moved = false }
-                }
-            },
-        )
+    if w.path is .Some(p) { load(mut w.b, p) } else {
+        w.b.ui.code = view.Draft.of(w.shelf.program() ?? sketch.EXAMPLE.clone())
+        if !app.build(mut w.b, std.perf.now_ns()) { w.b.ui.tab = .Code }
     }
+    // A finished file has no text. The example is all there is to begin with then.
+    w.shelf.last = if w.b.ui.code.value.is_empty() { sketch.EXAMPLE.clone() } else { w.b.ui.code.value.clone() }
+    while w.turn(mut talk, mut r) {}
+    w.shelf.keep(w.b.ui.code.value)
+    talk.close()
     r.close()
     0u8
+}
+
+/// Draws what is new, and waits for what happens next. False once the window is closed.
+fn Workshop.turn(mut w: Workshop, mut talk: Talk, mut r: ui.app.Runner<ui.app.Main, view.Msg>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost } {
+    if r.window(ui.app.MAIN) is .Some(info) {
+        let size = view.stage_size(info.w, info.h)
+        if w.frame || !w.stage.fits(size, info.scale, w.b.ui.light) {
+            if w.stage.update(size, info.scale, w.b.ui.light, std.perf.now_ns()) {
+                w.pointer.mark(w.stage, w.places, mut w.b.ui)
+                show(mut r, w.stage, mut w.b.ui)
+            }
+        }
+    }
+    w.frame = false
+    let awake = w.b.ui.run is .Running { .. } || w.stage.busy || w.b.ui.answering || talk.busy()
+    let open = r.next(
+        mut w,
+        { _, mut sh =>
+            sh.window_with(ui.app.MAIN, "BreadBox", window_spec())
+            if awake { sh.every("frame", std.time.millis(FRAME_MS), .Tick) }
+        },
+        { _, w, mut v => view.draw(w.b.ui, mut v) },
+        { mut w, move msg, mut _cmds => w.on(mut talk, move msg) },
+    )
+    if w.paste {
+        w.paste = false
+        let _ = r.with_window(ui.app.MAIN) { mut sh => if sh.clipboard_read() is .Some(text) { w.b.ui.code.paste(text) } }
+        r.invalidate(ui.app.MAIN)
+    }
+    open
+}
+
+/// Shows the whole board again.
+priv fn Workshop.go_home(mut w: Workshop) {
+    w.stage.go_home()
+    w.b.ui.moved = false
+    w.pointer.clear()
+}
+
+/// Does what the person asked for, or what is due.
+fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match msg {
+        .Tick => {
+            let now = std.perf.now_ns()
+            app.advance(mut w.b, now)
+            if talk.listen(mut w.b, w.places, now) { w.shelf.keep(w.b.ui.code.value) }
+            if talk.next_stop(now) is .Some(i) {
+                w.pointer.go(mut w.stage, w.places, i, false)
+                w.b.ui.moved = true
+            }
+            if talk.goes_back(now) { w.go_home() }
+            w.frame = true
+        }
+        .Pause => app.pause(mut w.b)
+        .Resume => app.resume(mut w.b, std.perf.now_ns())
+        .Restart => if w.path is .Some(p) && w.b.is_file() { load(mut w.b, p) } else { app.restart(mut w.b, std.perf.now_ns()) }
+        .Grab => w.stage.grab()
+        .Turn { dx, dy } => if w.stage.turn(dx, dy) { talk.leave_tour(); w.b.ui.moved = true }
+        .Nudge { dx, dy } => { talk.leave_tour(); w.stage.nudge(dx, dy); w.b.ui.moved = true }
+        .Zoom { by, x, y } => if w.stage.zoom(by, x, y) { talk.leave_tour(); w.b.ui.moved = true }
+        .Home => { talk.leave_tour(); w.go_home() }
+        .Release { x, y } => if !w.stage.was_dragged() { talk.leave_tour(); w.pointer.touch(w.stage, w.places, x, y) }
+        .Show { place } => {
+            talk.leave_tour()
+            w.pointer.go(mut w.stage, w.places, place, true)
+            w.b.ui.moved = true
+        }
+        .Walk { step } => {
+            talk.leave_tour()
+            w.pointer.walk(mut w.stage, w.places, step)
+            w.b.ui.moved = w.pointer.is_walking()
+        }
+        .Close => { talk.leave_tour(); w.pointer.clear() }
+        .Type { text } => w.b.ui.question = text
+        .Ask => { let asked = w.b.ui.question.clone(); talk.ask(mut w.b, w.places, asked) }
+        .AskStarter { index } => talk.ask(mut w.b, w.places, view.STARTERS[index])
+        .Hush => talk.hush(mut w.b.ui, w.places)
+        .Forget => { talk.forget(mut w.b.ui); w.pointer.clear() }
+        .Scroll { to } => w.b.ui.scroll = to
+        .Open { tab } => w.b.ui.tab = tab
+        .Write { change } => {
+            w.b.ui.code.apply_change(change)
+            if w.b.ui.code.value == w.b.ui.running { w.b.ui.mistake = .None }
+        }
+        .Paste => w.paste = true
+        .Run => { let _ = app.build(mut w.b, std.perf.now_ns()); w.shelf.keep(w.b.ui.code.value) }
+        .Example => {
+            w.b.ui.code.put(sketch.EXAMPLE)
+            let _ = app.build(mut w.b, std.perf.now_ns())
+            w.shelf.keep(sketch.EXAMPLE)
+        }
+        .Fix => if w.b.ui.mistake is .Some(m) {
+            let asked = "My program can't be built. What is wrong in line ${m.line}, and can you fix it?"
+            w.b.ui.tab = .Chat
+            talk.ask(mut w.b, w.places, asked)
+        }
+        .RunMade { message } => if w.b.ui.talk[message].made is .Some(made) {
+            let code = made.code.clone()
+            w.b.ui.code.put(code)
+            let _ = app.build(mut w.b, std.perf.now_ns())
+            w.shelf.keep(code)
+        }
+    }
+    w.pointer.mark(w.stage, w.places, mut w.b.ui)
 }
 
 /// Hands the new picture to the window.
@@ -80,16 +162,21 @@ priv fn show(mut r: ui.app.Runner<ui.app.Main, view.Msg>, stage: Stage, mut s: v
     r.invalidate(ui.app.MAIN)
 }
 
-/// Reads the file again each time, so a rebuilt program is picked up by pressing Restart.
+/// Reads a file and runs it. A finished one is read again each time, so a rebuilt program is picked up by pressing
+/// Restart.
 priv fn load(mut b: Bench, path: str) needs { std.sys.Fs } {
-    let program = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => {
+    b.ui.program = std.path.file_name(path) ?? path.clone()
+    let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => {
         clear(mut b)
         b.ui.problem = "$path can't be read."
         return
     } }
-    start(mut b, program, std.perf.now_ns())
+    if !path.ends_with(".ino") { start(mut b, file, std.perf.now_ns()); return }
+    b.ui.code = view.Draft.of(std.text.from_utf8_lossy(file))
+    b.ui.has_code = true
+    if !app.build(mut b, std.perf.now_ns()) { b.ui.tab = .Code }
 }
 
 priv fn window_spec() -> ui.app.WindowSpec {
-    ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(900.0, 560.0), min: .Some(ui.app.Size.new(840.0, 520.0)), toolbar: .Unified {} } }
+    ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(1120.0, 700.0), min: .Some(ui.app.Size.new(920.0, 560.0)), toolbar: .Unified {} } }
 }

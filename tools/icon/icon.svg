@@ -1,0 +1,94 @@
+<!-- A cardboard box with two ESP boards leaning in it. `make.sh` rounds the corners and makes every size. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="100 100 824 824" width="824" height="824">
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6F8CA6"/>
+      <stop offset="1" stop-color="#33495F"/>
+    </linearGradient>
+    <radialGradient id="shadow">
+      <stop offset="0" stop-color="#1B2938" stop-opacity="0.75"/>
+      <stop offset="0.55" stop-color="#1B2938" stop-opacity="0.4"/>
+      <stop offset="1" stop-color="#1B2938" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="left" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#B98350"/>
+      <stop offset="1" stop-color="#A06C3D"/>
+    </linearGradient>
+    <linearGradient id="right" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#DDAA73"/>
+      <stop offset="1" stop-color="#C68E57"/>
+    </linearGradient>
+    <linearGradient id="inside" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8A5B34"/>
+      <stop offset="1" stop-color="#4E3019"/>
+    </linearGradient>
+    <linearGradient id="mask" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#343B46"/>
+      <stop offset="1" stop-color="#1B2027"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F2F5F8"/>
+      <stop offset="0.5" stop-color="#C9D0D8"/>
+      <stop offset="1" stop-color="#9FA8B3"/>
+    </linearGradient>
+    <g id="pin">
+      <circle r="10.5" fill="#D9A93F"/>
+      <circle r="4.5" fill="#15181D"/>
+    </g>
+    <g id="board">
+      <rect x="-106" y="-232" width="212" height="480" rx="10" fill="url(#mask)"/>
+      <use xlink:href="#pin" x="-86" y="-196"/><use xlink:href="#pin" x="86" y="-196"/>
+      <use xlink:href="#pin" x="-86" y="-150"/><use xlink:href="#pin" x="86" y="-150"/>
+      <use xlink:href="#pin" x="-86" y="-104"/><use xlink:href="#pin" x="86" y="-104"/>
+      <use xlink:href="#pin" x="-86" y="-58"/><use xlink:href="#pin" x="86" y="-58"/>
+      <use xlink:href="#pin" x="-86" y="-12"/><use xlink:href="#pin" x="86" y="-12"/>
+      <use xlink:href="#pin" x="-86" y="34"/><use xlink:href="#pin" x="86" y="34"/>
+      <use xlink:href="#pin" x="-86" y="80"/><use xlink:href="#pin" x="86" y="80"/>
+      <use xlink:href="#pin" x="-86" y="126"/><use xlink:href="#pin" x="86" y="126"/>
+      <use xlink:href="#pin" x="-86" y="172"/><use xlink:href="#pin" x="86" y="172"/>
+      <!-- Antenna, the metal cover over the chip, and small parts -->
+      <path d="M-54 -172 V-210 H-27 V-178 H0 V-210 H27 V-178 H54 V-210" fill="none" stroke="#D9A93F" stroke-width="10" stroke-linejoin="round" stroke-linecap="round"/>
+      <rect x="-62" y="-148" width="124" height="140" rx="7" fill="url(#metal)"/>
+      <rect x="-52" y="-138" width="104" height="120" rx="4" fill="none" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="4"/>
+      <circle cx="-38" cy="-124" r="6" fill="#87919C"/>
+      <rect x="-52" y="24" width="50" height="50" rx="4" fill="#0C0E12"/>
+      <rect x="18" y="26" width="30" height="16" rx="3" fill="#B9905A"/>
+      <rect x="18" y="54" width="30" height="16" rx="3" fill="#8E99A5"/>
+    </g>
+    <rect id="edge" x="-106" y="-232" width="212" height="480" rx="10" fill="#0B0D11"/>
+    <rect id="shade" x="-106" y="-232" width="212" height="480" rx="10" fill="#000000" fill-opacity="0.38"/>
+    <clipPath id="face"><rect x="-106" y="-232" width="212" height="480" rx="10"/></clipPath>
+    <clipPath id="flap"><path d="M512 390 L762 506 L858 462 L608 346 Z"/></clipPath>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" fill="url(#back)"/>
+  <g transform="translate(512 512) scale(1.02) translate(-512 -532)">
+    <ellipse cx="512" cy="786" rx="370" ry="118" fill="url(#shadow)"/>
+    <!-- Inside of the box, and the two flaps at the back -->
+    <path d="M262 506 L512 390 L762 506 V640 L512 740 L262 640 Z" fill="url(#inside)"/>
+    <path d="M512 390 L762 506 V640 L512 700 Z" fill="#3B2413" fill-opacity="0.35"/>
+    <path d="M262 506 L512 390 L416 346 L166 462 Z" fill="#C99660"/>
+    <path d="M512 390 L762 506 L858 462 L608 346 Z" fill="#B27D49"/>
+    <!-- The boards: the shadow of the lower one, the lower one, the shadow on it, the upper one -->
+    <g clip-path="url(#flap)"><use xlink:href="#shade" transform="matrix(0.602 0.444 -0.517 0.799 594.22 534.581)"/></g>
+    <use xlink:href="#edge" transform="matrix(0.602 0.444 -0.517 0.799 586.912 518.038)"/>
+    <use xlink:href="#edge" transform="matrix(0.602 0.444 -0.517 0.799 584.636 516.862)"/>
+    <use xlink:href="#edge" transform="matrix(0.602 0.444 -0.517 0.799 582.428 515.721)"/>
+    <use xlink:href="#board" transform="matrix(0.602 0.444 -0.517 0.799 580.22 514.581)"/>
+    <g transform="matrix(0.602 0.444 -0.517 0.799 580.22 514.581)"><g clip-path="url(#face)"><use xlink:href="#shade" transform="matrix(0.966 -0.259 0.259 0.966 -19.421 16.54)"/></g></g>
+    <use xlink:href="#edge" transform="matrix(0.715 0.222 -0.343 0.886 542.682 496.635)"/>
+    <use xlink:href="#edge" transform="matrix(0.715 0.222 -0.343 0.886 540.407 495.46)"/>
+    <use xlink:href="#edge" transform="matrix(0.715 0.222 -0.343 0.886 538.198 494.319)"/>
+    <use xlink:href="#board" transform="matrix(0.715 0.222 -0.343 0.886 535.99 493.178)"/>
+    <!-- The front of the box -->
+    <path d="M262 506 L512 622 V846 Q506 846 500 843 L272 738 Q262 733 262 722 Z" fill="url(#left)"/>
+    <path d="M762 506 L512 622 V846 Q518 846 524 843 L752 738 Q762 733 762 722 Z" fill="url(#right)"/>
+    <path d="M512 622 V846" stroke="#EBC495" stroke-opacity="0.7" stroke-width="4"/>
+    <!-- Shadows under the flaps, then the flaps -->
+    <path d="M262 506 L512 622 L446 712 L262 626 Z" fill="#5A3516" fill-opacity="0.35"/>
+    <path d="M762 506 L512 622 L578 712 L762 626 Z" fill="#6B4120" fill-opacity="0.3"/>
+    <path d="M262 506 L512 622 L430 686 L180 570 Z" fill="#D7A269"/>
+    <path d="M762 506 L512 622 L594 686 L844 570 Z" fill="#F0C896"/>
+    <path d="M180 570 L430 686 V694 L180 578 Z" fill="#94622F"/>
+    <path d="M844 570 L594 686 V694 L844 578 Z" fill="#B98350"/>
+  </g>
+</svg>

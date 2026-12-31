@@ -1,0 +1,117 @@
+/// Reads what the guide writes: plain text, with links to places on the workbench.
+namespace guide
+
+/// A piece of an answer. `place` is what it points at, or "".
+@derive(Eq, Show)
+pub struct Piece { pub text: str, pub place: str = "" }
+
+/// A program in an answer.
+@derive(Eq, Show)
+pub enum Program {
+    None
+    /// It is still being written, or was cut off.
+    Started
+    Whole { code: str }
+}
+
+@derive(Eq, Show)
+pub struct Answer { pub pieces: Vec<Piece> = [], pub program: Program = .None }
+
+priv const FENCE: str = "```"
+
+/// Splits an answer into pieces, and takes the program out of it. While it is still being written, the start of a
+/// link is held back until the rest of it has come.
+pub fn read_answer(answer: str, finished: bool) -> Answer {
+    let out = Answer {}
+    let plain = std.bytes.Bytes.new()
+    let after_program = false
+    let i: u64 = 0
+    while i < answer.len() {
+        if begins(answer, i, FENCE) {
+            // What is between the fences is code. The rest of the first line only says which language it is.
+            let .Some(from) = find(answer, "\n", i) else { out.program = .Started; break }
+            let .Some(to) = find(answer, "\n```", from) else { out.program = .Started; break }
+            let code = if to > from { answer[from + 1u64..to].clone() } else { "" }
+            i = to + 1u64 + FENCE.len()
+            if code.contains("setup") && code.contains("loop") {
+                out.program = .Whole { code }
+                let words = std.text.from_utf8_lossy(plain.view_of()).trim_end().clone()
+                plain.clear()
+                plain.push_str(words)
+                while i < answer.len() && (answer.byte(i) == '\n' || answer.byte(i) == ' ') { i += 1u64 }
+                after_program = true
+            } else { plain.push_str(code) }
+            continue
+        }
+        if after_program {
+            if !plain.is_empty() || !out.pieces.is_empty() { plain.push_str("\n\n") }
+            after_program = false
+        }
+        let c = answer.byte(i)
+        // A fence that has only begun.
+        if c == '`' && !finished && answer.len() - i < FENCE.len() { break }
+        // Claude sometimes writes Markdown out of habit. The marks for bold and code are left out.
+        if c == '`' || (c == '*' && i + 1u64 < answer.len() && answer.byte(i + 1u64) == '*') {
+            i += if c == '*' { 2u64 } else { 1u64 }
+            continue
+        }
+        if c == '[' {
+            match link_at(answer, i) {
+                .Whole { words, place, end } => {
+                    push_plain(mut out.pieces, mut plain)
+                    out.pieces.push(Piece { text: words, place })
+                    i = end
+                    continue
+                }
+                .Started => if !finished { break }
+                .None => {}
+            }
+        }
+        plain.push_byte(c)
+        i += 1u64
+    }
+    push_plain(mut out.pieces, mut plain)
+    out
+}
+
+/// Compares bytes, because `at` can be in the middle of a letter that takes several.
+priv fn begins(text: str, at: u64, what: str) -> bool {
+    if at + what.len() > text.len() { return false }
+    for k in 0..what.len() { if text.byte(at + k) != what.byte(k) { return false } }
+    true
+}
+
+/// Where `what` is, at `from` or after it.
+priv fn find(text: str, what: str, from: u64) -> Option<u64> {
+    for i in from..text.len() { if begins(text, i, what) { return .Some(i) } }
+    .None
+}
+
+priv enum Link {
+    Whole { words: str, place: str, end: u64 }
+    /// It may still become one.
+    Started
+    None
+}
+
+/// The link that begins at the bracket at `from`. It has to end on the same line.
+priv fn link_at(text: str, from: u64) -> Link {
+    let middle: u64 = 0
+    for i in from + 1u64..text.len() {
+        let c = text.byte(i)
+        if c == '\n' || (c == '[' && middle == 0u64) { return .None }
+        if middle == 0u64 && c == ']' {
+            if i + 1u64 == text.len() { return .Started }
+            if text.byte(i + 1u64) != '(' { return .None }
+            middle = i
+        }
+        if middle > 0u64 && c == ')' { return .Whole { words: text[from + 1u64..middle].clone(), place: text[middle + 2u64..i].clone(), end: i + 1u64 } }
+    }
+    .Started
+}
+
+priv fn push_plain(mut pieces: Vec<Piece>, mut plain: std.bytes.Bytes) {
+    if plain.is_empty() { return }
+    pieces.push(Piece { text: std.text.from_utf8_lossy(plain.view_of()) })
+    plain.clear()
+}

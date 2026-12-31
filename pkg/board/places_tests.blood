@@ -1,0 +1,50 @@
+/// Points at every place on the desk, the way the window does.
+namespace board
+
+priv const W: f32 = 760.0
+priv const H: f32 = 680.0
+
+test "every place can be seen from the view that is meant to show it" {
+    let all = places()
+    let wrong = std.bytes.Bytes.new()
+    for i in 0..all.len() {
+        let c = all[i].view()
+        let .Some((x, y, _)) = c.shows(W, H, all[i].at) else { assert false; return }
+        // Clear of the bars above and below, and of the edges.
+        assert x > W * 0.1 && x < W * 0.9 && y > H * 0.15 && y < H * 0.85
+        let .Some((found, _)) = place_under(all, c, W, H, x, y) else { wrong.push_str("${all[i].id} -> none; "); continue }
+        if found != i { wrong.push_str("${all[i].id} -> ${all[found].id} at $x $y; ") }
+    }
+    assert std.text.from_utf8_lossy(wrong.view_of()) == ""
+}
+
+test "no two places have the same name to point with" {
+    let all = places()
+    for i in 0..all.len() {
+        assert place_named(all, all[i].id) == .Some(i)
+        for byte in std.bytes.of_str(all[i].id) { assert (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') || byte == '-' }
+        assert !all[i].name.is_empty() && all[i].about.ends_with(".")
+    }
+    assert place_named(all, "sofa") is .None
+}
+
+test "the wired pins are where the wires start" {
+    let all = places()
+    let w = wiring()
+    for (id, hole) in [("pin-4", w.signal.0), ("pin-gnd", w.to_rail.0)] {
+        let .Some(i) = place_named(all, id) else { assert false; return }
+        // The wire is one hole in front of the pin, on the same strip.
+        assert solid.x_of(all[i].at) == hole.middle().0
+    }
+}
+
+test "nothing is under the pointer beside the breadboard" {
+    let all = places()
+    assert place_under(all, first_view(), W, H, 4.0, 4.0) is .None
+    assert place_under(all, first_view(), W, H, W - 4.0, H - 4.0) is .None
+}
+
+test "every step of the walk is a place" {
+    let all = places()
+    for id in WALK { assert place_named(all, id) is .Some(_) }
+}

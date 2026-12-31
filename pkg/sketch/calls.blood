@@ -1,0 +1,199 @@
+/// Calls: what a program asks its own functions, BreadBox's and the serial port to do.
+namespace sketch
+
+/// `name(...)`, from the bracket on.
+fn Maker.call(mut m: Maker, name: str, line: u64) -> Value fails { Mistake } {
+    if name == "sizeof" { return m.size_of()? }
+    if !m.mine && name == "__read" {
+        m.at += 1u64
+        let v = m.value()?
+        m.fetch(v, A0)?
+        m.need(")")?
+        m.put(load_word(A0, A0, 0u32))
+        return Value { ty: UNSIGNED, held: .Here }
+    }
+    if !m.mine && name == "__write" {
+        m.at += 1u64
+        let to = m.value()?
+        m.fetch(to, A0)?
+        m.push()
+        m.need(",")?
+        let v = m.value()?
+        m.fetch(v, A0)?
+        m.need(")")?
+        m.pop(T1)
+        m.put(op_store(2u32, A0, T1, 0u32))
+        return Value { ty: NO_TYPE, held: .Nothing }
+    }
+    // F("text") keeps text out of the memory on other boards. Here it is never in it.
+    if name == "F" && m.find_function(name, 1u64) is .None {
+        m.at += 1u64
+        let v = m.value()?
+        m.need(")")?
+        return v
+    }
+    let count = m.count_values()
+    let .Some(f) = m.find_function(name, count) else { fail Mistake { line, why: m.no_such_call(name, count) } }
+    m.at += 1u64
+    // In C++, these take any kind of value as it is.
+    let takes_any = !m.functions[f].mine && (name == "abs" || name == "min" || name == "max" || name == "constrain")
+    let given: Vec<Type> = []
+    for i in 0..count {
+        if i > 0u64 { m.need(",")? }
+        let v = if takes_any { m.value()? } else { m.value_to_cut()? }
+        given.push(v.ty)
+        let to = m.functions[f].takes[i]
+        m.fetch_as(v, to)?
+        if i + 1u64 < count { m.push() }
+    }
+    m.need(")")?
+    if takes_any && name != "abs" { return m.put_pick(f, given) }
+    m.put_call(f, count)
+    let gives = m.functions[f].gives
+    Value { ty: gives, held: if gives == NO_TYPE { .Nothing } else { .Here } }
+}
+
+/// `min`, `max` or `constrain`. As in C++, two values are compared as unsigned if one of them is, and what comes out
+/// is of the kind they share.
+priv fn Maker.put_pick(mut m: Maker, f: u64, given: Vec<Type>) -> Value {
+    let ty = given[0]
+    let unsigned = false
+    for g in given {
+        if g != ty { ty = joined(ty, g) }
+        unsigned = unsigned || g == UNSIGNED
+    }
+    if !unsigned { m.put_call(f, given.len()) } else if given.len() == 2u64 { m.call_own("__${m.functions[f].name}", 2u64) } else {
+        for i in 1..3u64 {
+            m.push()
+            m.put_number(A0, if joined(given[0], given[i]) == UNSIGNED { 1u32 } else { 0u32 })
+        }
+        m.call_own("__constrain", 5u64)
+    }
+    Value { ty, held: .Here }
+}
+
+/// The last value is in a0, and the others are on the stack.
+fn Maker.put_call(mut m: Maker, f: u64, count: u64) {
+    if count > 1u64 {
+        m.put(copy(A0 + count.to_u32() - 1u32, A0))
+        for i in 1u64..count { m.pop(A0 + (count - 1u64 - i).to_u32()) }
+    }
+    m.calls.push((m.code.len(), f))
+    m.put(0u32)
+}
+
+/// Why there is nothing to call, in words.
+priv fn Maker.no_such_call(m: Maker, name: str, count: u64) -> str {
+    let takes: Vec<u64> = []
+    for f in m.functions { if f.name == name && !takes.contains(f.takes.len()) { takes.push(f.takes.len()) } }
+    if takes.is_empty() {
+        if m.find_variable(name) is .Some(_) { return "$name is a variable, so it can't be called with ( )." }
+        if m.unsupported(name) is .Some(why) { return why }
+        return m.unknown(name, true)
+    }
+    let wants = if takes.len() == 1u64 { "${takes[0]}" } else { "${takes[0]} or ${takes[1]}" }
+    "$name needs $wants value${if takes.len() == 1u64 && takes[0] == 1u64 { "" } else { "s" }} in its brackets, and here it gets $count."
+}
+
+/// How many values there are in the brackets that begin here.
+priv fn Maker.count_values(m: Maker) -> u64 {
+    if m.then_mark(")") { return 0u64 }
+    let count: u64 = 1
+    let inside: u64 = 0
+    for i in m.at..m.words.len() {
+        if m.words[i].kind != .Mark { continue }
+        match m.words[i].text {
+            "(" | "[" | "{" => inside += 1u64
+            ")" | "]" | "}" => { inside -= 1u64; if inside == 0u64 { return count } }
+            "," => if inside == 1u64 { count += 1u64 }
+            ";" => return count
+            _ => {}
+        }
+    }
+    count
+}
+
+/// `sizeof(list)`, which programs use to count what is in a list.
+priv fn Maker.size_of(mut m: Maker) -> Value fails { Mistake } {
+    m.need("(")?
+    let size: u32 = 0
+    if m.is_type_at(m.at) {
+        let (base, _) = m.type_here()?
+        size = if m.take("*") { 4u32 } else { base.size() }
+    } else {
+        let name = m.words[m.at].text.clone()
+        let line = m.line()
+        let .Some(v) = m.find_variable(name) else { fail Mistake { line, why: m.unknown(name, false) } }
+        m.at += 1u64
+        let length = m.length_of(name)
+        let one = m.is_mark("[")
+        if one {
+            // Only how large it is matters, so nothing is worked out.
+            m.at += 1u64
+            let start = m.code.len()
+            let uses = m.text_uses.len()
+            let calls = m.calls.len()
+            let _ = m.value()?
+            m.need("]")?
+            m.code.truncate(start)
+            m.text_uses.truncate(uses)
+            m.calls.truncate(calls)
+        }
+        size = if one || !v.ty.many { v.ty.base.size() } else if length > 0u32 { length * v.ty.base.size() } else { 4u32 }
+    }
+    m.need(")")?
+    Value { ty: UNSIGNED, held: .Known { value: size } }
+}
+
+/// `Serial.something(...)`, from the dot on.
+fn Maker.serial(mut m: Maker, line: u64) -> Value fails { Mistake } {
+    m.at += 1u64
+    let name = m.words[m.at].text.clone()
+    m.at += 1u64
+    let nothing = Value { ty: NO_TYPE, held: .Nothing }
+    match name {
+        "print" | "println" | "write" | "begin" | "end" | "flush" => {}
+        "available" | "read" | "readString" | "readStringUntil" | "parseInt" | "peek" => fail Mistake { line, why: "Nothing can be sent to the program yet, so Serial.$name doesn't work." }
+        "printf" => fail Mistake { line, why: "Serial.printf doesn't work yet. Use Serial.print for each part, one after the other." }
+        _ => {
+            let best = ""
+            let closest: u64 = 3
+            for w in ["print", "println", "begin"] { closer(name, w, mut best, mut closest) }
+            fail Mistake { line, why: if best.is_empty() { "Serial has nothing called $name." } else { "Serial has nothing called $name. Did you mean $best?" } }
+        }
+    }
+    if !m.is_mark("(") { fail Mistake { line, why: "Serial.$name needs brackets after it, such as Serial.$name()." } }
+    let count = m.count_values()
+    m.at += 1u64
+    let most: u64 = match name { "print" | "println" => 2, "write" | "begin" => 1, _ => 0 }
+    if count > most { fail Mistake { line, why: if most == 2u64 { "Serial.$name prints one thing at a time. Use it once for each part." } else { "Serial.$name gets more values than it takes." } } }
+    if name == "begin" || name == "end" || name == "flush" {
+        // The port is ready from the start, whatever speed the program asks for.
+        if count == 1u64 { let speed = m.value_to_cut()?; m.fetch(speed, A0)? }
+        m.need(")")?
+        return nothing
+    }
+    if count == 0u64 && name != "println" { fail Mistake { line, why: "Serial.$name needs something to print in its brackets." } }
+    if count > 0u64 {
+        let v = m.value()?
+        let printer = if v.ty.is_text() { "__text" } else if name == "write" || v.ty.base == .Char && count == 1u64 { "__send" } else if v.ty.base == .Unsigned { "__unsigned" } else { "__number" }
+        if v.ty.many && !v.ty.is_text() { fail Mistake { line, why: "A whole list can't be printed at once. Print one of it at a time." } }
+        if count == 2u64 && v.ty.many { fail Mistake { line, why: "Serial.$name prints one thing at a time. Use it once for each part." } }
+        let takes = if printer == "__text" { TEXT } else if printer == "__send" { CHAR } else if printer == "__unsigned" { UNSIGNED } else { INT }
+        m.fetch_as(v, takes)?
+        let values: u64 = if printer == "__unsigned" || printer == "__number" { 2 } else { 1 }
+        if values == 2u64 {
+            m.push()
+            if count == 2u64 { m.need(",")?; let base = m.value()?; m.fetch_as(base, UNSIGNED)? } else { m.put_number(A0, 10u32) }
+        }
+        m.call_own(printer, values)
+    }
+    m.need(")")?
+    if name == "println" { m.call_own("__line", 0u64) }
+    nothing
+}
+
+/// Calls one of BreadBox's own functions.
+fn Maker.call_own(mut m: Maker, name: str, count: u64) {
+    for i in 0..m.functions.len() { if m.functions[i].name == name { m.put_call(i, count); return } }
+}

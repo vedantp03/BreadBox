@@ -9,6 +9,14 @@ priv const STILL_DOTS: f32 = 3_000_000.0
 /// How long a frame usually takes, in seconds.
 priv const USUAL_FRAME: f32 = 0.016
 
+/// A fade in small steps looks smooth with a new picture every 30 thousandths of a second. Each one takes work,
+/// because the brightness of every dot changes. A larger step is shown at once.
+priv const SMALL_STEP: f32 = 0.1
+priv const FADE_NS: u64 = 30_000_000
+
+/// How many points the pointer has to move before it turns the workbench.
+priv const DRAG_STARTS: f32 = 4.0
+
 struct Stage {
     priv scene: solid.Scene
     priv camera: solid.Orbit
@@ -19,9 +27,12 @@ struct Stage {
     priv size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     priv scale: f32 = 0.0
     priv light: f32 = 0.0
+    priv lit_ns: u64 = 0
     priv at_ns: u64 = 0
     /// Whether the last update had nothing to draw, so the time since then isn't part of a move.
     priv rested: bool = false
+    /// Whether the pointer has moved far enough for a drag. A hand is never quite still during a click.
+    priv dragged: bool = false
     /// How far the pointer had moved when the camera last followed it.
     priv followed_x: f32 = 0.0
     priv followed_y: f32 = 0.0
@@ -32,16 +43,21 @@ struct Stage {
 fn Stage.new() -> Stage needs { std.tasks.Tasks } { Stage { scene: board.scene(view.C_STAGE), camera: solid.Orbit.new(board.first_view(), board.parts_block()), shot: solid.Shot.new() } }
 
 fn Stage.grab(mut s: Stage) {
+    s.dragged = false
     s.followed_x = 0.0
     s.followed_y = 0.0
 }
 
-/// Turns the camera to where the pointer is, `dx` and `dy` points from where it took hold.
-fn Stage.turn(mut s: Stage, dx: f32, dy: f32) {
+/// Turns the camera to where the pointer is, `dx` and `dy` points from where it took hold. False if that is too
+/// little to be a drag.
+fn Stage.turn(mut s: Stage, dx: f32, dy: f32) -> bool {
+    if !s.dragged && std.f32.hypot(dx, dy) < DRAG_STARTS { return false }
+    s.dragged = true
     s.camera.turn(dx - s.followed_x, dy - s.followed_y)
     s.followed_x = dx
     s.followed_y = dy
     s.busy = true
+    true
 }
 
 /// Turns the camera by a step of its own. A drag that is going on isn't disturbed.
@@ -49,6 +65,9 @@ fn Stage.nudge(mut s: Stage, dx: f32, dy: f32) {
     s.camera.turn(dx, dy)
     s.busy = true
 }
+
+/// Whether the pointer turned the workbench since it took hold.
+fn Stage.was_dragged(s: Stage) -> bool { s.dragged }
 
 /// Goes closer to the place at `(x, y)`, or away from it. False when the view stays as it is, which it always does
 /// while there is no picture yet to point at.
@@ -61,6 +80,25 @@ fn Stage.zoom(mut s: Stage, by: f32, x: f32, y: f32) -> bool {
 fn Stage.go_home(mut s: Stage) {
     s.camera.go_home()
     s.busy = true
+}
+
+/// Goes to the view that shows a place.
+fn Stage.visit(mut s: Stage, p: board.Place) {
+    s.camera.go_to(p.view())
+    s.busy = true
+}
+
+/// The place under a point on the stage, and the very spot on it.
+fn Stage.under(s: Stage, places: Vec<board.Place>, x: f32, y: f32) -> Option<(u64, simd<f32, 4>)> {
+    let c = s.camera.shown()
+    let .Some((i, far)) = board.place_under(places, c, s.size.w, s.size.h, x, y) else { return .None }
+    .Some((i, c.point(s.size.w, s.size.h, x, y, far)))
+}
+
+/// The ring around something `reach` millimetres wide, the way the camera sees it now: its middle and how wide it is.
+fn Stage.ring(s: Stage, at: simd<f32, 4>, reach: f32) -> Option<(f32, f32, f32)> {
+    let .Some((x, y, millimetre)) = s.camera.shown().shows(s.size.w, s.size.h, at) else { return .None }
+    .Some((x, y, std.f32.min(std.f32.max(reach * millimetre, 13.0), std.f32.min(s.size.w, s.size.h) * 0.3)))
 }
 
 /// Whether the picture is still the right one for this size, this screen and this much light.
@@ -83,7 +121,12 @@ fn Stage.update(mut s: Stage, size: ui.Size, scale: f32, light: f32, now_ns: u64
     s.busy = changed
     s.rested = !changed
     if !changed && light == s.light { return false }
+    if !changed && std.f32.abs(light - s.light) < SMALL_STEP && now_ns < s.lit_ns + FADE_NS {
+        s.busy = true
+        return false
+    }
     s.light = light
+    s.lit_ns = now_ns
     s.shot.develop(light, mut s.pixels)
     true
 }

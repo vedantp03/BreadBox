@@ -1,0 +1,88 @@
+/// Breaks a message into lines that fit its column, so that its height is known before it is drawn.
+namespace view
+
+/// The part of a line that comes from one piece of the message.
+priv struct Stretch { piece: u64, text: str }
+
+/// An empty line is only a small gap.
+priv struct Row { runs: Vec<Stretch> = [] }
+
+priv const ROW_H: f32 = 19.0
+priv const GAP_H: f32 = 8.0
+
+priv fn row_height(r: Row) -> f32 { if r.runs.is_empty() { GAP_H } else { ROW_H } }
+
+priv struct Filling {
+    rows: Vec<Row> = []
+    row: Row = Row {}
+    row_w: f32 = 0.0
+    /// The word that is being read. It may run through several pieces, such as a link and the comma after it.
+    word: Vec<Stretch> = []
+    /// The piece that the space before the word belongs to.
+    space: Option<u64> = .None
+}
+
+priv fn wrap(mut v: ui.View<Msg>, pieces: Vec<Piece>, font: ui.Font, width: f32) -> Vec<Row> {
+    let f = Filling {}
+    for p in 0..pieces.len() {
+        let text = pieces[p].text
+        let from: u64 = 0
+        for i in 0..=text.len() {
+            let c = if i < text.len() { text.byte(i) } else { ' ' }
+            if c != ' ' && c != '\n' { continue }
+            if i > from { put(mut f.word, p, text[from..i].clone()) }
+            from = i + 1u64
+            // The end of a piece isn't the end of the word.
+            if i == text.len() { break }
+            end_word(mut f, mut v, font, width)
+            if c == '\n' { end_row(mut f) } else { f.space = .Some(p) }
+        }
+    }
+    end_word(mut f, mut v, font, width)
+    if !f.row.runs.is_empty() { end_row(mut f) }
+    f.rows
+}
+
+priv fn put(mut runs: Vec<Stretch>, piece: u64, text: str) {
+    if !runs.is_empty() && runs[runs.len() - 1u64].piece == piece {
+        let last = runs.len() - 1u64
+        runs[last].text = "${runs[last].text}$text"
+    } else { runs.push(Stretch { piece, text: text.clone() }) }
+}
+
+priv fn end_row(mut f: Filling) {
+    f.rows.push(std.mem.replace(mut f.row, Row {}))
+    f.row_w = 0.0
+    f.space = .None
+}
+
+/// Puts the word on the line, or on the next one if there is no room.
+priv fn end_word(mut f: Filling, mut v: ui.View<Msg>, font: ui.Font, width: f32) {
+    let word = std.mem.replace(mut f.word, [])
+    if word.is_empty() { return }
+    let w: f32 = 0.0
+    for r in word { w += v.measure_text(r.text, font) }
+    let space_w = if f.space is .Some(_) && !f.row.runs.is_empty() { v.measure_text(" ", font) } else { 0.0 }
+    if f.row_w + space_w + w > width && !f.row.runs.is_empty() { end_row(mut f) } else if space_w > 0.0 {
+        if f.space is .Some(p) { put(mut f.row.runs, p, " ") }
+        f.row_w += space_w
+    }
+    f.space = .None
+    if w <= width {
+        for r in word { put(mut f.row.runs, r.piece, r.text) }
+        f.row_w += w
+        return
+    }
+    // Longer than a whole line: it is broken wherever the line ends.
+    for r in word {
+        let at: u64 = 0
+        while at < r.text.len() {
+            let next = ui.next_utf8_cluster(r.text, at, r.text.len())
+            let one = v.measure_text(r.text[at..next], font)
+            if f.row_w + one > width && !f.row.runs.is_empty() { end_row(mut f) }
+            put(mut f.row.runs, r.piece, r.text[at..next].clone())
+            f.row_w += one
+            at = next
+        }
+    }
+}

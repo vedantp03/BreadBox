@@ -1,0 +1,86 @@
+/// The ring around a place on the workbench, and the card that says what it is.
+namespace view
+
+/// `x` and `y` are where it is on the stage, and `r` is how far around that it reaches, in points.
+pub struct Marker {
+    pub name: str
+    /// What it is for, or "" for only its name.
+    pub about: str = ""
+    pub x: f32
+    pub y: f32
+    pub r: f32
+    /// Which step of the walk this is, counted from 0, and how many there are.
+    pub step: Option<(u64, u64)> = .None
+}
+
+priv const CARD_W: f32 = 280.0
+priv const CARD_X: f32 = 14.0
+priv const CARD_Y: f32 = 11.0
+priv const NAME_H: f32 = 18.0
+priv const ABOUT_H: f32 = 18.0
+priv const STEPS_H: f32 = 40.0
+/// Between the ring and the card, with a line across it.
+priv const STEM: f32 = 14.0
+
+/// The ring lies under the bars, so that nothing covers their text.
+priv fn ring(mut v: ui.View<Msg>, m: Marker) {
+    v.stack("ring", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: around(m, m.r + 4.0), fill: ui.Color.clear(), radius: m.r + 4.0, border_w: 4.0, border_color: faded(C_POINT, 0.22) })
+        let _ = v.paint_rect(ui.PaintRect { at: around(m, m.r), fill: ui.Color.clear(), radius: m.r, border_w: 2.0, border_color: ink(C_POINT) })
+    }
+}
+
+priv fn around(m: Marker, r: f32) -> ui.Rect { ui.Rect.new(m.x - r, m.y - r, 2.0 * r, 2.0 * r) }
+
+/// The card lies over everything else on the stage, because it has buttons.
+priv fn card(mut v: ui.View<Msg>, m: Marker, size: ui.Size) {
+    let lines = wrap(mut v, [Piece { text: m.about.clone() }], ui.Font.sized(13.0, ui.FACE_REGULAR), CARD_W - 2.0 * CARD_X)
+    let small = lines.is_empty() && m.step is .None
+    let w = if small { v.measure_text(m.name, ui.Font.sized(13.0, ui.FACE_SEMIBOLD)).ceil() + 2.0 * CARD_X } else { CARD_W }
+    let h = 2.0 * CARD_Y + NAME_H + (if lines.is_empty() { 0.0 } else { 4.0 + lines.len().to_f32() * ABOUT_H }) + (if m.step is .None { 0.0 } else { STEPS_H })
+    // Above the ring if there is room, and always between the bars.
+    let above = m.y - m.r - STEM - h >= BAR_H + 8.0
+    let y = if above { m.y - m.r - STEM - h } else { m.y + m.r + STEM }
+    let left = std.f32.min(std.f32.max(m.x - w / 2.0, 14.0), std.f32.max(size.w - w - 14.0, 14.0)).round()
+    let top = std.f32.max(std.f32.min(y, size.h - BAR_H - 8.0 - h), BAR_H + 8.0).round()
+    let through = v.style(ui.Style { blocks_input: false })
+    v.stack("card_layer", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: through }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(m.x - 1.0, if above { m.y - m.r - STEM } else { m.y + m.r }, 2.0, STEM), fill: ink(C_POINT) })
+        v.col("place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top }, style: through }) { mut v => card_box(mut v, m, lines, small, w, h) }
+    }
+}
+
+priv fn card_box(mut v: ui.View<Msg>, m: Marker, lines: Vec<Row>, small: bool, w: f32, h: f32) {
+    let look = v.style(ui.Style { bg: .Some(ink(C_SIDE)), radius: 10.0, border_w: 1.0, border: .Some(faded(C_POINT, 0.55)), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.4 })
+    let name = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, C_TEXT)
+    let about = type_style(mut v, 13.0, ui.FACE_REGULAR, C_MUTED)
+    v.col("card", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.xy(CARD_X, CARD_Y), style: look }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(NAME_H), align: .Center }) { mut v =>
+            v.text_box("name", m.name, .Fill, .Fixed(NAME_H), name)
+            if !small { close_button(mut v) }
+        }
+        if !lines.is_empty() { v.spacer("gap", .Fill, .Fixed(4.0)) }
+        for i in 0..lines.len() { v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(ABOUT_H), align: .Center }) { mut v => for r in lines[i].runs { v.text_box("text", r.text, .Fill, .Fixed(17.0), about) } } }
+        if m.step is .Some((n, all)) { steps(mut v, n, all) }
+        v.describe_live_polite()
+    }
+}
+
+priv fn close_button(mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { radius: 5.0, hover_bg: .Some(ink(C_HOVER)), pressed_bg: .Some(ink(C_PRESS)), focus_for: v.scope_id().child("close") })
+    v.row("close", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style }) { mut v =>
+        v.on_click(.Close)
+        v.describe(0, "Close")
+        symbol(mut v, "xmark", 9.0, C_FAINT)
+    }
+}
+
+/// How far the walk is, and the way on.
+priv fn steps(mut v: ui.View<Msg>, n: u64, all: u64) {
+    let count = type_style(mut v, 12.0, ui.FACE_REGULAR, C_FAINT)
+    v.row("steps", ui.Box { w: .Fill, h: .Fixed(STEPS_H), pad: ui.Insets { top: STEPS_H - 28.0 }, gap: 4.0, align: .Center }) { mut v =>
+        v.row("count_box", ui.Box { w: .Fill, h: .Fixed(28.0), align: .Center }) { mut v => v.text_box("count", "${n + 1u64} of $all", .Fill, .Fixed(16.0), count) }
+        if n > 0u64 { quiet_button(mut v, "back", "Back", .Walk { step: n - 1u64 }) }
+        bright_button(mut v, "next", if n + 1u64 == all { "Done" } else { "Next" }, .Hug, 28.0, .Walk { step: n + 1u64 })
+    }
+}
