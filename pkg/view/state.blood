@@ -48,7 +48,8 @@ pub struct State {
     /// What the program is called.
     pub program: str = ""
     pub tab: Tab = .Chat
-    /// The program's text, and what of it runs at the moment. There is none if only a finished file is there.
+    /// The program's text, and the text of the one on the chip, even once that has crashed. There is none if only a
+    /// finished file is there.
     pub code: Draft = Draft {}
     pub running: str = ""
     pub has_code: bool = false

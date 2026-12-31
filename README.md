@@ -81,7 +81,7 @@ Other assistants aren't supported yet.
   A register that isn't modelled keeps what was written to it, and `headless` lists the ones a program used.
 - Changing the wiring, or adding parts.
   The light stays on pin 4, so the window doesn't show what a program does with other pins.
-  `headless` prints every pin that changes.
+  `headless` prints every pin that changes, but not the fast switching that dims a light.
 - Watchdogs.
   They never restart the chip here, so `headless` lists the registers of one that a program turns on.
   It leaves out those of one that stays off, because turning a watchdog off works.
