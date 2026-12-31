@@ -242,7 +242,7 @@ test "smoothing changes edges, not surfaces, and comes to an end" {
 }
 
 test "a camera moved by hand stays above the desk and near it" {
-    let o = Orbit.new(Camera { target: v3(0.0, 0.0, 7.0), yaw: 0.3, pitch: 0.7, distance: 150.0 })
+    let o = Orbit.new(Camera { target: v3(0.0, 0.0, 7.0), yaw: 0.3, pitch: 0.7, distance: 150.0 }, Block {})
     assert !o.glide(0.016)
     for _i in 0..200u64 { o.turn(31.0, -900.0); o.zoom(1.4, 600.0, 400.0, 590.0, 20.0); let _ = o.glide(0.016) }
     assert o.now.pitch > 0.1 && o.now.distance > 30.0
@@ -251,9 +251,20 @@ test "a camera moved by hand stays above the desk and near it" {
     assert o.now.pitch < 1.571 && o.now.distance < 400.0
 }
 
+test "the eye goes over a block, and stays where it is beside one" {
+    let block = Block { half: (30.0, 20.0), height: 25.0 }
+    let low = Camera { target: v3(0.0, 0.0, 5.0), yaw: 0.0, pitch: 0.2, distance: 50.0 }
+    // The eye is 49 in front of its target: 29 from the block here, and over it when the target is further back.
+    assert Orbit.new(low, block).shown().pitch == 0.2
+    let over = Orbit.new(Camera { target: v3(0.0, 35.0, 5.0), ..low }, block).shown()
+    assert close(z_of(over.eye(80.0, 60.0).at), 25.0, 0.01) && over.yaw == 0.0 && over.distance == 50.0
+    // From 33 high there is nothing in the way.
+    assert Orbit.new(Camera { target: v3(0.0, 35.0, 5.0), pitch: 0.6, ..low }, block).shown().pitch == 0.6
+}
+
 test "home is the first view again, without spinning round" {
     let home = Camera { target: v3(1.0, 2.0, 7.0), yaw: 0.3, pitch: 0.7, distance: 150.0 }
-    let o = Orbit.new(home)
+    let o = Orbit.new(home, Block {})
     // Three times round.
     for _i in 0..30u64 { o.turn(-85.0, 3.0); let _ = o.glide(0.05) }
     o.zoom(2.0, 600.0, 400.0, 100.0, 100.0)
@@ -269,7 +280,7 @@ test "home is the first view again, without spinning round" {
 
 test "zooming in keeps hold of the place under the pointer" {
     let home = Camera { target: v3(0.0, 0.0, 7.0), yaw: 0.2, pitch: 0.8, distance: 150.0 }
-    let o = Orbit.new(home)
+    let o = Orbit.new(home, Block {})
     let .Some(there) = home.touch(600.0, 400.0, 420.0, 150.0, 7.0) else { assert false; return }
     o.zoom(1.5, 600.0, 400.0, 420.0, 150.0)
     while o.glide(0.016) {}

@@ -70,10 +70,10 @@ test "an arrow key turns it just as far during a drag" {
         let s = Stage.new()
         let now: u64 = 0
         let _ = settle(mut s, SMALL, 0.0, mut now)
-        let first = s.camera.now
+        let first = s.camera.shown()
         s.nudge(40.0, 10.0)
         let _ = settle(mut s, SMALL, 0.0, mut now)
-        let second = s.camera.now
+        let second = s.camera.shown()
         assert second.yaw != first.yaw && second.pitch != first.pitch
         // The pointer ends where it took hold, so only the key's turn is left.
         s.grab()
@@ -81,7 +81,7 @@ test "an arrow key turns it just as far during a drag" {
         s.nudge(40.0, 10.0)
         s.turn(0.0, 0.0)
         let _ = settle(mut s, SMALL, 0.0, mut now)
-        let third = s.camera.now
+        let third = s.camera.shown()
         assert std.f32.abs((third.yaw - second.yaw) - (second.yaw - first.yaw)) < 1e-4
         assert std.f32.abs((third.pitch - second.pitch) - (second.pitch - first.pitch)) < 1e-4
     }
@@ -92,16 +92,16 @@ test "a move after a long rest starts as smoothly as it goes on" {
         let s = Stage.new()
         let now: u64 = 0
         let _ = settle(mut s, SMALL, 0.0, mut now)
-        let from = s.camera.now.yaw
+        let from = s.camera.shown().yaw
         now += 10_000_000_000u64
         s.nudge(40.0, 0.0)
         let _ = s.update(SMALL, 1.0, 0.0, now)
-        let first = s.camera.now.yaw
+        let first = s.camera.shown().yaw
         now += FRAME_NS
         let _ = s.update(SMALL, 1.0, 0.0, now)
-        let second = s.camera.now.yaw
+        let second = s.camera.shown().yaw
         let _ = settle(mut s, SMALL, 0.0, mut now)
-        let to = s.camera.now.yaw
+        let to = s.camera.shown().yaw
         // Frames of the same length each leave the same share of the way.
         assert first != from && second != first
         assert std.f32.abs((to - first) / (to - from) - (to - second) / (to - first)) < 0.01

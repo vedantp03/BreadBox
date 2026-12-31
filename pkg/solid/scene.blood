@@ -154,7 +154,7 @@ priv fn Scene.one(s: Scene, e: Eye, flats: [Flat], id: u32, x: f32, y: f32) -> L
 
 /// Where on a triangle a place in the picture is, and what is there.
 @inline(always)
-priv fn Scene.spot(s: Scene, e: Eye, f: Flat, x: f32, y: f32) -> (Spot, Surface) {
+fn Scene.spot(s: Scene, e: Eye, f: Flat, x: f32, y: f32) -> (Spot, Surface) {
     let t = s.mesh.tris[f.tri.to_u64()]
     let (a, b, c) = (s.mesh.corners[t.a.to_u64()], s.mesh.corners[t.b.to_u64()], s.mesh.corners[t.c.to_u64()])
     // Things shrink with distance, so the corners count by how near they are.

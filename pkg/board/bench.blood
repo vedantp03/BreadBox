@@ -65,6 +65,9 @@ priv fn has_hole(row: u64, col: u64) -> bool { (row > 1u64 && row < 12u64) || co
 /// The view the window starts with.
 pub fn first_view() -> solid.Camera { solid.Camera { target: solid.v3(1.0, -1.5, 7.0), yaw: 0.36, pitch: 0.72, distance: 158.0, raise: 0.05 } }
 
+/// What the camera stays out of: everything over the breadboard, up to a little above the light.
+pub fn parts_block() -> solid.Block { solid.Block { half: (HALF_LONG, HALF_DEEP), height: BULB_LOW + BULB_ROUND + BULB + 2.0 } }
+
 pub fn scene(behind: u32) -> solid.Scene needs { std.tasks.Tasks } {
     let m = solid.Mesh.new()
     breadboard(mut m)

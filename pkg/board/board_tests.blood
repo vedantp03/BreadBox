@@ -75,31 +75,85 @@ test "no side of the USB socket is missing" {
     }
 }
 
-/// Whether what is printed leads from the pin at `x` to beside the module, in steps of a tenth of a millimetre.
+/// How many steps of a twentieth of a millimetre a pin is from the left edge of what is printed.
+priv fn pin_step(i: u64) -> u64 { ((column(FIRST_PIN - i) - board_x() + 22.0) * 20.0).round().to_u64() }
+
+/// Follows what is printed from pin `i`. Says how near the middle of the board it leads, and how many pins it touches.
 /// `side` is 1 for the pins at the back, and -1 for those at the front.
-priv fn leads_inwards(p: solid.Picture, x: f32, side: f32) -> bool {
+priv fn follow(p: solid.Picture, i: u64, side: f32) -> (f32, u64) {
+    let (wide, high) = (880u64, 127u64)
     let left = board_x() - 22.0
-    let seen: Vec<bool> = Vec.filled(440u64 * 48u64, false)
-    let next: Vec<(u64, u64)> = [(((x - left) * 10.0).round().to_u64(), 47u64)]
+    let seen: Vec<bool> = Vec.filled(wide * high, false)
+    let next: Vec<(u64, u64)> = [(pin_step(i), high - 1u64)]
+    let nearest = high
     while !next.is_empty() {
-        let .Some(at) = next.try_pop() else { return false }
-        let (i, j) = at
-        if seen[j * 440u64 + i] { continue }
-        seen[j * 440u64 + i] = true
+        let .Some(at) = next.try_pop() else { break }
+        let (x, y) = at
+        if seen[y * wide + x] { continue }
         // The bare board is darker than what is printed on it.
-        if solid.x_of(p.look(left + i.to_f32() * 0.1, side * (6.7 + j.to_f32() * 0.1), 0.0)) < 0.0095 { continue }
-        if j == 0u64 { return true }
-        next.push((i - 1u64, j))
-        next.push((i + 1u64, j))
-        next.push((i, j - 1u64))
-        if j < 47u64 { next.push((i, j + 1u64)) }
+        if solid.x_of(p.look(left + x.to_f32() * 0.05, side * (5.1 + y.to_f32() * 0.05), 0.0)) < 0.0095 { continue }
+        seen[y * wide + x] = true
+        nearest = std.num.min(nearest, y)
+        next.push((x - 1u64, y))
+        next.push((x + 1u64, y))
+        if y > 0u64 { next.push((x, y - 1u64)) }
+        if y + 1u64 < high { next.push((x, y + 1u64)) }
     }
-    false
+    let pins: u64 = 0
+    for k in 0..15u64 { if seen[(high - 1u64) * wide + pin_step(k)] { pins += 1u64 } }
+    (5.1 + nearest.to_f32() * 0.05, pins)
 }
 
-test "every pin's printed track is in one piece" {
+test "every pin's printed track is in one piece, and touches no other pin" {
     let p = board_printing(board_x())
-    for i in 0..15u64 { for side in [-1.0f32, 1.0f32] { assert leads_inwards(p, column(FIRST_PIN - i), side) } }
+    for side in [-1.0f32, 1.0f32] {
+        for i in 0..15u64 {
+            let (nearest, pins) = follow(p, i, side)
+            // The first six end at the module, and the others beside it.
+            assert nearest < (if i < 6u64 { 6.75f32 } else { 5.15f32 }) && pins == 1u64
+        }
+    }
+}
+
+test "the eye never gets in among the parts, however it turns" {
+    provide { std.tasks.PoolTasks } {
+        let s = scene(0x15161A)
+        let top: f32 = 0.0
+        for c in s.mesh.corners {
+            assert std.f32.abs(solid.x_of(c.at)) < HALF_LONG + 0.01 && std.f32.abs(solid.y_of(c.at)) < HALF_DEEP + 0.01
+            top = std.f32.max(top, solid.z_of(c.at))
+        }
+        for a in 0..9u64 {
+            for b in 0..6u64 {
+                let target = solid.v3(a.to_f32() * 10.0 - 40.0, b.to_f32() * 10.0 - 25.0, 7.0)
+                let o = solid.Orbit.new(solid.Camera { target, yaw: 0.0, pitch: 0.14, distance: 42.0 }, parts_block())
+                let first = o.shown()
+                let before = first.pitch
+                // A little more than once round, two points of dragging at a time.
+                for _i in 0..420u64 {
+                    o.turn(2.0, 0.0)
+                    let _ = o.glide(0.016)
+                    let c = o.shown()
+                    let at = c.eye(40.0, 30.0).at
+                    let over = std.f32.abs(solid.x_of(at)) < HALF_LONG && std.f32.abs(solid.y_of(at)) < HALF_DEEP
+                    assert !over || solid.z_of(at) > top + 1.0
+                    assert std.f32.abs(c.pitch - before) < 0.06
+                    before = c.pitch
+                }
+                o.turn(-840.0, 0.0)
+                while o.glide(0.016) {}
+                let last = o.shown()
+                assert std.f32.abs(last.yaw - first.yaw) < 0.001 && std.f32.abs(last.pitch - first.pitch) < 0.005
+            }
+        }
+    }
+}
+
+test "the parts change neither the first view nor a low one from the side" {
+    assert solid.Orbit.new(first_view(), parts_block()).shown().pitch == first_view().pitch
+    let (x, y) = wiring().light.0.middle()
+    let low = solid.Camera { target: solid.v3(x, y, 7.0), yaw: 0.0, pitch: 0.14, distance: 42.0 }
+    assert solid.Orbit.new(low, parts_block()).shown().pitch == 0.14
 }
 
 test "the first view shows the whole breadboard" {

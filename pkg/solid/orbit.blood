@@ -2,10 +2,11 @@
 namespace solid
 
 pub struct Orbit {
-    /// Where the camera is now.
-    pub now: Camera
+    /// Where the camera is now, before it makes way for the block.
+    priv now: Camera
     priv goal: Camera
     priv home: Camera
+    priv block: Block
 }
 
 /// Radians for each point the pointer moves.
@@ -19,7 +20,11 @@ priv const FARTHEST: f32 = 1.7
 /// The camera covers most of the way to its goal in this many seconds.
 priv const GLIDE: f32 = 0.07
 
-pub fn Orbit.new(home: Camera) -> Orbit { Orbit { now: home, goal: home, home } }
+/// The eye never gets inside `block`.
+pub fn Orbit.new(home: Camera, block: Block) -> Orbit { Orbit { now: home, goal: home, home, block } }
+
+/// The view to draw. What the block does to it is undone once the camera has turned away again.
+pub fn Orbit.shown(o: Orbit) -> Camera { o.now.clear_of(o.block) }
 
 /// Turns with the pointer, as if it had hold of the desk.
 pub fn Orbit.turn(mut o: Orbit, dx: f32, dy: f32) {
@@ -35,7 +40,7 @@ pub fn Orbit.zoom(mut o: Orbit, by: f32, w: f32, h: f32, x: f32, y: f32) {
     if to == from { return }
     o.goal.distance = to
     if to < from {
-        let .Some(there) = o.now.touch(w, h, x, y, z_of(o.home.target)) else { return }
+        let .Some(there) = o.shown().touch(w, h, x, y, z_of(o.home.target)) else { return }
         let held = there * v3(1.0, 1.0, 1.0)
         // The camera never leaves the desk behind.
         let far = std.f32.hypot(x_of(held), y_of(held))

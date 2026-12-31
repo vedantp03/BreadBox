@@ -11,7 +11,7 @@ priv const USUAL_FRAME: f32 = 0.016
 
 struct Stage {
     priv scene: solid.Scene
-    camera: solid.Orbit
+    priv camera: solid.Orbit
     priv shot: solid.Shot
     /// The finished picture, four bytes for each dot.
     pixels: Vec<u8> = []
@@ -29,7 +29,7 @@ struct Stage {
     busy: bool = true
 }
 
-fn Stage.new() -> Stage needs { std.tasks.Tasks } { Stage { scene: board.scene(view.C_STAGE), camera: solid.Orbit.new(board.first_view()), shot: solid.Shot.new() } }
+fn Stage.new() -> Stage needs { std.tasks.Tasks } { Stage { scene: board.scene(view.C_STAGE), camera: solid.Orbit.new(board.first_view(), board.parts_block()), shot: solid.Shot.new() } }
 
 fn Stage.grab(mut s: Stage) {
     s.followed_x = 0.0
@@ -72,10 +72,10 @@ fn Stage.update(mut s: Stage, size: ui.Size, scale: f32, light: f32, now_ns: u64
     s.scale = scale
     let (w, h) = dots(size, scale, if moving { MOVING_DOTS } else { STILL_DOTS })
     let changed = if moving || w != s.shot.w || h != s.shot.h {
-        s.scene.draw(s.camera.now, w, h, mut s.shot)
+        s.scene.draw(s.camera.shown(), w, h, mut s.shot)
         true
     } else {
-        s.scene.refine(s.camera.now, mut s.shot)
+        s.scene.refine(s.camera.shown(), mut s.shot)
     }
     s.busy = changed
     s.rested = !changed

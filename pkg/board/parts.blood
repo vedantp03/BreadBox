@@ -4,6 +4,8 @@ namespace board
 /// Half as wide as the light's body.
 priv const BULB: f32 = 3.9
 priv const BULB_LOW: f32 = 14.0
+/// How far above its foot the light's round end starts.
+priv const BULB_ROUND: f32 = 6.4
 
 /// A round light with its longer leg at the left. The lamp is where its light comes from.
 priv fn light(mut m: solid.Mesh, legs: (Hole, Hole)) -> solid.Lamp {
@@ -15,10 +17,10 @@ priv fn light(mut m: solid.Mesh, legs: (Hole, Hole)) -> solid.Lamp {
     let chip = m.surface(solid.Surface { color: solid.paint(0xF2C14E), rough: 0.5, shine: 14.0 })
     let base = solid.Place.at(x, y, BULB_LOW)
     m.turned(base, [(0.0, 0.0), (BULB + 0.7, 0.0), (BULB + 0.7, 1.1), (BULB, 1.1)], 48, glass, false)
-    let outline: Vec<(f32, f32)> = [(BULB, 1.1), (BULB, 6.4)]
+    let outline: Vec<(f32, f32)> = [(BULB, 1.1), (BULB, BULB_ROUND)]
     for i in 1..=10u64 {
         let (s, c) = std.f32.sin_cos(i.to_f32() / 10.0 * 1.570_796_3)
-        outline.push((BULB * c, 6.4 + BULB * s))
+        outline.push((BULB * c, BULB_ROUND + BULB * s))
     }
     m.turned(base, outline, 48, glass)
     let half = PITCH / 2.0
@@ -29,7 +31,7 @@ priv fn light(mut m: solid.Mesh, legs: (Hole, Hole)) -> solid.Lamp {
     // The cup, with the part that makes the light in it.
     m.turned(solid.Place.at(x + 0.5, y, BULB_LOW + 4.4), [(0.5, 0.0), (1.35, 1.3), (1.2, 1.3), (0.6, 0.5), (0.0, 0.5)], 20, inner, false)
     m.slab(solid.Place.at(x + 0.5, y, BULB_LOW + 4.9), solid.Slab { half: (0.42, 0.42), height: 0.3, round: 0.05, bevel: 0.03, side: chip, top: chip })
-    solid.Lamp { at: solid.v3(x, y, BULB_LOW + 6.4), color: solid.v3(1.0, 0.022, 0.012), power: 1700.0 }
+    solid.Lamp { at: solid.v3(x, y, BULB_LOW + BULB_ROUND), color: solid.v3(1.0, 0.022, 0.012), power: 1700.0 }
 }
 
 /// 330 ohms: orange, orange, brown, and gold for 5% either way.

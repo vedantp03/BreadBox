@@ -120,12 +120,13 @@ priv fn board_printing(mid: f32) -> solid.Picture {
     let gold = solid.Ink { color: solid.paint(0xE8B75A), metal: 1.0 }
     let ink = solid.Ink { color: solid.paint(0xDDE1E6) }
     let radio = mid + BOARD_LONG / 2.0 - 8.6
-    // Tracks from the module to the pins, with the usual slanted corners.
+    // Tracks from the pins to the module and the parts beside it, with the usual slanted corners. The last five run
+    // inside one another, so that none crosses the next.
     for i in 0..15u64 {
         let x = column(FIRST_PIN - i)
         for side in [-1.0f32, 1.0f32] {
-            let from = std.f32.min(std.f32.max(x, mid - 9.0 + i.to_f32() * 0.2), radio + 4.0)
-            let bend = 8.6 - 0.16 * i.to_f32()
+            let from = std.f32.min(std.f32.max(x, mid - 2.6 - 0.4 * i.to_f32()), radio + 4.0)
+            let bend = std.f32.min(8.6, 11.0 - 0.4 * i.to_f32())
             p.line((x, side * ROWS[ROW_I]), (x, side * (bend + 0.6)), 0.28, track)
             let slant = std.f32.min(0.6, std.f32.max(-0.6, from - x))
             p.line((x, side * (bend + 0.6)), (x + slant, side * bend), 0.28, track)

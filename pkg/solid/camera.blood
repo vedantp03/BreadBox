@@ -13,6 +13,29 @@ pub struct Camera {
     pub raise: f32 = 0.0
 }
 
+/// A block in the middle of the desk: half its size along x and y, and its height.
+@derive(Copy)
+pub struct Block { pub half: (f32, f32) = (0.0, 0.0), pub height: f32 = 0.0 }
+
+/// How far from a block the eye starts to climb over it, in millimetres.
+priv const CLIMB: f32 = 8.0
+
+/// The same view, but from above `b` where the eye would be inside it. Just outside, the eye is already part of
+/// the way up, so that turning never makes it jump.
+fn Camera.clear_of(c: Camera, b: Block) -> Camera {
+    let (sin_pitch, cos_pitch) = std.f32.sin_cos(c.pitch)
+    let level = std.f32.min((b.height - z_of(c.target)) / c.distance, 1.0)
+    if sin_pitch >= level { return c }
+    let (sin_yaw, cos_yaw) = std.f32.sin_cos(c.yaw)
+    let reach = c.distance * cos_pitch
+    let (x, y) = (x_of(c.target) + sin_yaw * reach, y_of(c.target) - cos_yaw * reach)
+    let outside = std.f32.max(std.f32.abs(x) - b.half.0, std.f32.abs(y) - b.half.1)
+    // The way up also leads towards the target.
+    let closer = reach - c.distance * std.f32.sqrt(1.0 - level * level)
+    let part = ease(CLIMB, 0.0, outside - closer)
+    Camera { pitch: c.pitch + (std.f32.asin(level) - c.pitch) * part, ..c }
+}
+
 /// Where a place in a picture of `w` by `h` meets the level `z`, unless it is above the horizon.
 pub fn Camera.touch(c: Camera, w: f32, h: f32, x: f32, y: f32, z: f32) -> Option<simd<f32, 4>> {
     let e = c.eye(w, h)
