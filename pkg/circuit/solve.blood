@@ -1,0 +1,348 @@
+/// Where the current goes. The wires and strips are joined into points, every part between two points lets through
+/// what its resistance allows, and what flows into a point flows out of it again.
+namespace circuit
+
+/// What the chip does with its pins, one bit for each.
+@derive(Copy, Eq, Show)
+pub struct Drive {
+    /// The level a pin has if it is an output.
+    pub high: u32 = 0
+    pub driven: u32 = 0
+    /// Weakly held high or low by a resistor inside the chip.
+    pub up: u32 = 0
+    pub down: u32 = 0
+}
+
+pub const IO_PINS: u64 = 22
+pub const SUPPLY: f64 = 3.3
+
+/// What a pin loses inside the chip. From the datasheet's table of DC characteristics: with its strongest drivers a pin
+/// gives 40 mA at 2.64 V and takes 28 mA at 0.495 V. Programs get the next weaker ones, with half as much.
+priv const PIN_HIGH_OHMS: f64 = 33.0
+priv const PIN_LOW_OHMS: f64 = 35.0
+priv const PULL_OHMS: f64 = 45_000.0
+/// The chip sees a level as high from somewhere between a quarter and three quarters of its supply.
+priv const HIGH_FROM: f64 = 1.65
+/// A wire, a switch that is on, or the board's supply.
+priv const JOINED_OHMS: f64 = 0.05
+/// What a point that nothing is connected to still leaks, so that its voltage is never undefined.
+priv const LEAK: f64 = 1e-9
+/// With more than this between a pin and anything that holds it, its level is anyone's guess.
+priv const LOOSE_OHMS: f64 = 5_000_000.0
+/// The BOOT button's pin is held high by a resistor on the board.
+pub const BOOT_PIN: u64 = 9
+priv const BOOT_PULL_OHMS: f64 = 10_000.0
+
+/// More current than this wears out a light, or a pin.
+pub const LIGHT_MOST: f64 = 0.020
+pub const PIN_MOST: f64 = 0.040
+/// From here on it is a short circuit. A USB socket gives no more.
+pub const SHORT_FROM: f64 = 0.5
+
+@derive(Copy)
+enum What {
+    Resist { ohms: f64 }
+    /// A light: nothing gets through below `volts`, and what is above it meets `ohms`. It looks fully on at `full`.
+    Glow { volts: f64, ohms: f64, full: f64 }
+}
+
+/// Something between two points. `part` is its place in the layout.
+@derive(Copy)
+struct Element { a: u64, b: u64, what: What, part: u64 }
+
+/// A point that is held at a voltage.
+@derive(Copy)
+struct Held { at: u64, volts: f64, ohms: f64 }
+
+/// How everything is while the chip does one thing with its pins.
+pub struct Look {
+    pub drive: Drive
+    /// The level each pin sees, one bit each, and which pins nothing holds at a level.
+    pub levels: u32 = 0
+    pub loose: u32 = 0
+    /// How bright each light is from 0 to 1, and the current through it in amperes.
+    pub glow: Vec<f32> = []
+    pub amps: Vec<f64> = []
+    /// The voltage across each buzzer.
+    pub buzz: Vec<f32> = []
+    /// The most that any pin gives or takes, and which one it is.
+    pub pin_amps: f64 = 0.0
+    pub pin: u64 = 0
+    /// The most that the board's 3.3 or 5 volts give.
+    pub supply_amps: f64 = 0.0
+    volts: Vec<f64> = []
+}
+
+/// A layout, ready to be asked what happens in it.
+pub struct Circuit {
+    points: u64 = 0
+    /// The point each strip belongs to, or `NOWHERE` if nothing could happen there.
+    point_of: Vec<u64> = []
+    pins: [u64; 22] = [NOWHERE; 22]
+    elements: Vec<Element> = []
+    held: Vec<Held> = []
+    /// What was worked out already. A program does the same few things with its pins over and over.
+    pub known: Vec<Look> = []
+    last: u64 = 0
+    /// Where the lights and the buzzers are in the layout.
+    lights: Vec<u64> = []
+    buzzers: Vec<u64> = []
+}
+
+const NOWHERE: u64 = 1_000
+priv const MOST_KNOWN: u64 = 64
+
+/// What a light needs to glow: how many volts, the resistance behind that, and the current at which it looks fully on.
+/// Blue and white ones need more volts, and give much more light for the same current.
+priv fn glow_of(c: Color) -> What {
+    match c {
+        .Yellow => .Glow { volts: 1.85, ohms: 12.0, full: 0.0033 }
+        .Green => .Glow { volts: 1.95, ohms: 14.0, full: 0.0033 }
+        .Blue | .White => .Glow { volts: 2.65, ohms: 18.0, full: 0.0015 }
+        _ => .Glow { volts: 1.75, ohms: 12.0, full: 0.0033 }
+    }
+}
+
+/// A light sensor's ohms: 200,000 in the dark and 500 in the sun.
+pub fn sensor_ohms(bright: f32) -> f64 { 200_000.0 * std.f64.exp(-5.991_464_5 * bright.to_f64()) }
+
+priv const KNOB_OHMS: f64 = 10_000.0
+/// A small piezo disc lets hardly anything through.
+priv const BUZZER_OHMS: f64 = 5_000.0
+
+/// Follows `i` to the strip that stands for all it is joined to.
+priv fn root(joined: Vec<u64>, i: u64) -> u64 {
+    let at = i
+    while joined[at] != at { at = joined[at] }
+    at
+}
+
+/// The strips, with a number that is the same for all that wires join.
+pub fn Layout.joined_strips(l: Layout) -> Vec<u64> {
+    let joined = [i for i in 0..STRIPS]
+    let join = [(p.from.strip(), p.to.strip()) for p in l.parts if p.kind.is_wire()]
+    // Opposite legs of a button are one piece of metal.
+    for p in l.parts { if p.kind is .Button { for col in [p.from.col, p.to.col] { join.push((Hole { row: p.from.row, col }.strip(), Hole { row: p.to.row, col }.strip())) } } }
+    for (a, b) in join {
+        let (x, y) = (root(joined, a), root(joined, b))
+        joined[std.num.max(x, y)] = std.num.min(x, y)
+    }
+    [root(joined, i) for i in 0..STRIPS]
+}
+
+pub fn Circuit.of(l: Layout) -> Circuit {
+    let c = Circuit {}
+    let joined = l.joined_strips()
+    // What is connected to each strip. A pin with nothing on it needs no working out.
+    let busy: Vec<u64> = Vec.filled(STRIPS, 0u64)
+    let parts: Vec<(u64, u64, What, u64)> = []
+    for i in 0..l.parts.len() {
+        let p = l.parts[i]
+        let legs = [joined[h.strip()] for h in p.legs()]
+        match p.kind {
+            .Light { color } => parts.push((legs[0], legs[1], glow_of(color), i))
+            .Resistor { ohms } => parts.push((legs[0], legs[1], .Resist { ohms: ohms.to_f64() }, i))
+            .Sensor => parts.push((legs[0], legs[1], .Resist { ohms: sensor_ohms(p.set) }, i))
+            .Buzzer => parts.push((legs[0], legs[1], .Resist { ohms: BUZZER_OHMS }, i))
+            .Button => if p.set > 0.5 { parts.push((legs[0], legs[1], .Resist { ohms: JOINED_OHMS }, i)) }
+            .Knob => {
+                let share = std.f64.min(std.f64.max(p.set.to_f64(), 0.0001), 0.9999)
+                parts.push((legs[0], legs[1], .Resist { ohms: KNOB_OHMS * share }, i))
+                parts.push((legs[1], legs[2], .Resist { ohms: KNOB_OHMS * (1.0 - share) }, i))
+            }
+            .Wire { .. } => {}
+        }
+    }
+    for (a, b, _, _) in parts { busy[a] += 1u64; busy[b] += 1u64 }
+    for (pin, front, i) in board_pins() { if !(pin is .Reset) { busy[joined[pin_hole(front, i).strip()]] += 1u64 } }
+    // The BOOT button and its resistor are on the board itself.
+    for (pin, front, i) in board_pins() { if pin == (.Io { number: BOOT_PIN }) { busy[joined[pin_hole(front, i).strip()]] += 1u64 } }
+    c.point_of = Vec.filled(STRIPS, NOWHERE)
+    for s in 0..STRIPS {
+        if joined[s] != s || busy[s] < 2u64 { continue }
+        c.point_of[s] = c.points
+        c.points += 1u64
+    }
+    for s in 0..STRIPS { c.point_of[s] = c.point_of[joined[s]] }
+    for (a, b, what, part) in parts {
+        // Both ends in the same strip: everything goes around it, and nothing through it.
+        if a == b { continue }
+        // A leg that nothing else touches still has to be somewhere.
+        for s in [a, b] { if c.point_of[s] == NOWHERE { c.point_of[s] = c.points; c.points += 1u64 } }
+        c.elements.push(Element { a: c.point_of[a], b: c.point_of[b], what, part })
+    }
+    for (pin, front, i) in board_pins() {
+        let at = c.point_of[pin_hole(front, i).strip()]
+        match pin {
+            .Io { number } => c.pins[number] = at
+            .Ground => if at != NOWHERE { c.held.push(Held { at, volts: 0.0, ohms: JOINED_OHMS }) }
+            .Volts3 => if at != NOWHERE { c.held.push(Held { at, volts: SUPPLY, ohms: JOINED_OHMS }) }
+            .Volts5 => if at != NOWHERE { c.held.push(Held { at, volts: 5.0, ohms: JOINED_OHMS }) }
+            .Reset => {}
+        }
+    }
+    let boot = c.pins[BOOT_PIN]
+    if boot != NOWHERE {
+        c.held.push(Held { at: boot, volts: SUPPLY, ohms: BOOT_PULL_OHMS })
+        if l.boot { c.held.push(Held { at: boot, volts: 0.0, ohms: JOINED_OHMS }) }
+    }
+    c.lights = [i for i in 0..l.parts.len() if l.parts[i].kind.is_light()]
+    c.buzzers = [i for i in 0..l.parts.len() if l.parts[i].kind is .Buzzer]
+    c
+}
+
+priv fn bit(pin: u64) -> u32 { 1u32 << pin.to_u32() }
+
+/// What holds a pin at a voltage from inside the chip, and through how many ohms.
+priv fn from_inside(d: Drive, pin: u64) -> Option<(f64, f64)> {
+    let high = d.high & bit(pin) != 0u32
+    if d.driven & bit(pin) != 0u32 { return .Some((if high { SUPPLY } else { 0.0 }, if high { PIN_HIGH_OHMS } else { PIN_LOW_OHMS })) }
+    if d.up & bit(pin) != 0u32 { return .Some((SUPPLY, PULL_OHMS)) }
+    if d.down & bit(pin) != 0u32 { return .Some((0.0, PULL_OHMS)) }
+    .None
+}
+
+/// How well each point conducts to every other. It is the same on both sides of its diagonal, so only the lower half
+/// is used.
+priv struct Table { n: u64, cells: Vec<f64> }
+
+fn Table.add(mut t: Table, row: u64, col: u64, x: f64) { t.cells[row * t.n + col] += x }
+
+/// Splits the table into a lower half with ones on its diagonal, and what belongs on the diagonal (Cholesky's way,
+/// without the square roots). After that, `solve` is quick.
+fn Table.split(mut t: Table) {
+    let n = t.n
+    for j in 0..n {
+        for i in j..n {
+            let x = t.cells[i * n + j]
+            for k in 0..j { x -= t.cells[i * n + k] * t.cells[j * n + k] * t.cells[k * n + k] }
+            t.cells[i * n + j] = if i == j { x } else { x / t.cells[j * n + j] }
+        }
+    }
+}
+
+/// The voltages at which `flow`, in amperes, goes into each point.
+fn Table.solve(t: Table, flow: Vec<f64>) -> Vec<f64> {
+    let n = t.n
+    let x = flow.clone()
+    for i in 0..n { for k in 0..i { x[i] -= t.cells[i * n + k] * x[k] } }
+    for i in 0..n { x[i] /= t.cells[i * n + i] }
+    for back in 1u64..=n {
+        let i = n - back
+        for k in i + 1u64..n { x[i] -= t.cells[k * n + i] * x[k] }
+    }
+    x
+}
+
+/// Adds something that lets current through between two points.
+fn Table.join(mut t: Table, a: u64, b: u64, ohms: f64) {
+    t.add(a, a, 1.0 / ohms)
+    t.add(b, b, 1.0 / ohms)
+    t.add(std.num.max(a, b), std.num.min(a, b), -1.0 / ohms)
+}
+
+/// What is the same whatever the lights do: the chip's pins, the board's supply and the resistors.
+priv fn Circuit.without_lights(c: Circuit, d: Drive) -> (Table, Vec<f64>) {
+    let t = Table { n: c.points, cells: Vec.filled(c.points * c.points, 0.0) }
+    let flow: Vec<f64> = Vec.filled(c.points, 0.0)
+    for i in 0..c.points { t.add(i, i, LEAK) }
+    for h in c.held { t.add(h.at, h.at, 1.0 / h.ohms); flow[h.at] += h.volts / h.ohms }
+    for pin in 0..IO_PINS {
+        let at = c.pins[pin]
+        if at == NOWHERE { continue }
+        if from_inside(d, pin) is .Some((volts, ohms)) { t.add(at, at, 1.0 / ohms); flow[at] += volts / ohms }
+    }
+    for e in c.elements { if e.what is .Resist { ohms } { t.join(e.a, e.b, ohms) } }
+    (t, flow)
+}
+
+/// A light either lets current through or it doesn't, and which of the two depends on all the others. So it is
+/// tried out: every light that has enough volts is switched on, and every one whose current would flow backwards off,
+/// until nothing changes any more.
+priv const MOST_TRIES: u64 = 40
+
+fn Circuit.work_out(c: Circuit, d: Drive) -> Look {
+    let (bare, bare_flow) = c.without_lights(d)
+    let on: Vec<bool> = Vec.filled(c.elements.len(), false)
+    let volts: Vec<f64> = []
+    let t = bare.clone()
+    for _try in 0..MOST_TRIES {
+        t = bare.clone()
+        let flow = bare_flow.clone()
+        for i in 0..c.elements.len() {
+            let e = c.elements[i]
+            let .Glow { volts: needs, ohms, .. } = e.what else { continue }
+            if !on[i] { continue }
+            t.join(e.a, e.b, ohms)
+            flow[e.a] += needs / ohms
+            flow[e.b] -= needs / ohms
+        }
+        t.split()
+        volts = t.solve(flow)
+        let same = true
+        for i in 0..c.elements.len() {
+            let e = c.elements[i]
+            let .Glow { volts: needs, .. } = e.what else { continue }
+            let now = volts[e.a] - volts[e.b] > needs
+            if now != on[i] { on[i] = now; same = false }
+        }
+        if same { break }
+    }
+    let look = Look { drive: d }
+    for part in c.lights {
+        let (glow, amps) = (0.0f32, 0.0f64)
+        for i in 0..c.elements.len() {
+            let e = c.elements[i]
+            let .Glow { volts: needs, ohms, full } = e.what else { continue }
+            if e.part != part || !on[i] { continue }
+            amps = std.f64.max((volts[e.a] - volts[e.b] - needs) / ohms, 0.0)
+            glow = std.f64.min(amps / full, 1.0).to_f32()
+        }
+        look.glow.push(glow)
+        look.amps.push(amps)
+    }
+    for part in c.buzzers {
+        let across: f32 = 0.0
+        for e in c.elements { if e.part == part { across = (volts[e.a] - volts[e.b]).to_f32() } }
+        look.buzz.push(across)
+    }
+    for pin in 0..IO_PINS {
+        let inside = from_inside(d, pin)
+        let at = c.pins[pin]
+        if at == NOWHERE {
+            if inside is .Some((v, _)) { if v > HIGH_FROM { look.levels = look.levels | bit(pin) } } else { look.loose = look.loose | bit(pin) }
+            continue
+        }
+        if volts[at] > HIGH_FROM { look.levels = look.levels | bit(pin) }
+        if inside is .Some((v, ohms)) {
+            let amps = std.f64.abs(v - volts[at]) / ohms
+            if d.driven & bit(pin) != 0u32 && amps > look.pin_amps { look.pin_amps = amps; look.pin = pin }
+            continue
+        }
+        // How many volts one ampere into the pin would make is how many ohms hold it.
+        let push: Vec<f64> = Vec.filled(c.points, 0.0)
+        push[at] = 1.0
+        if t.solve(push)[at] > LOOSE_OHMS { look.loose = look.loose | bit(pin) }
+    }
+    for h in c.held { if h.volts > 0.0 && h.ohms == JOINED_OHMS { look.supply_amps = std.f64.max(look.supply_amps, (h.volts - volts[h.at]) / h.ohms) } }
+    look.volts = volts
+    look
+}
+
+/// How everything is while the chip does `d` with its pins: its place in `known`.
+pub fn Circuit.look(mut c: Circuit, d: Drive) -> u64 {
+    if c.last < c.known.len() && c.known[c.last].drive == d { return c.last }
+    for i in 0..c.known.len() { if c.known[i].drive == d { c.last = i; return i } }
+    if c.known.len() >= MOST_KNOWN { c.known.clear() }
+    c.known.push(c.work_out(d))
+    c.last = c.known.len() - 1u64
+    c.last
+}
+
+/// The voltage at a pin in thousandths of a volt, or `.None` if nothing holds it at one.
+pub fn Circuit.millivolts(mut c: Circuit, d: Drive, pin: u64) -> Option<u32> {
+    let i = c.look(d)
+    if c.known[i].loose & bit(pin) != 0u32 { return .None }
+    let volts = if c.pins[pin] != NOWHERE { c.known[i].volts[c.pins[pin]] } else if from_inside(d, pin) is .Some((v, _)) { v } else { 0.0 }
+    .Some((std.f64.max(volts, 0.0) * 1000.0).round().to_u32())
+}

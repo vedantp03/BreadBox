@@ -1,0 +1,151 @@
+/// The holes of the breadboard, the metal that joins them, and the pins of the ESP32-C3 board that sits in it.
+namespace circuit
+
+pub const COLUMNS: u64 = 30
+/// The rows, from the front: a rail for ground, one for power, a to e, f to j, and the two rails at the back.
+pub const ROWS: u64 = 14
+pub const FRONT_MINUS: u64 = 0
+pub const FRONT_PLUS: u64 = 1
+pub const ROW_A: u64 = 2
+pub const ROW_B: u64 = 3
+pub const ROW_C: u64 = 4
+pub const ROW_D: u64 = 5
+pub const ROW_E: u64 = 6
+pub const ROW_F: u64 = 7
+pub const ROW_I: u64 = 10
+pub const ROW_J: u64 = 11
+pub const BACK_MINUS: u64 = 12
+pub const BACK_PLUS: u64 = 13
+
+/// The column of the board's first pin, counted from the antenna. The others are to its left.
+pub const FIRST_PIN: u64 = 16
+pub const PINS_A_SIDE: u64 = 15
+
+/// The pins of Espressif's ESP32-C3-DevKitM-1, from the antenna to the USB socket.
+pub const FRONT_PINS: [str; 15] = ["GND", "TX", "RX", "GND", "9", "8", "GND", "7", "6", "5", "4", "GND", "18", "19", "GND"]
+pub const BACK_PINS: [str; 15] = ["GND", "3V3", "3V3", "2", "3", "GND", "RST", "GND", "0", "1", "10", "GND", "5V", "5V", "GND"]
+
+@derive(Copy, Eq, Show)
+pub struct Hole { pub row: u64, pub col: u64 }
+
+/// The rails have gaps in them.
+pub fn Hole.exists(h: Hole) -> bool { h.row < ROWS && h.col < COLUMNS && (!h.is_rail() || h.col % 6u64 != 5u64) }
+
+pub fn Hole.is_rail(h: Hole) -> bool { h.row < ROW_A || h.row > ROW_J }
+
+/// Whether the ESP32-C3 board lies over it. Its own pins are in two of these rows.
+pub fn Hole.is_under_board(h: Hole) -> bool { h.row >= ROW_B && h.row <= ROW_I && h.col <= FIRST_PIN + 1u64 }
+
+/// The strips of metal: two for each column, and one for each rail.
+pub const STRIPS: u64 = 2 * COLUMNS + 4
+
+/// The strip of metal under a hole. Five holes in a column share one, and so does a whole rail.
+pub fn Hole.strip(h: Hole) -> u64 {
+    if h.row < ROW_A { return 2u64 * COLUMNS + h.row }
+    if h.row > ROW_J { return 2u64 * COLUMNS + h.row - 10u64 }
+    2u64 * h.col + (if h.row > ROW_E { 1u64 } else { 0u64 })
+}
+
+/// Every hole on a strip, from the front or from the left.
+pub fn holes_of(strip: u64) -> Vec<Hole> {
+    if strip >= 2u64 * COLUMNS {
+        let rail = strip - 2u64 * COLUMNS
+        let row = if rail < 2u64 { rail } else { rail + 10u64 }
+        return [h for h in [Hole { row, col } for col in 0..COLUMNS] if h.exists()]
+    }
+    let first = if strip % 2u64 == 0u64 { ROW_A } else { ROW_F }
+    [Hole { row: first + i, col: strip / 2u64 } for i in 0..5u64]
+}
+
+/// What the breadboard has printed beside it, such as "E20". The rails have no letters, so they are "front-12" and
+/// "back+7": which side, which of the two, and the column.
+pub fn Hole.name(h: Hole) -> str {
+    let number = h.col + 1u64
+    match h.row {
+        0 => "front-$number"
+        1 => "front+$number"
+        12 => "back-$number"
+        13 => "back+$number"
+        _ => "${"ABCDEFGHIJ"[h.row - ROW_A..h.row - ROW_A + 1u64]}$number"
+    }
+}
+
+/// The hole with that name, in large or small letters.
+pub fn hole_named(name: str) -> Option<Hole> {
+    let text = std.text.ascii_lower_str(name)
+    let (row, digits) = if text.starts_with("front-") { (FRONT_MINUS, text[6..].clone()) } else if text.starts_with("front+") { (FRONT_PLUS, text[6..].clone()) } else if text.starts_with("back-") { (BACK_MINUS, text[5..].clone()) } else if text.starts_with("back+") { (BACK_PLUS, text[5..].clone()) } else {
+        if text.is_empty() || text.byte(0) < 'a' || text.byte(0) > 'j' { return .None }
+        (ROW_A + (text.byte(0) - 'a').to_u64(), text[1..].clone())
+    }
+    let number = std.num.parse_u64(digits) ?? 0u64
+    if number == 0u64 || number > COLUMNS { return .None }
+    let h = Hole { row, col: number - 1u64 }
+    if h.exists() { .Some(h) } else { .None }
+}
+
+/// What a pin of the board is, for the electricity.
+@derive(Copy, Eq, Show)
+pub enum Pin {
+    /// One that the program can switch or read.
+    Io { number: u64 }
+    Ground
+    Volts3
+    Volts5
+    Reset
+}
+
+pub fn pin_of(label: str) -> Pin {
+    match label {
+        "GND" => .Ground
+        "3V3" => .Volts3
+        "5V" => .Volts5
+        "RST" => .Reset
+        "TX" => .Io { number: 21 }
+        "RX" => .Io { number: 20 }
+        _ => .Io { number: std.num.parse_u64(label) ?? 0u64 }
+    }
+}
+
+/// The hole that pin `i` of a side is in, counted from the antenna.
+pub fn pin_hole(front: bool, i: u64) -> Hole { Hole { row: if front { ROW_B } else { ROW_I }, col: FIRST_PIN - i } }
+
+/// The one hole beside a pin that the board leaves free.
+pub fn beside_pin(front: bool, i: u64) -> Hole { Hole { row: if front { ROW_A } else { ROW_J }, col: FIRST_PIN - i } }
+
+/// Every pin of the board, with the side it is on and its place there.
+pub fn board_pins() -> Vec<(Pin, bool, u64)> {
+    let all: Vec<(Pin, bool, u64)> = []
+    for i in 0..PINS_A_SIDE { all.push((pin_of(FRONT_PINS[i]), true, i)) }
+    for i in 0..PINS_A_SIDE { all.push((pin_of(BACK_PINS[i]), false, i)) }
+    all
+}
+
+// Lengths are millimetres, from the middle of the breadboard.
+
+/// Holes are a tenth of an inch apart.
+pub const PITCH: f32 = 2.54
+pub const ROW_Y: [f32; 14] = [-22.86, -20.32, -13.97, -11.43, -8.89, -6.35, -3.81, 3.81, 6.35, 8.89, 11.43, 13.97, 20.32, 22.86]
+
+/// The middle of a column of holes.
+pub fn column_x(i: u64) -> f32 { (i.to_f32() - 14.5) * PITCH }
+
+pub fn Hole.middle(h: Hole) -> (f32, f32) { (column_x(h.col), ROW_Y[h.row]) }
+
+/// How far two holes are from each other.
+pub fn Hole.away(h: Hole, other: Hole) -> f32 {
+    let (a, b) = (h.middle(), other.middle())
+    std.f32.hypot(a.0 - b.0, a.1 - b.1)
+}
+
+/// The hole nearest to a place on the breadboard. A place more than about a hole's width from all of them has none.
+pub fn hole_near(x: f32, y: f32) -> Option<Hole> {
+    let col = std.f32.min(std.f32.max((x / PITCH + 14.5).round(), 0.0), (COLUMNS - 1u64).to_f32()).to_u64()
+    let found: Option<Hole> = .None
+    let closest: f32 = PITCH * 1.1
+    for row in 0..ROWS {
+        let h = Hole { row, col }
+        let far = std.f32.hypot(x - column_x(col), y - ROW_Y[row])
+        if h.exists() && far < closest { found = .Some(h); closest = far }
+    }
+    found
+}
