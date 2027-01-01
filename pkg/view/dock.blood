@@ -106,7 +106,9 @@ priv fn tray(mut v: ui.View<Msg>, d: Dock) {
     let rule = v.style(ui.Style { bg: .Some(ink(C_LINE)) })
     v.row("tray", ui.Box { w: .Fixed(DOCK_W), h: .Fixed(TRAY_H), pad: ui.Insets.xy(5.0, 5.0), align: .Center, style: look }) { mut v =>
         for i in 0..TRAY.len() { tray_part(mut v, d, i) }
+        v.spacer("before", .Fixed(4.0), .Fixed(1.0))
         v.rect("rule", ui.Box { w: .Fixed(1.0), h: .Fixed(TRAY_H - 30.0), style: rule })
+        v.spacer("after", .Fixed(4.0), .Fixed(1.0))
         undo_button(mut v, d.undo)
     }
 }

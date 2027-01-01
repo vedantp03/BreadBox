@@ -42,6 +42,7 @@ pub layer Voice.Live(device: Device): Voice needs { Output } {
 }
 
 /// Turns the voltage across a buzzer into sound. A voltage that stays makes none, and a buzzer softens the sharp edges.
+@derive(Copy)
 struct Shape {
     priv before: f32 = 0.0
     priv level: f32 = 0.0
@@ -60,6 +61,7 @@ fn Shape.of(mut f: Shape, volts: Vec<f32>) -> Vec<f32> {
     out
 }
 
+@derive(Copy)
 pub struct Speaker {
     priv on: bool = false
     /// Whether it couldn't be switched on. It isn't tried again before it has been quiet for a while.
