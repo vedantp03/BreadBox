@@ -1,7 +1,7 @@
 /// Builds and changes circuits with the messages that the window sends, on the real breadboard.
 namespace app
 
-priv struct Table { w: Workshop, talk: Talk = Talk {}, now: u64 = 0 }
+priv struct Table { w: Workshop, talk: Talk = Talk {} }
 
 /// A workshop with these parts plugged in, seen from above.
 priv fn table(text: str) -> Table needs { std.tasks.Tasks } {
@@ -17,10 +17,14 @@ priv fn table(text: str) -> Table needs { std.tasks.Tasks } {
     t
 }
 
-/// Waits until the camera has come to rest.
-priv fn Table.rest(mut t: Table) needs { std.tasks.Tasks } { let _ = settle(mut t.w.stage, DESK, 0.0, mut t.now, 0.1) }
+/// Waits until the camera has come to rest. Nothing is drawn on the way, because these tests are about what happens
+/// and not about what it looks like.
+priv fn Table.rest(mut t: Table) {
+    let frames: u64 = 0
+    while t.w.stage.camera.glide(USUAL_FRAME) && frames < 500u64 { frames += 1u64 }
+}
 
-priv fn Table.does(mut t: Table, msg: view.Msg) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn Table.does(mut t: Table, msg: view.Msg) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     t.w.on(mut t.talk, msg.clone())
     t.rest()
 }
@@ -42,14 +46,14 @@ priv fn Table.part_at(t: Table, id: u64) -> (f32, f32) {
 }
 
 /// Presses the mouse button and lets go of it, without moving.
-priv fn Table.tap_at(mut t: Table, at: (f32, f32)) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn Table.tap_at(mut t: Table, at: (f32, f32)) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     t.does(.Hover { x: at.0, y: at.1 })
     t.does(.Grab { x: at.0, y: at.1 })
     t.does(.Release { x: at.0, y: at.1 })
 }
 
 /// Drags from one place to another.
-priv fn Table.drags(mut t: Table, from: (f32, f32), to: (f32, f32)) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn Table.drags(mut t: Table, from: (f32, f32), to: (f32, f32)) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     t.does(.Grab { x: from.0, y: from.1 })
     for i in 1..=4u64 {
         let part = i.to_f32() / 4.0

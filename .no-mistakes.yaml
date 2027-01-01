@@ -1,7 +1,8 @@
 # How the no-mistakes pipeline checks this repository on the owner's Mac.
 commands:
   lint: 'PATH="$HOME/.blood/bin:$PATH" && blood check && blood lint'
-  test: 'PATH="$HOME/.blood/bin:$PATH" && blood test'
+  # Optimized, because the emulator does most of the work in them: that takes a quarter of the time.
+  test: 'PATH="$HOME/.blood/bin:$PATH" && blood test --release'
 
 # There are no GitHub checks yet: the tests need a Mac with Blood 0.0.25, and run in the pipeline instead.
 no_ci: true

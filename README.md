@@ -174,7 +174,7 @@ The result, `firmware/blink/blink.bin`, is meant to run on a real ESP32-C3 (revi
 ### Tests
 
 ```sh
-blood check && blood lint && blood test
+blood check && blood lint && blood test --release
 ```
 
 The expected answers don't come from the emulator:
