@@ -117,7 +117,10 @@ pub fn Seen.did(s: Seen, goal: Goal) -> bool {
         .Dims => s.dims({ m => m.knob })
         .DimsBack => s.dims({ m => 10u32 - m.knob })
         .Night => s.is_night_light()
-        .NightSoft => s.dims({ m => 10u32 - m.sun }) && s.time_of { m => m.sun >= 2u32 && m.sun <= 8u32 && m.level >= 1u32 && m.level <= 6u32 } >= A_WHILE && !s.only_flickers()
+        .NightSoft => {
+            let most = s.brightest()
+            s.dims({ m => 10u32 - m.sun }) && s.time_of { m => m.sun >= 2u32 && m.sun <= 8u32 && is_partly_on(m, most) } >= A_WHILE && !s.only_flickers()
+        }
         .Sounds => s.time_of { m => m.tone != 0u32 } >= A_WHILE
         .Melody => s.plays({ _ => true })
         .OnBoot => s.plays_on_boot()
@@ -179,10 +182,27 @@ priv fn Seen.shows(s: Seen, order: [u32]) -> bool {
     false
 }
 
+/// The level of a light at its brightest. A large resistor keeps it far below 10, so what is bright and what is dark
+/// depends on this.
+priv fn Seen.brightest(s: Seen) -> u32 {
+    let most: u32 = 0
+    for p in s.spans { most = std.num.max(most, p.now.level) }
+    most
+}
+
+/// A light that never gets to this level is too faint to see it change.
+priv const LEAST_LEVEL: u32 = 2
+
+priv fn is_bright(m: Moment, most: u32) -> bool { m.level * 10u32 >= most * 6u32 }
+priv fn is_dark(m: Moment, most: u32) -> bool { m.level * 10u32 <= most * 3u32 }
+priv fn is_partly_on(m: Moment, most: u32) -> bool { m.level >= 1u32 && m.level * 10u32 <= most * 6u32 }
+
 priv fn Seen.dims(s: Seen, turned: Moment -> u32) -> bool {
-    let dark = s.time_of { m => turned(m) <= 2u32 && m.level <= 3u32 }
-    let bright = s.time_of { m => turned(m) >= 8u32 && m.level >= 6u32 }
-    let wrong = s.time_of { m => turned(m) <= 2u32 && m.level >= 6u32 || turned(m) >= 8u32 && m.level <= 3u32 }
+    let most = s.brightest()
+    if most < LEAST_LEVEL { return false }
+    let dark = s.time_of { m => turned(m) <= 2u32 && is_dark(m, most) }
+    let bright = s.time_of { m => turned(m) >= 8u32 && is_bright(m, most) }
+    let wrong = s.time_of { m => turned(m) <= 2u32 && is_bright(m, most) || turned(m) >= 8u32 && is_dark(m, most) }
     dark >= A_WHILE && bright >= A_WHILE && wrong < (dark + bright) * 0.2
 }
 
@@ -195,7 +215,8 @@ priv fn Seen.is_night_light(s: Seen) -> bool {
 
 /// Whether the light never stayed at anything between off and full. A light that switches looks half on for a moment.
 priv fn Seen.only_flickers(s: Seen) -> bool {
-    for (what, ms) in s.runs({ m => if m.level >= 1u32 && m.level <= 6u32 { 1 } else { 0 } }, 0.0) { if what == 1u32 && ms >= A_WHILE { return false } }
+    let most = s.brightest()
+    for (what, ms) in s.runs({ m => if is_partly_on(m, most) { 1 } else { 0 } }, 0.0) { if what == 1u32 && ms >= A_WHILE { return false } }
     true
 }
 

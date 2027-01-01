@@ -10,8 +10,6 @@ pub struct Progress {
     pub so_far: u64 = 0
     /// The first step that isn't done, or how many there are once all of them are.
     pub at: u64
-    /// Whether what there is to try has been done too.
-    pub more: bool = false
 }
 
 priv fn Project.needs(p: Project) -> Vec<Need> {
@@ -39,7 +37,7 @@ pub fn Project.progress(p: Project, l: circuit.Layout, seen: Seen, so_far: u64 =
         done.push(ok)
     }
     let at = for i in 0..done.len() { if !done[i] { break i } } else { done.len() }
-    Progress { at, more: at == done.len() && seen.did(p.more.goal), so_far: code_done, done }
+    Progress { at, so_far: code_done, done }
 }
 
 /// What the step says, with where the next wire leads to.

@@ -95,6 +95,31 @@ test "four blinks a second are fast enough, and three are not, however they fall
     }
 }
 
+/// Whether the extra task of Blink is ever done within `ms`, looked at after every frame. The frames take `lengths` in
+/// turn, in milliseconds.
+priv fn blinks_fast(on: u64, off: u64, lengths: [u64], ms: u64) -> bool {
+    let b = wired_bench()
+    b.ui.code = view.Draft.of("void setup() { pinMode(4, OUTPUT); }\nvoid loop() { digitalWrite(4, HIGH); delay($on); digitalWrite(4, LOW); delay($off); }")
+    assert app.build(mut b, 0)
+    let (at, i) = (0u64, 0u64)
+    while at < ms {
+        at += lengths[i % lengths.len()]
+        i += 1u64
+        advance(mut b, at * MS)
+        if b.seen.did(.BlinksFast) { return true }
+    }
+    false
+}
+
+test "frames that come late now and then change nothing about how fast a blink is" {
+    let ways: Vec<Vec<u64>> = [[16], [17], [16, 17, 17], [16, 17, 16, 16, 33, 17, 16], [17, 17, 17, 33]]
+    for lengths in ways {
+        assert blinks_fast(125, 125, lengths, 4_000) && blinks_fast(50, 200, lengths, 4_000)
+        // Three times a second.
+        assert !blinks_fast(167, 167, lengths, 12_000)
+    }
+}
+
 test "a button can play a note for as long as it is held, and the melody's first note can be in loop" {
     let parts = "button e26 f28\nwire blue pin5 a26\nwire black j17 j28\nbuzzer e21 e24\nwire yellow pin6 a21\nwire black gnd a24"
     let b = tried(parts, "void setup() { pinMode(5, INPUT_PULLUP); }\nvoid loop() { if (digitalRead(5) == LOW) tone(6, 440); else noTone(6); }", 200)

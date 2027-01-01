@@ -35,7 +35,7 @@ test "no project uses a pin that decides how the chip starts" {
 test "without anything plugged in, nothing is done" {
     for p in projects() {
         let now = p.progress(circuit.Layout {}, Seen {})
-        assert now.at == 0u64 && !now.done.contains(true) && !now.more
+        assert now.at == 0u64 && !now.done.contains(true) && !Seen {}.did(p.more.goal)
     }
 }
 
@@ -174,6 +174,9 @@ priv fn turned(knob: u32, level: u32) -> (Moment, f32) { (Moment { knob, level, 
 test "dimming goes with the knob" {
     assert story([turned(5, 5), turned(10, 9), turned(5, 6), turned(0, 0)]).did(.Dims)
     assert !story([turned(5, 9), turned(10, 9), turned(0, 9)]).did(.Dims)
+    // Half as bright as it got isn't bright, and four tenths of that aren't dark.
+    assert !story([turned(5, 10), turned(10, 5), turned(0, 0)]).did(.Dims) && !story([turned(10, 10), turned(0, 4)]).did(.Dims)
+    assert story([turned(10, 10), turned(5, 8), turned(10, 6), turned(0, 3)]).did(.Dims)
     let back = story([turned(5, 5), turned(10, 0), turned(0, 9)])
     assert back.did(.DimsBack) && !back.did(.Dims)
 }

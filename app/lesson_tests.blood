@@ -94,6 +94,76 @@ test "the night light can be finished, and so can what comes after it" { provide
 
 test "the melody can be finished, and so can what comes after it" { provide { std.sys.Host, std.tasks.PoolTasks } { goes_through(5) } }
 
+/// Opens project `i` with its finished circuit, in which `swaps` are made, and runs `code` with a hand on the parts.
+priv fn Table.tries(mut t: Table, i: u64, swaps: [(str, str)], code: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let p = learn.projects()[i].clone()
+    t.does(.OpenProject { index: i })
+    let text = p.model.clone()
+    for (old, new) in swaps { assert text.contains(old); text = text.replace(old, new) }
+    let wrong = ""
+    t.w.b.layout = circuit.read_layout(text) catch { circuit.Misread { line, why } => { wrong = "line $line: $why"; circuit.Layout {} } }
+    assert wrong == ""
+    t.w.changed()
+    t.w.catch_up()
+    // The steps of the wiring are all done.
+    assert t.lesson().code || t.lesson().end is .Some(_)
+    t.w.b.ui.code.put(code)
+    t.does(.Run)
+    assert t.w.b.ui.mistake is .None
+    t.plays_with(p.id)
+}
+
+priv fn last_code(i: u64) -> str {
+    let p = learn.projects()[i].clone()
+    p.steps[p.steps.len() - 1u64].code.clone()
+}
+
+test "a project can be finished with every resistor that its steps accept" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Blue and white need more volts than the others. The last ones have a resistor at each leg of the light.
+        let all: Vec<(u64, str, Vec<(str, str)>)> = [
+            (3u64, "knob", [("resistor 330", "resistor 1000")])
+            (3u64, "knob", [("resistor 330", "resistor 1000"), ("light red", "light green")])
+            (3u64, "knob", [("resistor 330", "resistor 1000"), ("light red", "light blue")])
+            (3u64, "knob", [("resistor 330", "resistor 220")])
+            (3u64, "knob", [("resistor 330", "resistor 1000"), ("wire black gnd a29", "resistor 1000 b29 b25\nwire black gnd a25")])
+            (4u64, "night", [("resistor 330", "resistor 1000"), ("light white", "light red")])
+            (4u64, "night", [("resistor 330", "resistor 1000"), ("light white", "light blue")])
+            (4u64, "night", [("resistor 330", "resistor 1000"), ("wire black gnd a27", "resistor 1000 b27 b23\nwire black gnd a23")])
+        ]
+        for (i, id, swaps) in all {
+            let t = table("")
+            defer t.talk.close()
+            t.tries(i, swaps, last_code(i))
+            let .Some(end) = t.lesson().end else { assert false; return }
+            // Switching it on and off isn't fading, and neither is the one way the other.
+            assert !end.more_done
+            t.w.b.ui.code.put(answer_to(id))
+            t.does(.Run)
+            t.plays_with(id)
+            let .Some(after) = t.lesson().end else { assert false; return }
+            assert after.more_done
+        }
+    }
+}
+
+test "with a large resistor too, a light that doesn't follow the knob doesn't count" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for code in [
+            "void setup() { pinMode(4, OUTPUT); analogRead(3); }\nvoid loop() { digitalWrite(4, HIGH); delay(20); }"
+            "void setup() { }\nvoid loop() { analogRead(3); analogWrite(4, 128); delay(20); }"
+            "void setup() { }\nvoid loop() { analogWrite(4, 255 - analogRead(3) / 16); delay(20); }"
+            // At most 15 of 255 parts of the time, which is a fortieth of a light's full brightness.
+            "void setup() { }\nvoid loop() { analogWrite(4, analogRead(3) / 256); delay(20); }"
+        ] {
+            let t = table("")
+            defer t.talk.close()
+            t.tries(3, [("resistor 330", "resistor 1000")], code)
+            assert t.lesson().end is .None && t.w.lesson.done.is_empty()
+        }
+    }
+}
+
 test "a person's own circuit and program wait until the project is put away" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.test.TempDir.new()?
