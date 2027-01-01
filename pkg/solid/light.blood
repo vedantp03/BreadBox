@@ -1,11 +1,10 @@
-/// What colour a place has: the sun, the room around it, and the lamp.
+/// What colour a place has: the sun, the room around it, and the lamps.
+///
+/// Light is kept in layers: first what is always there, and then what each lamp adds when it is fully on. So a lamp
+/// can change without working anything out again.
 namespace solid
 
-/// Light at a place: always there, and what the lamp adds when it is fully on.
-@derive(Copy)
-struct Light { base: simd<f32, 4>, glow: simd<f32, 4> }
-
-/// The one light in the scene that goes on and off.
+/// A light in the scene that goes on and off.
 @derive(Copy)
 pub struct Lamp { pub at: simd<f32, 4>, pub color: simd<f32, 4>, pub power: f32 = 900.0 }
 
@@ -42,8 +41,9 @@ priv fn gleam(s: Spot, way: simd<f32, 4>, facing: f32, view: f32) -> f32 {
     a * a / (d * d) * 0.25 * facing / ((facing * (1.0 - k) + k) * (view * (1.0 - k) + k))
 }
 
+/// Adds `part` of the light that a place sends to the eye. There is one layer in `out` for each lamp, after the first.
 @inline(always)
-fn Scene.light(s: Scene, p: Spot) -> Light {
+fn Scene.light(s: Scene, p: Spot, part: f32, mut out: [simd<f32, 4>]) {
     let view = std.f32.max(dot(p.normal, p.view), 0.03)
     let open = openness(s.tops, s.above, p.at, p.normal) * p.lit
     let dull = p.color * all(1.0 - p.metal)
@@ -61,11 +61,15 @@ fn Scene.light(s: Scene, p: Spot) -> Light {
     let more = edge * edge * edge * edge * edge
     let mirror = shiny + (std.simd.f32x4.max(all(1.0 - p.rough), shiny) - shiny) * all(more)
     base = base + mirror * room(p.normal * all(2.0 * view) - p.view, p.rough) * all(0.25 + 0.75 * open)
-    let to = s.lamp.at - p.at
-    let far = dot(to, to)
-    let way = unit(to)
-    // The lamp is a few millimetres wide, so it reaches a little around corners.
-    let facing = clamp01((dot(p.normal, way) + 0.15) / 1.15)
-    let reach = s.lamp.power / (far + 25.0) * std.f32.min(1.0, 0.15 + open)
-    Light { base, glow: (dull * all(facing) + shiny * all(std.f32.min(gleam(p, way, facing, view), 12.0))) * s.lamp.color * all(reach / 40.0) }
+    out[0] = out[0] + base * all(part)
+    for k in 0..s.lamps.len() {
+        let lamp = s.lamps[k]
+        let to = lamp.at - p.at
+        let far = dot(to, to)
+        let way = unit(to)
+        // A lamp is a few millimetres wide, so it reaches a little around corners.
+        let facing = clamp01((dot(p.normal, way) + 0.15) / 1.15)
+        let reach = lamp.power / (far + 25.0) * std.f32.min(1.0, 0.15 + open)
+        out[k + 1u64] = out[k + 1u64] + (dull * all(facing) + shiny * all(std.f32.min(gleam(p, way, facing, view), 12.0))) * lamp.color * all(reach / 40.0 * part)
+    }
 }

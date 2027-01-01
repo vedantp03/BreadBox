@@ -3,8 +3,8 @@ namespace solid
 
 priv const SMALLER: u64 = 8
 
-/// The lamp's light, spread out the way a camera's lens spreads it.
-priv fn haze(shot: Shot) -> Vec<simd<f32, 4>> needs { std.tasks.Tasks } {
+/// The light of one lamp's layer, spread out the way a camera's lens spreads it.
+priv fn haze(shot: Shot, layer: u64) -> Vec<simd<f32, 4>> needs { std.tasks.Tasks } {
     let (w, h) = (shot.w / SMALLER + 1u64, shot.h / SMALLER + 1u64)
     let small: Vec<simd<f32, 4>> = Vec.filled(w * h, all(0.0))
     std.tasks.par_for_chunks_mut(mut small, w, { y, mut row =>
@@ -13,7 +13,7 @@ priv fn haze(shot: Shot) -> Vec<simd<f32, 4>> needs { std.tasks.Tasks } {
             for dy in 0..SMALLER / 2u64 {
                 for dx in 0..SMALLER / 2u64 {
                     let i = std.num.min(y * SMALLER + dy * 2u64, shot.h - 1u64) * shot.w + std.num.min(x * SMALLER + dx * 2u64, shot.w - 1u64)
-                    sum = sum + std.simd.f16x4.to_f32(shot.dots[i].glow)
+                    sum = sum + std.simd.f16x4.to_f32(shot.dots[i * shot.layers + layer])
                 }
             }
             row[x] = sum * all(4.0 / (SMALLER * SMALLER).to_f32())
@@ -73,24 +73,29 @@ priv fn undeveloped(rgb: u32) -> simd<f32, 4> {
     high * v3(1.0, 1.0, 1.0)
 }
 
-/// Writes the picture with the lamp at `level`, from 0 to 1: red, green, blue and 255 for every dot.
-pub fn Shot.develop(shot: Shot, level: f32, mut out: Vec<u8>) needs { std.tasks.Tasks } {
+/// Writes the picture with each lamp at its level, from 0 to 1: red, green, blue and 255 for every dot. A lamp without
+/// a level is off.
+pub fn Shot.develop(shot: Shot, levels: [f32], mut out: Vec<u8>) needs { std.tasks.Tasks } {
     let w = shot.w
     if out.len() != w * shot.h * 4u64 { out = Vec.filled(w * shot.h * 4u64, 255u8) }
     let wide = w / SMALLER + 1u64
     let tall = shot.h / SMALLER + 1u64
+    let lit = [k for k in 0..std.num.min(shot.hazes.len(), levels.len()) if levels[k] > 0.0]
+    // All the haze together, so that each dot only looks for it once.
+    let haze: Vec<simd<f32, 4>> = if lit.is_empty() { [] } else { Vec.filled(wide * tall, all(0.0)) }
+    for k in lit { for i in 0..haze.len() { haze[i] = haze[i] + shot.hazes[k][i] * all(levels[k]) } }
     std.tasks.par_for_chunks_mut(mut out, w * 4u64 * BAND, { k, mut part =>
         for i in 0..part.len() / 4u64 {
             let (x, y) = (i % w, k * BAND + i / w)
-            let d = shot.dots[y * w + x]
-            let c = std.simd.f16x4.to_f32(d.base)
-            if level > 0.0 {
+            let at = (y * w + x) * shot.layers
+            let c = std.simd.f16x4.to_f32(shot.dots[at])
+            if !lit.is_empty() {
                 let u = std.f32.min((x.to_f32() + 0.5) / SMALLER.to_f32() - 0.5, (wide - 1u64).to_f32() - 0.001).max(0.0)
                 let v = std.f32.min((y.to_f32() + 0.5) / SMALLER.to_f32() - 0.5, (tall - 1u64).to_f32() - 0.001).max(0.0)
                 let j = v.to_u64() * wide + u.to_u64()
                 let px = u - u.to_u64().to_f32()
-                let around = blend(blend(shot.haze[j], shot.haze[j + 1u64], px), blend(shot.haze[j + wide], shot.haze[j + wide + 1u64], px), v - v.to_u64().to_f32())
-                c = c + (std.simd.f16x4.to_f32(d.glow) + around) * all(level)
+                c = c + blend(blend(haze[j], haze[j + 1u64], px), blend(haze[j + wide], haze[j + wide + 1u64], px), v - v.to_u64().to_f32())
+                for lamp in lit { c = c + std.simd.f16x4.to_f32(shot.dots[at + lamp + 1u64]) * all(levels[lamp]) }
             }
             // A little grain, less than one step of the screen, hides the bands in dark fades.
             let grain = ((x.to_f32() * 0.067_110_56 + y.to_f32() * 0.005_837_15).fract() * 52.982_918).fract()

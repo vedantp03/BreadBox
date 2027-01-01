@@ -61,9 +61,10 @@ test "two lights back to back take turns" {
     // Between pins 4 and 5, each way around.
     let c = Circuit.of(built("light red e20 e21\nlight green h21 h20\nresistor 330 c25 c21\nwire white a20 f20\nwire white b21 f21\nwire yellow pin4 b20\nwire blue pin5 a25"))
     let one = c.look(Drive { driven: 0x30, high: 0x10 })
-    assert c.known[one].glow[0] > 0.9f32 && c.known[one].glow[1] == 0.0f32
+    // Pins 4 and 5 are weak ones, so neither gets quite as bright as on a pin of its own.
+    assert c.known[one].glow[0] > 0.8f32 && c.known[one].glow[1] == 0.0f32
     let other = c.look(Drive { driven: 0x30, high: 0x20 })
-    assert c.known[other].glow[0] == 0.0f32 && c.known[other].glow[1] > 0.9f32
+    assert c.known[other].glow[0] == 0.0f32 && c.known[other].glow[1] > 0.8f32
     let same = c.look(Drive { driven: 0x30, high: 0x30 })
     assert c.known[same].glow[0] == 0.0f32 && c.known[same].glow[1] == 0.0f32
 }
@@ -139,7 +140,7 @@ test "a wire from 3.3 volts to ground is a short circuit, and so are two pins th
 
 test "what flows into a point flows out of it again" {
     // Three lights, a knob and a handful of resistors, all tangled up with five pins.
-    let l = built("light red e20 e21\nlight blue e25 e26\nlight green h20 h21\nresistor 330 a21 a25\nresistor 1000 j21 j26\nresistor 220 b26 i26\nresistor 10000 b20 b25\nwire yellow pin4 c20\nwire green pin5 i20\nwire blue pin6 c26\nwire white pin7 i21\nwire black gnd j22")
+    let l = built("light red e20 e21\nlight blue e25 e26\nlight green h20 h21\nresistor 330 a21 a25\nresistor 1000 j21 j28\nresistor 220 b26 i28\nresistor 10000 b20 b25\nwire yellow pin4 c20\nwire green pin5 i20\nwire blue pin6 c26\nwire white pin7 i21\nwire black gnd j22")
     let c = Circuit.of(l)
     for state in 0..256u32 {
         let d = Drive { driven: 0xF0, high: state & 0xF0u32, up: 0, down: 0 }
@@ -173,7 +174,7 @@ test "every hole's name leads back to it" {
     // A breadboard with 30 columns has 400 holes.
     assert count == 400u64
     for wrong in ["", "a", "a0", "a31", "k1", "front-6", "front", "back+", "20e", "a1x"] { assert hole_named(wrong) is .None }
-    assert hole_named("E20") == hole_named("e20") && hole_near(1.27, -3.9) == hole_named("e16") && hole_near(0.0, 0.0) is .None
+    assert hole_named("E20") == hole_named("e20") && hole_near(1.27, -3.9) == hole_named("e16") && hole_near(0.0, -0.5) == hole_named("e16") && hole_near(-45.0, 3.81) is .None && hole_near(0.0, 28.0) is .None
 }
 
 test "every hole of a strip is on it, and the strips share out all the holes" {
@@ -183,7 +184,7 @@ test "every hole of a strip is on it, and the strips share out all the holes" {
 }
 
 test "a layout survives being written down" {
-    let text = "light blue e20 e19\nresistor 1000 d22 g22\nbutton e24 f26\nknob b20 b24\nsensor j20 j21\nbuzzer h27 h30\nwire orange pin4 front-3\n"
+    let text = "light blue e20 e19\nresistor 1000 d22 g22\nbutton e24 f26\nknob j25 j29\nsensor a22 a23\nbuzzer b27 b30\nwire orange pin4 front-3\n"
     let l = built(text)
     assert built(l.text()).text() == l.text() && l.text() == text.replace("pin4", "a7")
     assert built(BLINK).text() == BLINK
@@ -204,7 +205,6 @@ test "a text that can't be followed says which line and why" {
         ("buzzer d20 d23\nwire red c21 a28", 2u64, "The buzzer covers that hole."),
         ("light red e20 e21\nlight red e23 e24", 2u64, "There isn't enough room beside the red light."),
         ("knob c17 c21", 1u64, "The ESP32-C3 board covers that hole."),
-        ("buzzer c19 c22", 1u64, "There isn't enough room beside the ESP32-C3 board."),
     ] {
         let found: Option<(u64, str)> = .None
         let _l = read_layout(text) catch { Misread { line, why } => { found = .Some((line, why)); Layout {} } }

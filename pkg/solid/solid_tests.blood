@@ -57,7 +57,7 @@ test "a wall that starts behind the eye shows as far as it is in front" {
         let m = Mesh.new()
         let white = m.surface(Surface { color: all(1.0) })
         m.shaded([v3(10.0, -90.0, -5.0), v3(10.0, -90.0, 5.0), v3(10.0, 150.0, 5.0), v3(10.0, 150.0, -5.0)], white, 0.0, 1.0)
-        let s = Scene.new(move m, Lamp { at: v3(0.0, 0.0, 5.0), color: v3(1.0, 0.0, 0.0) }, 0x15161A)
+        let s = lit_scene(move m, Lamp { at: v3(0.0, 0.0, 5.0), color: v3(1.0, 0.0, 0.0) }, 0x15161A)
         let e = Camera { target: v3(0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0, distance: 50.0 }.eye(400.0, 300.0)
         let flats = flatten(s.mesh, e, 400, 300, false)
         let c = Cover.empty(120_000)
@@ -172,7 +172,7 @@ priv fn table(grey: f32) -> Mesh {
 
 test "things are dark in the shade and under a table, and light in the open" {
     provide { std.tasks.PoolTasks } {
-        let s = Scene.new(table(0.6), Lamp { at: v3(40.0, 0.0, 5.0), color: v3(1.0, 0.0, 0.0) }, 0x15161A)
+        let s = lit_scene(table(0.6), Lamp { at: v3(40.0, 0.0, 5.0), color: v3(1.0, 0.0, 0.0) }, 0x15161A)
         // The middle of the shadow is where a ray towards the sun meets the middle of the table.
         let way = s.sun.ahead
         let shade = v3(0.0, 0.0, 13.0) - way * all(13.0 / z_of(way))
@@ -189,12 +189,12 @@ test "things are dark in the shade and under a table, and light in the open" {
 test "the background is the colour that was asked for" {
     provide { std.tasks.PoolTasks } {
         for rgb in [0x15161Au32, 0x804020u32, 0xF0F4FAu32] {
-            let s = Scene.new(Mesh.new(), Lamp { at: v3(0.0, 0.0, 5.0), color: v3(1.0, 0.0, 0.0) }, rgb)
+            let s = lit_scene(Mesh.new(), Lamp { at: v3(0.0, 0.0, 5.0), color: v3(1.0, 0.0, 0.0) }, rgb)
             let shot = Shot.new()
             // Nearly level, so the top of the picture is above the horizon.
             s.draw(Camera { target: v3(0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.05, distance: 200.0 }, 64, 48, mut shot)
             let out: Vec<u8> = []
-            shot.develop(0.0, mut out)
+            shot.develop([0.0f32], mut out)
             assert out.len() == 64u64 * 48u64 * 4u64
             for i in 0..3u64 {
                 let want = (rgb >> (16u32 - i.to_u32() * 8u32) & 255u32).to_f32()
@@ -208,13 +208,13 @@ test "the background is the colour that was asked for" {
 test "the lamp only ever adds light, most of it nearby" {
     provide { std.tasks.PoolTasks } {
         // A dark table, because a white one is nearly as bright as a screen can show already.
-        let s = Scene.new(table(0.05), Lamp { at: v3(0.0, 0.0, 18.0), color: v3(1.0, 0.02, 0.01) }, 0x15161A)
+        let s = lit_scene(table(0.05), Lamp { at: v3(0.0, 0.0, 18.0), color: v3(1.0, 0.02, 0.01) }, 0x15161A)
         let shot = Shot.new()
         s.draw(Camera { target: v3(0.0, 0.0, 14.0), yaw: 0.3, pitch: 1.2, distance: 160.0 }, 160, 120, mut shot)
         let (off, half, on): (Vec<u8>, Vec<u8>, Vec<u8>) = ([], [], [])
-        shot.develop(0.0, mut off)
-        shot.develop(0.5, mut half)
-        shot.develop(1.0, mut on)
+        shot.develop([0.0f32], mut off)
+        shot.develop([0.5f32], mut half)
+        shot.develop([1.0f32], mut on)
         for i in 0..off.len() { assert on[i] >= half[i] && half[i] >= off[i] }
         let middle = (60u64 * 160u64 + 80u64) * 4u64
         assert on[middle].to_i32() - off[middle].to_i32() > 25
@@ -224,17 +224,17 @@ test "the lamp only ever adds light, most of it nearby" {
 
 test "smoothing changes edges, not surfaces, and comes to an end" {
     provide { std.tasks.PoolTasks } {
-        let s = Scene.new(table(0.6), Lamp { at: v3(0.0, 0.0, 18.0), color: v3(1.0, 0.0, 0.0) }, 0x15161A)
+        let s = lit_scene(table(0.6), Lamp { at: v3(0.0, 0.0, 18.0), color: v3(1.0, 0.0, 0.0) }, 0x15161A)
         let c = Camera { target: v3(0.0, 0.0, 14.0), yaw: 0.3, pitch: 0.9, distance: 120.0 }
         let shot = Shot.new()
         assert !s.refine(c, mut shot)
         s.draw(c, 160, 120, mut shot)
         let (first, last): (Vec<u8>, Vec<u8>) = ([], [])
-        shot.develop(0.0, mut first)
+        shot.develop([0.0f32], mut first)
         let more: u64 = 0
         while s.refine(c, mut shot) { more += 1u64; assert more < 100u64 }
         assert more > 2u64
-        shot.develop(0.0, mut last)
+        shot.develop([0.0f32], mut last)
         let middle = (60u64 * 160u64 + 80u64) * 4u64
         assert close(first[middle].to_f32(), last[middle].to_f32(), 1.0)
         assert first != last
@@ -293,4 +293,57 @@ test "zooming in keeps hold of the place under the pointer" {
     assert o.zoom(1.0 / 1.5, 600.0, 400.0, 20.0, 380.0)
     while o.glide(0.016) {}
     assert close(x_of(o.now.target), 0.0, 0.01) && close(o.now.distance, 150.0, 0.01)
+}
+
+test "each lamp adds its own light, whatever the others do" {
+    provide { std.tasks.PoolTasks } {
+        let (red, blue) = (Lamp { at: v3(-9.0, 0.0, 12.0), color: v3(1.0, 0.02, 0.01), power: 400.0 }, Lamp { at: v3(9.0, 0.0, 12.0), color: v3(0.01, 0.02, 1.0), power: 400.0 })
+        let c = Camera { target: v3(0.0, 0.0, 0.0), yaw: 0.2, pitch: 0.9, distance: 90.0 }
+        let pictures: Vec<Vec<u8>> = []
+        for (lamps, levels) in [([red, blue], [1.0f32, 0.0f32]), ([red, blue], [0.0f32, 1.0f32]), ([red, blue], [1.0f32, 1.0f32])] {
+            let s = Scene.new(table(0.6), 0x15161A)
+            for l in lamps { s.lamps.push(l) }
+            let (shot, out) = (Shot.new(), Vec.new<u8>())
+            s.draw(c, 64, 48, mut shot)
+            shot.develop(levels, mut out)
+            pictures.push(move out)
+        }
+        // One lamp of two that are there looks like the only lamp there is.
+        let alone = lit_scene(table(0.6), blue, 0x15161A)
+        let (shot, out) = (Shot.new(), Vec.new<u8>())
+        alone.draw(c, 64, 48, mut shot)
+        shot.develop([1.0f32], mut out)
+        assert out == pictures[1]
+        // Together they are never darker than either.
+        for i in 0..out.len() { assert pictures[2][i].to_u32() + 1u32 >= std.num.max(pictures[0][i], pictures[1][i]).to_u32() }
+        assert pictures[0] != pictures[1]
+    }
+}
+
+test "parts that are taken off leave nothing behind, and their shadow goes with them" {
+    provide { std.tasks.PoolTasks } {
+        let s = Scene.new(table(0.6), 0x15161A)
+        let c = Camera { target: v3(0.0, 0.0, 0.0), yaw: 0.2, pitch: 0.9, distance: 90.0 }
+        let (shot, before, with, after) = (Shot.new(), Vec.new<u8>(), Vec.new<u8>(), Vec.new<u8>())
+        s.draw(c, 64, 48, mut shot)
+        shot.develop([], mut before)
+        let red = s.mesh.surface(Surface { color: v3(0.8, 0.02, 0.02) })
+        s.mesh.slab(Place.at(0.0, 0.0, 0.0), Slab { half: (6.0, 6.0), height: 14.0, side: red, top: red })
+        s.cast()
+        s.draw(c, 64, 48, mut shot)
+        shot.develop([], mut with)
+        assert with != before
+        s.clear_parts()
+        s.cast()
+        s.draw(c, 64, 48, mut shot)
+        shot.develop([], mut after)
+        assert after == before
+    }
+}
+
+/// A scene with one lamp.
+priv fn lit_scene(move mesh: Mesh, lamp: Lamp, behind: u32) -> Scene needs { std.tasks.Tasks } {
+    let s = Scene.new(move mesh, behind)
+    s.lamps.push(lamp)
+    s
 }

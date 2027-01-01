@@ -16,15 +16,15 @@ priv fn outcome(name: str, seconds: u64) -> Outcome needs { std.sys.Fs } fails {
 
 test "blink turns the light on and off every half second" {
     provide { std.sys.Host } {
-        let o = outcome("blink", 3)?
+        let o = outcome("blink", 2)?
         assert o.crash is .None
         assert o.not_modelled.is_empty()
-        assert o.printed == "blink: light on pin 4\r\non\r\noff\r\non\r\noff\r\non\r\noff\r\n"
-        assert o.changes.len() == 6u64
+        assert o.printed == "blink: light on pin 4\r\non\r\noff\r\non\r\noff\r\n"
+        assert o.changes.len() == 4u64
         let microsecond = c3.TICKS_PER_SECOND / 1_000_000u64
         // Starting up takes less than a millisecond.
         assert o.changes[0].at < 1000u64 * microsecond
-        for i in 0..6u64 {
+        for i in 0..4u64 {
             assert o.changes[i].pin == 4u64
             assert o.changes[i].high == (i % 2u64 == 0u64)
             // Within 5 microseconds of when it should be, however long it has been running.

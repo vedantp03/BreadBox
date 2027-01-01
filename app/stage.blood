@@ -14,8 +14,11 @@ priv const USUAL_FRAME: f32 = 0.016
 priv const SMALL_STEP: f32 = 0.1
 priv const FADE_NS: u64 = 30_000_000
 
+/// From this steep a view, parts can be plugged in.
+priv const STEEP: f32 = 0.95
+
 /// How many points the pointer has to move before it turns the workbench.
-priv const DRAG_STARTS: f32 = 4.0
+const DRAG_STARTS: f32 = 4.0
 
 struct Stage {
     priv scene: solid.Scene
@@ -26,8 +29,13 @@ struct Stage {
     /// What the picture was last made for.
     priv size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     priv scale: f32 = 0.0
-    priv light: f32 = 0.0
+    priv levels: Vec<f32> = []
     priv lit_ns: u64 = 0
+    /// Whether the parts are others than in the drawing, and whether their shadows are still where they were before.
+    priv replugged: bool = false
+    priv uncast: bool = false
+    /// Whether that goes on, as while a part is dragged, so that the drawing has to keep up.
+    priv dragging: bool = false
     priv at_ns: u64 = 0
     /// Whether the last update had nothing to draw, so the time since then isn't part of a move.
     priv rested: bool = false
@@ -88,6 +96,26 @@ fn Stage.visit(mut s: Stage, p: board.Place) {
     s.busy = true
 }
 
+/// Goes to the view for plugging parts in, unless it is already looked at from above.
+fn Stage.look_down(mut s: Stage) -> bool {
+    if s.camera.wanted().pitch >= STEEP { return false }
+    s.camera.go_to(board.building_view())
+    s.busy = true
+    true
+}
+
+/// Puts other parts on the breadboard. While one is `dragged`, the shadows stay as they are, because they take longer.
+fn Stage.plug(mut s: Stage, l: circuit.Layout, ghost: Option<board.Ghost>, dragged: bool) {
+    board.put_parts(mut s.scene, l, ghost)
+    s.replugged = true
+    s.uncast = true
+    s.dragging = dragged
+    s.busy = true
+}
+
+/// The spot on the breadboard that is under a point on the stage.
+fn Stage.spot(s: Stage, x: f32, y: f32) -> Option<(f32, f32)> { if s.size.w == 0.0 { .None } else { board.spot_under(s.camera.shown(), s.size.w, s.size.h, x, y) } }
+
 /// The place under a point on the stage, and the very spot on it.
 fn Stage.under(s: Stage, places: Vec<board.Place>, x: f32, y: f32) -> Option<(u64, simd<f32, 4>)> {
     let c = s.camera.shown()
@@ -95,40 +123,53 @@ fn Stage.under(s: Stage, places: Vec<board.Place>, x: f32, y: f32) -> Option<(u6
     .Some((i, c.point(s.size.w, s.size.h, x, y, far)))
 }
 
+/// Where the camera sees a spot now, and how many points a millimetre is there.
+fn Stage.seen(s: Stage, at: simd<f32, 4>) -> Option<(f32, f32, f32)> { s.camera.shown().shows(s.size.w, s.size.h, at) }
+
 /// The ring around something `reach` millimetres wide, the way the camera sees it now: its middle and how wide it is.
 fn Stage.ring(s: Stage, at: simd<f32, 4>, reach: f32) -> Option<(f32, f32, f32)> {
     let .Some((x, y, millimetre)) = s.camera.shown().shows(s.size.w, s.size.h, at) else { return .None }
     .Some((x, y, std.f32.min(std.f32.max(reach * millimetre, 13.0), std.f32.min(s.size.w, s.size.h) * 0.3)))
 }
 
-/// Whether the picture is still the right one for this size, this screen and this much light.
-fn Stage.fits(s: Stage, size: ui.Size, scale: f32, light: f32) -> bool { s.size == size && s.scale == scale && s.light == light }
+/// Whether the picture is still the right one for this size, this screen and these lights.
+fn Stage.fits(s: Stage, size: ui.Size, scale: f32, levels: Vec<f32>) -> bool { s.size == size && s.scale == scale && s.levels == levels }
 
 /// Draws what is needed for a picture of `size` points. True if it changed.
-fn Stage.update(mut s: Stage, size: ui.Size, scale: f32, light: f32, now_ns: u64) -> bool needs { std.tasks.Tasks } {
+fn Stage.update(mut s: Stage, size: ui.Size, scale: f32, levels: Vec<f32>, now_ns: u64) -> bool needs { std.tasks.Tasks } {
     let seconds = if s.rested { USUAL_FRAME } else { std.f32.min((now_ns - s.at_ns).to_f64().to_f32() / 1e9, 0.05) }
     s.at_ns = now_ns
-    let moving = s.camera.glide(seconds) || s.size != size
+    let moving = s.camera.glide(seconds) || s.size != size || s.replugged && s.dragging
+    if s.uncast && !s.dragging { s.scene.cast(); s.uncast = false }
     s.size = size
     s.scale = scale
     let (w, h) = dots(size, scale, if moving { MOVING_DOTS } else { STILL_DOTS })
-    let changed = if moving || w != s.shot.w || h != s.shot.h {
+    let changed = if moving || s.replugged || w != s.shot.w || h != s.shot.h {
         s.scene.draw(s.camera.shown(), w, h, mut s.shot)
         true
     } else {
         s.scene.refine(s.camera.shown(), mut s.shot)
     }
+    s.replugged = false
     s.busy = changed
     s.rested = !changed
-    if !changed && light == s.light { return false }
-    if !changed && std.f32.abs(light - s.light) < SMALL_STEP && now_ns < s.lit_ns + FADE_NS {
+    if !changed && levels == s.levels { return false }
+    if !changed && step_between(levels, s.levels) < SMALL_STEP && now_ns < s.lit_ns + FADE_NS {
         s.busy = true
         return false
     }
-    s.light = light
+    s.levels = levels.clone()
     s.lit_ns = now_ns
-    s.shot.develop(light, mut s.pixels)
+    s.shot.develop(levels, mut s.pixels)
     true
+}
+
+/// How much the light that changed most did so.
+priv fn step_between(a: Vec<f32>, b: Vec<f32>) -> f32 {
+    if a.len() != b.len() { return 1.0 }
+    let most: f32 = 0.0
+    for i in 0..a.len() { most = std.f32.max(most, std.f32.abs(a[i] - b[i])) }
+    most
 }
 
 fn Stage.width(s: Stage) -> u64 { s.shot.w }

@@ -1,80 +1,68 @@
 /// Everything on the desk, and where it goes. Lengths are millimetres.
-///
-/// Pin 4 goes through the resistor to the light, and back to the board's ground along the blue rail.
 namespace board
 
-/// Holes are a tenth of an inch apart.
-priv const PITCH: f32 = 2.54
-priv const COLUMNS: u64 = 30
 /// The top of the breadboard.
-priv const TOP: f32 = 8.5
-
-/// The column of the board's first pin, counted from the antenna. The others are to its left.
-priv const FIRST_PIN: u64 = 16
-/// The pins the light is wired to, counted from the antenna: "4", and the "GND" after it.
-priv const LIGHT_PIN: u64 = 10
-priv const GROUND_PIN: u64 = 11
-
-
-/// The pins of Espressif's ESP32-C3-DevKitM-1, from the antenna to the USB socket.
-priv const FRONT_PINS: [str; 15] = ["GND", "TX", "RX", "GND", "9", "8", "GND", "7", "6", "5", "4", "GND", "18", "19", "GND"]
-priv const BACK_PINS: [str; 15] = ["GND", "3V3", "3V3", "2", "3", "GND", "RST", "GND", "0", "1", "10", "GND", "5V", "5V", "GND"]
-
-/// The middle of a column of holes.
-priv fn column(i: u64) -> f32 { (i.to_f32() - 14.5) * PITCH }
-
-/// The rows of holes, from the front: a rail, a rail, a to e, f to j, a rail, a rail.
-priv const ROWS: [f32; 14] = [-22.86, -20.32, -13.97, -11.43, -8.89, -6.35, -3.81, 3.81, 6.35, 8.89, 11.43, 13.97, 20.32, 22.86]
-priv const BLUE_RAIL: u64 = 0
-priv const ROW_A: u64 = 2
-priv const ROW_B: u64 = 3
-priv const ROW_C: u64 = 4
-priv const ROW_E: u64 = 6
-/// The board's other row of pins.
-priv const ROW_I: u64 = 10
-
-@derive(Copy, Eq, Show)
-struct Hole { row: u64, col: u64 }
-
-fn Hole.middle(h: Hole) -> (f32, f32) { (column(h.col), ROWS[h.row]) }
-
-/// The holes that each part's two ends are in.
-priv struct Wiring {
-    signal: (Hole, Hole)
-    resistor: (Hole, Hole)
-    /// The longer leg first: the current goes in there.
-    light: (Hole, Hole)
-    to_rail: (Hole, Hole)
-    from_rail: (Hole, Hole)
-}
-
-priv fn wiring() -> Wiring {
-    let (pin, ground) = (FIRST_PIN - LIGHT_PIN, FIRST_PIN - GROUND_PIN)
-    Wiring {
-        signal: (Hole { row: ROW_A, col: pin }, Hole { row: ROW_A, col: 20 })
-        resistor: (Hole { row: ROW_C, col: 20 }, Hole { row: ROW_C, col: 25 })
-        light: (Hole { row: ROW_E, col: 25 }, Hole { row: ROW_E, col: 26 })
-        to_rail: (Hole { row: ROW_A, col: ground }, Hole { row: BLUE_RAIL, col: ground - 1u64 })
-        from_rail: (Hole { row: BLUE_RAIL, col: 27 }, Hole { row: ROW_A, col: 26 })
-    }
-}
-
-/// The rails have gaps in them.
-priv fn has_hole(row: u64, col: u64) -> bool { (row > 1u64 && row < 12u64) || col % 6u64 != 5u64 }
+pub const TOP: f32 = 8.5
 
 /// The view the window starts with.
-pub fn first_view() -> solid.Camera { solid.Camera { target: solid.v3(1.0, -1.5, 7.0), yaw: 0.36, pitch: 0.72, distance: 158.0, raise: 0.05 } }
+pub fn first_view() -> solid.Camera { solid.Camera { target: solid.v3(1.0, -1.5, 7.0), yaw: 0.36, pitch: 0.72, distance: 158.0, raise: 0.1 } }
 
-/// What the camera stays out of: everything over the breadboard, up to a little above the light.
+/// The view for plugging parts in: nearly from above, and close to the half of the breadboard that is free.
+pub fn building_view() -> solid.Camera { solid.Camera { target: solid.v3(12.0, -1.0, 8.0), yaw: 0.0, pitch: 1.12, distance: 118.0, raise: 0.105 } }
+
+/// What the camera stays out of: everything over the breadboard, up to a little above the lights.
 pub fn parts_block() -> solid.Block { solid.Block { half: (HALF_LONG, HALF_DEEP), height: BULB_LOW + BULB_ROUND + BULB + 2.0 } }
 
+/// The breadboard with the ESP32-C3 board in it, and no parts yet.
 pub fn scene(behind: u32) -> solid.Scene needs { std.tasks.Tasks } {
     let m = solid.Mesh.new()
     breadboard(mut m)
     dev_board(mut m)
-    let w = wiring()
-    let lamp = light(mut m, w.light)
-    resistor(mut m, w.resistor)
-    wires(mut m, w)
-    solid.Scene.new(move m, lamp, behind)
+    solid.Scene.new(move m, behind)
+}
+
+/// A part that is being put somewhere, and whether it can stay there. If its number is that of a part in the layout,
+/// that part is the one being moved.
+@derive(Copy, Eq)
+pub struct Ghost { pub part: circuit.Part, pub fits: bool }
+
+/// Plugs in everything in `l`, and takes out what was there before. The lamps are in the order of the lights.
+pub fn put_parts(mut s: solid.Scene, l: circuit.Layout, ghost: Option<Ghost>) {
+    s.clear_parts()
+    for p in l.parts {
+        let shown = Ghost { part: p, fits: true }
+        if ghost is .Some(g) && g.part.id == p.id { shown = g }
+        let lamp: Option<u64> = .None
+        if p.kind is .Light { color } {
+            lamp = .Some(s.lamps.len())
+            s.lamps.push(lamp_of(shown.part, color))
+        }
+        part(mut s.mesh, shown, lamp)
+    }
+    if ghost is .Some(g) && l.find(g.part.id) is .None { part(mut s.mesh, g, .None) }
+}
+
+/// A small drawing of one part on its own, `side` dots wide and high: red, green, blue and 255 for each.
+pub fn portrait(kind: circuit.Kind, behind: u32, side: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let (from, to, far, high) = match kind {
+        .Light { .. } | .Sensor => (circuit.Hole { row: circuit.ROW_E, col: 14 }, circuit.Hole { row: circuit.ROW_E, col: 15 }, if kind is .Sensor { 17.0f32 } else { 27.0f32 }, if kind is .Sensor { 3.5f32 } else { 8.0f32 })
+        .Button => (circuit.Hole { row: circuit.ROW_E, col: 14 }, circuit.Hole { row: circuit.ROW_F, col: 16 }, 19.0f32, 1.2f32)
+        .Knob => (circuit.Hole { row: circuit.ROW_E, col: 12 }, circuit.Hole { row: circuit.ROW_E, col: 16 }, 31.0f32, 5.5f32)
+        .Buzzer => (circuit.Hole { row: circuit.ROW_E, col: 13 }, circuit.Hole { row: circuit.ROW_E, col: 16 }, 24.0f32, 3.0f32)
+        .Resistor { .. } => (circuit.Hole { row: circuit.ROW_E, col: 12 }, circuit.Hole { row: circuit.ROW_E, col: 17 }, 21.0f32, 0.8f32)
+        .Wire { .. } => (circuit.Hole { row: circuit.ROW_E, col: 11 }, circuit.Hole { row: circuit.ROW_E, col: 18 }, 33.0f32, 4.0f32)
+    }
+    let p = circuit.Part { id: 1, kind, from, to, set: if kind is .Button { 0.0 } else { 0.6 } }
+    let m = solid.Mesh.new()
+    part(mut m, Ghost { part: p, fits: true }, .None)
+    let s = solid.Scene.new(move m, behind)
+    s.bare = true
+    let (x, y) = if kind is .Knob { knob_middle(p) } else { middle(p) }
+    let c = solid.Camera { target: solid.v3(x, y, TOP + high), yaw: 0.5, pitch: 0.6, distance: far, raise: 0.0 }
+    let shot = solid.Shot.new()
+    s.draw(c, side, side, mut shot)
+    while s.refine(c, mut shot) {}
+    let out: Vec<u8> = []
+    shot.develop([], mut out)
+    out
 }

@@ -16,22 +16,22 @@ priv fn breadboard(mut m: solid.Mesh) {
     m.slab(solid.Place.at(0.0, 0.0, 0.0), slab)
     // The top is cut into strips at every row and column, so that no edge runs past another piece's corner.
     let xs: Vec<f32> = [-HALF_LONG + 1.2]
-    for i in 0..COLUMNS { xs.push(column(i) - PITCH / 2.0) }
-    xs.push(column(COLUMNS - 1u64) + PITCH / 2.0)
+    for i in 0..circuit.COLUMNS { xs.push(circuit.column_x(i) - circuit.PITCH / 2.0) }
+    xs.push(circuit.column_x(circuit.COLUMNS - 1u64) + circuit.PITCH / 2.0)
     xs.push(HALF_LONG - 1.2)
     let ys: Vec<f32> = [-HALF_DEEP + 1.2]
-    for r in ROWS {
+    for r in circuit.ROW_Y {
         if r == 3.81f32 { ys.push(-GROOVE); ys.push(GROOVE) }
-        let front = r - PITCH / 2.0
+        let front = r - circuit.PITCH / 2.0
         if front - ys[ys.len() - 1u64] > 0.01 { ys.push(front) }
-        ys.push(r + PITCH / 2.0)
+        ys.push(r + circuit.PITCH / 2.0)
     }
     ys.push(HALF_DEEP - 1.2)
     for j in 0..ys.len() - 1u64 {
         for i in 0..xs.len() - 1u64 {
             let (x0, x1, y0, y1) = (xs[i], xs[i + 1u64], ys[j], ys[j + 1u64])
             if y0 == -GROOVE { groove(mut m, x0, x1, body, pit); continue }
-            let hole = i > 0u64 && i <= COLUMNS && is_row((y0 + y1) / 2.0, i - 1u64)
+            let hole = i > 0u64 && i <= circuit.COLUMNS && is_row((y0 + y1) / 2.0, i - 1u64)
             if hole { socket(mut m, (x0 + x1) / 2.0, (y0 + y1) / 2.0, top, pit) } else { m.tile([solid.v3(x0, y0, TOP), solid.v3(x1, y0, TOP), solid.v3(x1, y1, TOP), solid.v3(x0, y1, TOP)], top) }
         }
     }
@@ -44,7 +44,7 @@ priv fn breadboard(mut m: solid.Mesh) {
 }
 
 priv fn is_row(y: f32, col: u64) -> bool {
-    for r in 0..ROWS.len() { if std.f32.abs(ROWS[r] - y) < 0.1 { return has_hole(r, col) } }
+    for r in 0..circuit.ROW_Y.len() { if std.f32.abs(circuit.ROW_Y[r] - y) < 0.1 { return circuit.Hole { row: r, col }.exists() } }
     false
 }
 
@@ -76,7 +76,7 @@ priv fn frame(mut m: solid.Mesh, body: u32, xs: Vec<f32>, ys: Vec<f32>) {
 /// One cell of the top: a square hole with sloping edges, going down into the dark.
 priv fn socket(mut m: solid.Mesh, x: f32, y: f32, top: u32, pit: u32) {
     let turn = [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (-1.0f32, 1.0f32)]
-    let half = PITCH / 2.0
+    let half = circuit.PITCH / 2.0
     for k in 0..4u64 {
         let (ax, ay) = turn[k]
         let (bx, by) = turn[(k + 1u64) % 4u64]
@@ -104,17 +104,17 @@ priv fn printing(white: simd<f32, 4>) -> solid.Picture {
     let red = solid.Ink { color: solid.paint(0xD0342C) }
     let blue = solid.Ink { color: solid.paint(0x2B5FC4) }
     let grey = solid.Ink { color: solid.paint(0x77756E) }
-    let (left, right) = (column(0) - 1.6, column(COLUMNS - 1u64) + 1.6)
+    let (left, right) = (circuit.column_x(0) - 1.6, circuit.column_x(circuit.COLUMNS - 1u64) + 1.6)
     for y in [-24.6f32, 18.6f32] { p.line((left, y), (right, y), 0.4, blue) }
     for y in [-18.6f32, 24.6f32] { p.line((left, y), (right, y), 0.4, red) }
-    for x in [column(0) - 2.7, column(COLUMNS - 1u64) + 2.7] {
-        for y in [ROWS[0], ROWS[12]] { p.text("-", x, y, 1.3, 0.24, blue) }
-        for y in [ROWS[1], ROWS[13]] { p.text("+", x, y, 1.3, 0.24, red) }
-        for i in 0..10u64 { p.text("ABCDEFGHIJ"[i..i + 1u64], x, ROWS[i + 2u64], 1.25, 0.18, grey) }
+    for x in [circuit.column_x(0) - 2.7, circuit.column_x(circuit.COLUMNS - 1u64) + 2.7] {
+        for y in [circuit.ROW_Y[0], circuit.ROW_Y[12]] { p.text("-", x, y, 1.3, 0.24, blue) }
+        for y in [circuit.ROW_Y[1], circuit.ROW_Y[13]] { p.text("+", x, y, 1.3, 0.24, red) }
+        for i in 0..10u64 { p.text("ABCDEFGHIJ"[i..i + 1u64], x, circuit.ROW_Y[i + 2u64], 1.25, 0.18, grey) }
     }
-    for i in 0..COLUMNS {
+    for i in 0..circuit.COLUMNS {
         if i != 0u64 && (i + 1u64) % 5u64 != 0u64 { continue }
-        for y in [-16.4f32, 16.4f32] { p.text("${i + 1u64}", column(i), y, 1.2, 0.18, grey) }
+        for y in [-16.4f32, 16.4f32] { p.text("${i + 1u64}", circuit.column_x(i), y, 1.2, 0.18, grey) }
     }
     p.finish()
     p

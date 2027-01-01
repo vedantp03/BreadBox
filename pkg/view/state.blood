@@ -12,8 +12,8 @@ pub enum Run {
     Stopped
 }
 
-/// A piece of a message. `place` is what a link shows, counted among the places on the workbench.
-pub struct Piece { pub text: str, pub place: Option<u64> = .None }
+/// A piece of a message. `place` is the name of what a link shows on the workbench, or "".
+pub struct Piece { pub text: str, pub place: str = "" }
 
 @derive(Copy, Eq)
 pub enum Who { Person, Guide }
@@ -43,6 +43,10 @@ pub enum Tab { Chat, Code }
 /// Why the program can't be built, and on which line.
 pub struct Mistake { pub line: u64, pub why: str }
 
+/// A light on the breadboard, and how bright it looks, from 0 to 1.
+@derive(Eq)
+pub struct Lamp { pub name: str, pub level: f32 = 0.0 }
+
 /// Everything the window shows.
 pub struct State {
     /// What the program is called.
@@ -55,8 +59,8 @@ pub struct State {
     pub has_code: bool = false
     pub mistake: Option<Mistake> = .None
     pub run: Run = .Paused
-    /// How bright the light looks, from 0 to 1.
-    pub light: f32 = 0.0
+    /// The lights on the breadboard, in the order of the drawing's lamps.
+    pub lamps: Vec<Lamp> = []
     /// How long the chip has been running, in tenths of a second.
     pub tenths: u64 = 0
     /// What the program sent, oldest first. The last line may not be finished yet.
@@ -67,9 +71,11 @@ pub struct State {
     pub scene: Option<ui.ImageId> = .None
     /// Whether the workbench was turned or zoomed, so there is a first view to go back to.
     pub moved: bool = false
-    /// The place that is marked, and which one it is.
+    /// The place that is marked, and its name for pointing, or "".
     pub marker: Option<Marker> = .None
-    pub shown: Option<u64> = .None
+    pub shown: str = ""
+    /// The parts, and what is being done with them.
+    pub dock: Dock = Dock {}
     /// What was said, oldest first.
     pub talk: Vec<Said> = []
     /// What is in the field.
@@ -91,9 +97,9 @@ pub enum Msg {
     Pause
     Resume
     Restart
-    /// The pointer took hold of the workbench, and has moved this far since.
-    Grab
-    Turn { dx: f32, dy: f32 }
+    /// The pointer took hold of the workbench at `(x, y)` on the stage, and has moved this far since.
+    Grab { x: f32, y: f32 }
+    Turn { x: f32, y: f32, dx: f32, dy: f32 }
     /// A turn all of its own, for the arrow keys.
     Nudge { dx: f32, dy: f32 }
     /// Closer when `by` is above 1, with the pointer at `(x, y)` on the stage.
@@ -102,8 +108,33 @@ pub enum Msg {
     Home
     /// The pointer lets go at `(x, y)` on the stage. It was a click if it hadn't turned the workbench.
     Release { x: f32, y: f32 }
+    /// Something else took the pointer away.
+    LetGo
+    DoubleClick { x: f32, y: f32 }
+    /// The pointer is at `(x, y)` on the stage, with a part in the hand.
+    Hover { x: f32, y: f32 }
+    /// Take a part from the tray, or put it back.
+    Take { kind: circuit.Kind }
+    /// Pull a part out of the tray to `(x, y)`, and let go of it there.
+    Carry { kind: circuit.Kind, x: f32, y: f32 }
+    Put { x: f32, y: f32 }
+    /// Turn the part in the hand around.
+    Flip
+    /// The hand is empty again.
+    PutAway
+    /// Another color or value, for the part in the hand or the one that is marked.
+    Remake { kind: circuit.Kind }
+    /// Take the marked part into the hand, or off the breadboard.
+    PickUp
+    Remove
+    /// Turn the marked knob, or make it brighter at the marked sensor.
+    Set { to: f32 }
+    /// Undo the last change to the parts.
+    Undo
+    /// Show the part that the advice is about.
+    Heed
     /// Go to a place and mark it.
-    Show { place: u64 }
+    Show { place: str }
     /// Go to a step of the walk that shows a beginner around.
     Walk { step: u64 }
     /// Point at nothing any more.

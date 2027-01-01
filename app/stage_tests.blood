@@ -3,13 +3,20 @@ namespace app
 priv const SMALL: ui.Size = ui.Size { w: 160.0, h: 120.0 }
 priv const FRAME_NS: u64 = 16_000_000
 
+/// A stage with the first circuit on it.
+fn fitted_stage() -> Stage needs { std.tasks.Tasks } {
+    let s = Stage.new()
+    s.plug(blink_parts(), .None, false)
+    s
+}
+
 /// Draws until there is nothing left to do, and says how many frames that took. Where only the camera matters, a
 /// small `scale` makes every picture a quick one.
 priv fn settle(mut s: Stage, size: ui.Size, light: f32, mut now: u64, scale: f32 = 1.0) -> u64 needs { std.tasks.Tasks } {
     let frames: u64 = 0
     while frames < 500u64 {
         now += FRAME_NS
-        let _ = s.update(size, scale, light, now)
+        let _ = s.update(size, scale, [light], now)
         if !s.busy { return frames }
         frames += 1u64
     }
@@ -18,44 +25,44 @@ priv fn settle(mut s: Stage, size: ui.Size, light: f32, mut now: u64, scale: f32
 
 test "the picture comes to rest, and then only the light changes it" {
     provide { std.tasks.PoolTasks } {
-        let s = Stage.new()
+        let s = fitted_stage()
         let now: u64 = 0
-        assert s.busy && !s.fits(SMALL, 1.0, 0.0)
+        assert s.busy && !s.fits(SMALL, 1.0, [0.0])
         assert settle(mut s, SMALL, 0.0, mut now) < 30u64
-        assert s.fits(SMALL, 1.0, 0.0) && s.width() == 160u64 && s.height() == 120u64
+        assert s.fits(SMALL, 1.0, [0.0]) && s.width() == 160u64 && s.height() == 120u64
         assert s.pixels.len() == 160u64 * 120u64 * 4u64
         let dark = s.pixels.clone()
-        assert !s.update(SMALL, 1.0, 0.0, now + FRAME_NS)
-        assert !s.fits(SMALL, 1.0, 1.0) && s.update(SMALL, 1.0, 1.0, now + 2u64 * FRAME_NS)
+        assert !s.update(SMALL, 1.0, [0.0], now + FRAME_NS)
+        assert !s.fits(SMALL, 1.0, [1.0]) && s.update(SMALL, 1.0, [1.0], now + 2u64 * FRAME_NS)
         assert s.pixels != dark && !s.busy
-        assert s.update(SMALL, 1.0, 0.0, now + 3u64 * FRAME_NS)
+        assert s.update(SMALL, 1.0, [0.0], now + 3u64 * FRAME_NS)
         assert s.pixels == dark
     }
 }
 
 test "a slow fade takes half the pictures, still ends where it should, and a blink never waits" {
     provide { std.tasks.PoolTasks } {
-        let s = Stage.new()
+        let s = fitted_stage()
         let now: u64 = 0
         let _ = settle(mut s, SMALL, 0.0, mut now)
         let pictures: u64 = 0
         for i in 1u64..=60u64 {
             now += FRAME_NS
-            if s.update(SMALL, 1.0, i.to_f32() / 60.0, now) { pictures += 1u64 }
+            if s.update(SMALL, 1.0, [i.to_f32() / 60.0], now) { pictures += 1u64 }
         }
         assert pictures >= 29u64 && pictures <= 31u64
         let _ = settle(mut s, SMALL, 1.0, mut now)
-        assert s.fits(SMALL, 1.0, 1.0)
+        assert s.fits(SMALL, 1.0, [1.0])
         for light in [0.0f32, 1.0f32, 0.0f32] {
             now += FRAME_NS
-            assert s.update(SMALL, 1.0, light, now) && !s.busy
+            assert s.update(SMALL, 1.0, [light], now) && !s.busy
         }
     }
 }
 
 test "turning it all the way back gives the first picture again" {
     provide { std.tasks.PoolTasks } {
-        let s = Stage.new()
+        let s = fitted_stage()
         let now: u64 = 0
         let _ = settle(mut s, SMALL, 0.0, mut now)
         let first = s.pixels.clone()
@@ -77,7 +84,7 @@ test "turning it all the way back gives the first picture again" {
 
 test "scrolling before there is a picture changes nothing" {
     provide { std.tasks.PoolTasks } {
-        let s = Stage.new()
+        let s = fitted_stage()
         let now: u64 = 0
         assert !s.zoom(1.5, 80.0, 60.0)
         assert settle(mut s, SMALL, 0.0, mut now) < 30u64
@@ -92,7 +99,7 @@ test "scrolling before there is a picture changes nothing" {
 
 test "scrolling that brings the view no closer isn't a move" {
     provide { std.tasks.PoolTasks } {
-        let s = Stage.new()
+        let s = fitted_stage()
         let now: u64 = 0
         let _ = settle(mut s, SMALL, 0.0, mut now)
         // Scrolling sideways zooms by 1.
@@ -108,18 +115,18 @@ test "scrolling that brings the view no closer isn't a move" {
 
 test "on a sharper screen the picture is drawn again with more dots" {
     provide { std.tasks.PoolTasks } {
-        let s = Stage.new()
+        let s = fitted_stage()
         let now: u64 = 0
         let _ = settle(mut s, SMALL, 0.0, mut now)
-        assert !s.fits(SMALL, 2.0, 0.0)
-        assert s.update(SMALL, 2.0, 0.0, now + FRAME_NS)
-        assert s.width() == 320u64 && s.height() == 240u64 && s.fits(SMALL, 2.0, 0.0)
+        assert !s.fits(SMALL, 2.0, [0.0])
+        assert s.update(SMALL, 2.0, [0.0], now + FRAME_NS)
+        assert s.width() == 320u64 && s.height() == 240u64 && s.fits(SMALL, 2.0, [0.0])
     }
 }
 
 test "an arrow key turns it just as far during a drag" {
     provide { std.tasks.PoolTasks } {
-        let s = Stage.new()
+        let s = fitted_stage()
         let now: u64 = 0
         let _ = settle(mut s, SMALL, 0.0, mut now)
         let first = s.camera.shown()
@@ -141,16 +148,16 @@ test "an arrow key turns it just as far during a drag" {
 
 test "a move after a long rest starts as smoothly as it goes on" {
     provide { std.tasks.PoolTasks } {
-        let s = Stage.new()
+        let s = fitted_stage()
         let now: u64 = 0
         let _ = settle(mut s, SMALL, 0.0, mut now)
         let from = s.camera.shown().yaw
         now += 10_000_000_000u64
         s.nudge(40.0, 0.0)
-        let _ = s.update(SMALL, 1.0, 0.0, now)
+        let _ = s.update(SMALL, 1.0, [0.0], now)
         let first = s.camera.shown().yaw
         now += FRAME_NS
-        let _ = s.update(SMALL, 1.0, 0.0, now)
+        let _ = s.update(SMALL, 1.0, [0.0], now)
         let second = s.camera.shown().yaw
         let _ = settle(mut s, SMALL, 0.0, mut now)
         let to = s.camera.shown().yaw

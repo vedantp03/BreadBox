@@ -33,8 +33,8 @@ pub fn Layout.part_in(l: Layout, h: Hole) -> Option<u64> {
 /// Where the lights are among the parts, in the order of their lamps.
 pub fn Layout.lights(l: Layout) -> Vec<u64> { [i for i in 0..l.parts.len() if l.parts[i].kind.is_light()] }
 
-/// Why nothing can be plugged into a hole, leaving out the part `except`.
-priv fn Layout.hole_taken(l: Layout, h: Hole, except: u64) -> Option<str> {
+/// Why nothing can be plugged into a hole, or `.None` if something can. The part `except` doesn't count.
+pub fn Layout.hole_taken(l: Layout, h: Hole, except: u64) -> Option<str> {
     if h.is_under_board() { return .Some("The ESP32-C3 board covers that hole.") }
     for p in l.parts {
         if p.id == except { continue }
@@ -82,6 +82,18 @@ pub fn Layout.move_to(mut l: Layout, id: u64, from: Hole, to: Hole) fails { Refu
     if l.refusal(l.parts[i].kind, from, to, id) is .Some(why) { fail Refused { why } }
     l.parts[i].from = from
     l.parts[i].to = to
+}
+
+/// The color that a wire has by custom: black if it leads to ground, and red for the board's 3.3 or 5 volts. Any
+/// other one takes turns with its neighbors.
+pub fn Layout.wire_color(l: Layout, from: Hole, to: Hole) -> Color {
+    let reached = l.reached()
+    for h in [from, to] { if reached[h.strip()].ground { return .Black } }
+    for h in [from, to] { if reached[h.strip()].volts3 || reached[h.strip()].volts5 { return .Red } }
+    let others: [Color; 4] = [.Yellow, .Green, .Blue, .Orange]
+    let used: u64 = 0
+    for p in l.parts { if p.kind is .Wire { color } { for c in others { if c == color { used += 1u64 } } } }
+    others[used % others.len()]
 }
 
 /// Another color, or another number of ohms.

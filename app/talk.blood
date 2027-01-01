@@ -18,7 +18,7 @@ linear struct Talk {
     /// Answers that were stopped and haven't ended yet. What still comes of them is dropped.
     priv stopped: u64 = 0
     /// Places the answer points at that haven't been shown yet, and how many it has pointed at in all.
-    priv tour: Vec<u64> = []
+    priv tour: Vec<str> = []
     priv pointed: u64 = 0
     /// Whether the person looked at something else since the question. The rest of the answer leaves the view alone.
     priv left: bool = false
@@ -160,10 +160,10 @@ priv fn Talk.write_down(mut t: Talk, mut s: view.State, places: Vec<board.Place>
     let links: u64 = 0
     for p in answer.pieces {
         // A place that doesn't exist is only words.
-        let place = board.place_named(places, p.place)
-        if place is .Some(i) {
+        let place = if board.place_named(places, p.place) is .Some(_) { p.place.clone() } else { "" }
+        if !place.is_empty() {
             links += 1u64
-            if links > t.pointed { if !t.left { t.tour.push(i) }; t.pointed = links }
+            if links > t.pointed { if !t.left { t.tour.push(place.clone()) }; t.pointed = links }
         }
         pieces.push(view.Piece { text: p.text.clone(), place })
     }
@@ -177,10 +177,10 @@ priv fn Talk.write_down(mut t: Talk, mut s: view.State, places: Vec<board.Place>
 }
 
 /// The next place to go to, once the last one has been marked for long enough.
-fn Talk.next_stop(mut t: Talk, now_ns: u64) -> Option<u64> {
+fn Talk.next_stop(mut t: Talk, now_ns: u64) -> Option<str> {
     if t.tour.is_empty() || now_ns < t.next_ns { return .None }
     t.next_ns = now_ns + STAY_NS
-    let next = t.tour[0]
+    let next = t.tour[0].clone()
     t.tour.drop_front(1u64)
     .Some(next)
 }
@@ -253,11 +253,12 @@ priv fn report(b: Bench) -> guide.Scene {
         for pin in 0..22u64 { if chip.hardware.pins.is_output(pin) { outputs.push_str(" Pin $pin is an output, and it is ${if chip.hardware.pins.is_high(pin) { "on" } else { "off" }} at this moment.") } }
     }
     let pins = if outputs.is_empty() { " The program uses no pin as an output." } else { std.text.from_utf8_lossy(outputs.view_of()) }
-    let light = if b.ui.light > 0.95 { "on" } else if b.ui.light > 0.0 { "dimmed" } else { "off" }
+    let lights = ""
+    for l in b.ui.lamps { lights = "$lights The ${std.text.ascii_lower_str(l.name)} is ${if l.level > 0.95 { "on" } else if l.level > 0.0 { "dimmed" } else { "off" }} at this moment." }
     let printed = std.bytes.Bytes.new()
     for i in b.ui.lines.len().saturating_sub(LINES_TOLD)..b.ui.lines.len() { printed.push_str("${seconds(b.ui.lines[i].at)} s: ${b.ui.lines[i].text}\n") }
     let editing = if !b.ui.has_code || b.ui.code.value == b.ui.running { "" } else if b.ui.mistake is .Some(m) { " The text below isn't that program. The person is changing it, and it can't be built. Line ${m.line}: ${m.why}" } else { " The text below isn't quite that program. The person is changing it and hasn't pressed Run yet." }
-    guide.Scene { state: "The program ${b.ui.program} $doing It has run for ${seconds(b.ui.tenths)} seconds.$pins The light is $light at this moment.$editing", printed: std.text.from_utf8_lossy(printed.view_of()), program: if b.ui.has_code { b.ui.code.value.clone() } else { "" } }
+    guide.Scene { state: "The program ${b.ui.program} $doing It has run for ${seconds(b.ui.tenths)} seconds.$pins$lights$editing", printed: std.text.from_utf8_lossy(printed.view_of()), program: if b.ui.has_code { b.ui.code.value.clone() } else { "" } }
 }
 
 priv fn seconds(tenths: u64) -> str { "${tenths / 10u64}.${tenths % 10u64}" }

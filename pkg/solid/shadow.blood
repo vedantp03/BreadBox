@@ -1,4 +1,4 @@
-/// Soft shadows. They are worked out once, because nothing in the scene moves.
+/// Soft shadows. They are worked out once, and again only when parts have moved.
 namespace solid
 
 /// A square of numbers, four for each dot.

@@ -18,26 +18,33 @@ priv fn picture(mut v: ui.View<Msg>, s: State) {
     v.image("picture", stage_size(v.width(), v.height()), image)
 }
 
+/// What a screen reader says about the drawing.
+priv fn seen(s: State) -> str {
+    let out = "An ESP32-C3 board on a breadboard."
+    for l in s.lamps { out = "$out The ${std.text.ascii_lower_str(l.name)} is ${if l.level > 0.0 { "on" } else { "off" }}." }
+    out
+}
+
 /// The part of the stage between the bars. It is clear, and takes the dragging and the scrolling.
 priv fn handle(mut v: ui.View<Msg>, s: State) {
-    let hint = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink(C_FAINT)), text_align: .Some(.Center) })
-    v.col("handle", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, 12.0), align: .Center, justify: .End }) { mut v =>
-        if s.moved { button(mut v, "home", "Reset view", true, .Home) } else if s.scene is .Some(_) { v.text_box("hint", "Drag to turn, scroll to zoom, click a part to see what it is", .Fill, .Fixed(18.0), hint) }
-    }
-    if s.scene is .Some(_) { v.describe_image(if s.light > 0.0 { "A light wired to pin 4 of an ESP32-C3 board. It is on." } else { "A light wired to pin 4 of an ESP32-C3 board. It is off." }) }
+    v.col("handle", ui.Box { w: .Fill, h: .Fill }) { mut v => v.spacer("clear", .Fill, .Fill) }
+    if s.scene is .Some(_) { v.describe_image(seen(s)) }
     for (key, dx, dy) in [(ui.KeyIn.Left, KEY_TURN, 0.0f32), (ui.KeyIn.Right, -KEY_TURN, 0.0f32), (ui.KeyIn.Up, 0.0f32, KEY_TURN), (ui.KeyIn.Down, 0.0f32, -KEY_TURN)] { v.key(key, ui.Mods {}, Msg.Nudge { dx, dy }) }
-    if s.marker is .Some(_) { v.key(.Escape, ui.Mods {}, .Close) }
+    if s.marker is .Some(_) && s.dock.held is .None { v.key(.Escape, ui.Mods {}, .Close) }
+    let holding = s.dock.held is .Some(_)
     v.on_drag { ev =>
-        match ev.kind {
-            .Start => .Some(Msg.Grab)
-            .Move => .Some(Msg.Turn { dx: ev.dx, dy: ev.dy })
-            .End => .Some(Msg.Release { x: ev.x, y: ev.y })
-            _ => .None
-        }
+        .Some(match ev.kind {
+            .Start => Msg.Grab { x: ev.x, y: ev.y }
+            .Move => Msg.Turn { x: ev.x, y: ev.y, dx: ev.dx, dy: ev.dy }
+            .End => Msg.Release { x: ev.x, y: ev.y }
+            .Cancel => Msg.LetGo
+        })
     }
     v.on_input { move ev =>
+        // Input counts from the handle's own corner, and dragging from the stage's.
         match ev.kind {
-            .Down { button: .Left, clicks: 2 } => .Send(Msg.Home)
+            .Down { button: .Left, clicks: 2 } => .Send(Msg.DoubleClick { x: ev.x, y: ev.y + BAR_H })
+            .Move if holding => .Send(Msg.Hover { x: ev.x, y: ev.y + BAR_H })
             .Wheel { dy, precise, .. } => .Send(Msg.Zoom { by: std.f32.exp(-wheel_points(dy, precise) * ZOOM_SPEED), x: ev.x, y: ev.y + BAR_H })
             _ => .Pass
         }

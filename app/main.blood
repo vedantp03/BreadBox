@@ -20,8 +20,9 @@ pub fn main() -> u8 {
 struct Workshop {
     b: Bench = Bench {}
     stage: Stage
-    places: Vec<board.Place>
+    places: Vec<board.Place> = []
     pointer: Pointer = Pointer {}
+    hands: Hands = Hands {}
     shelf: Shelf
     /// The file it was opened with.
     path: Option<str> = .None
@@ -30,10 +31,15 @@ struct Workshop {
     priv paste: bool = false
 }
 
+/// How many dots the small drawings in the tray have on each side.
+priv const PORTRAIT: u64 = 88
+
 priv fn run(path: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost } {
-    let w = Workshop { stage: Stage.new(), places: board.places(), shelf: Shelf.new(), path: path.clone() }
+    let w = Workshop { stage: Stage.new(), shelf: Shelf.new(), path: path.clone() }
     let talk = Talk {}
     w.b.ui.has_claude = guide.find_claude() is .Some(_)
+    w.b.layout = w.shelf.parts()
+    w.replugged()
     let r = ui.app.Runner.open<ui.app.Main, view.Msg>()
     if w.path is .Some(p) { load(mut w.b, p) } else {
         w.b.ui.code = view.Draft.of(w.shelf.program() ?? sketch.EXAMPLE.clone())
@@ -51,10 +57,14 @@ priv fn run(path: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Pr
 /// Draws what is new, and waits for what happens next. False once the window is closed.
 fn Workshop.turn(mut w: Workshop, mut talk: Talk, mut r: ui.app.Runner<ui.app.Main, view.Msg>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost } {
     if r.window(ui.app.MAIN) is .Some(info) {
+        if w.b.ui.dock.pictures.is_empty() { fill_tray(mut r, mut w.b.ui.dock) }
         let size = view.stage_size(info.w, info.h)
-        if w.frame || !w.stage.fits(size, info.scale, w.b.ui.light) {
-            if w.stage.update(size, info.scale, w.b.ui.light, std.perf.now_ns()) {
-                w.pointer.mark(w.stage, w.places, mut w.b.ui)
+        let levels = [l.level for l in w.b.ui.lamps]
+        if w.frame || !w.stage.fits(size, info.scale, levels) {
+            if w.stage.update(size, info.scale, levels, std.perf.now_ns()) {
+                // While the view moves, the pointer gets to be over something else.
+                if w.hands.follow_again(w.b.layout, w.stage) { w.stage.plug(w.b.layout, w.hands.ghost, true) }
+                w.mark()
                 show(mut r, w.stage, mut w.b.ui)
             }
         }
@@ -78,11 +88,56 @@ fn Workshop.turn(mut w: Workshop, mut talk: Talk, mut r: ui.app.Runner<ui.app.Ma
     open
 }
 
+/// Draws the parts for the tray, once there is a window to draw them for.
+priv fn fill_tray(mut r: ui.app.Runner<ui.app.Main, view.Msg>, mut d: view.Dock) needs { std.tasks.Tasks, ui.WindowHost } {
+    let drawn = [board.portrait(kind, view.C_SIDE, PORTRAIT) for kind in view.TRAY]
+    let _ = r.with_window(ui.app.MAIN) { mut sh => for pixels in drawn { d.pictures.push(sh.upload_image(pixels, PORTRAIT, PORTRAIT)) } }
+    r.invalidate(ui.app.MAIN)
+}
+
 /// Shows the whole board again.
 priv fn Workshop.go_home(mut w: Workshop) {
     w.stage.go_home()
     w.b.ui.moved = false
     w.pointer.clear()
+}
+
+/// Other parts are plugged in than before, or in other holes.
+fn Workshop.replugged(mut w: Workshop) {
+    w.places = board.places(w.b.layout)
+    w.hand_moved(false)
+}
+
+/// A hand changed something in the circuit, such as a button that is down now.
+priv fn Workshop.hand_moved(mut w: Workshop, dragged: bool) {
+    rewire(mut w.b)
+    w.stage.plug(w.b.layout, w.hands.ghost, dragged)
+}
+
+/// The same, by the person, so that it is there again the next time.
+priv fn Workshop.changed(mut w: Workshop) needs { std.sys.Fs } {
+    w.replugged()
+    w.shelf.keep_parts(w.b.layout)
+}
+
+/// Empties the hand, and shows the breadboard without what was in it.
+priv fn Workshop.empty_hand(mut w: Workshop) {
+    let held = w.hands.ghost is .Some(_)
+    if w.hands.let_go(mut w.b.layout) || held { w.hand_moved(false) }
+}
+
+/// What can be pointed at under `(x, y)`.
+priv fn Workshop.under(w: Workshop, x: f32, y: f32) -> Option<board.Place> { if w.stage.under(w.places, x, y) is .Some((i, _)) { .Some(w.places[i].clone()) } else { .None } }
+
+/// Gets ready to plug in what is in the hand.
+priv fn Workshop.look_down(mut w: Workshop) {
+    w.pointer.clear()
+    if w.hands.holds_part() && w.stage.look_down() { w.b.ui.moved = true }
+}
+
+fn Workshop.mark(mut w: Workshop) {
+    w.pointer.mark(w.stage, w.places, w.b.layout, mut w.b.ui)
+    w.hands.show(w.b.layout, w.stage, mut w.b.ui.dock)
 }
 
 /// Does what the person asked for, or what is due.
@@ -92,30 +147,98 @@ fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.
             let now = std.perf.now_ns()
             app.advance(mut w.b, now)
             if talk.listen(mut w.b, w.places, now) { w.shelf.keep(w.b.ui.code.value) }
-            if talk.next_stop(now) is .Some(i) {
-                w.pointer.go(mut w.stage, w.places, i, false)
-                w.b.ui.moved = true
-            }
+            if talk.next_stop(now) is .Some(id) { if w.pointer.go(mut w.stage, w.places, id, false) { w.b.ui.moved = true } }
             if talk.goes_back(now) { w.go_home() }
             w.frame = true
         }
         .Pause => app.pause(mut w.b)
         .Resume => app.resume(mut w.b, std.perf.now_ns())
-        .Restart => if w.path is .Some(p) && w.b.is_file() { load(mut w.b, p) } else { app.restart(mut w.b, std.perf.now_ns()) }
-        .Grab => w.stage.grab()
-        .Turn { dx, dy } => if w.stage.turn(dx, dy) { talk.leave_tour(); w.b.ui.moved = true }
+        .Restart => w.restart()
+        .Grab { x, y } => {
+            w.stage.grab()
+            let under = w.under(x, y)
+            if w.hands.grab(mut w.b.layout, w.stage, under, x, y, std.perf.now_ns()) { w.hand_moved(false) }
+        }
+        .Turn { x, y, dx, dy } => match w.hands.pull(mut w.b.layout, w.stage, x, y, dx, dy) {
+            .View => if w.stage.turn(dx, dy) { talk.leave_tour(); w.b.ui.moved = true }
+            .Part => { talk.leave_tour(); w.pointer.clear(); w.stage.plug(w.b.layout, w.hands.ghost, true) }
+            .Circuit => w.hand_moved(true)
+            .Nothing => {}
+        }
+        .Release { x, y } => {
+            let dropped = w.hands.drop_at(mut w.b.layout, w.stage, x, y, w.stage.was_dragged(), std.perf.now_ns())
+            if dropped is .Click | .Circuit { click: true } {
+                talk.leave_tour()
+                if w.under(x, y) is .Some(p) && p.id == "reset-button" { w.restart() }
+                w.pointer.touch(w.stage, w.places, x, y)
+            }
+            match dropped {
+                .Circuit { .. } => w.hand_moved(false)
+                .Part => w.changed()
+                _ => w.stage.plug(w.b.layout, w.hands.ghost, false)
+            }
+        }
+        .LetGo => w.empty_hand()
+        .DoubleClick { x, y } => if w.hands.is_empty() && !(w.under(x, y) is .Some(p) && p.part is .Some(_)) { talk.leave_tour(); w.go_home() }
+        .Hover { x, y } => if w.hands.follow(w.b.layout, w.stage, x, y) { w.stage.plug(w.b.layout, w.hands.ghost, true) }
+        .Take { kind } => {
+            talk.leave_tour()
+            // Taking the same part again puts it back.
+            let back = w.hands.carries(kind)
+            w.empty_hand()
+            if !back { w.hands.take(mut w.b.layout, kind); w.look_down() }
+        }
+        .Carry { kind, x, y } => {
+            if !w.hands.carries(kind) {
+                talk.leave_tour()
+                w.empty_hand()
+                w.hands.take(mut w.b.layout, kind)
+                w.look_down()
+            }
+            if w.hands.follow(w.b.layout, w.stage, x, y) { w.stage.plug(w.b.layout, w.hands.ghost, true) }
+        }
+        .Put { x, y } => {
+            let wire = w.hands.grab(mut w.b.layout, w.stage, .None, x, y, 0)
+            if !wire && w.hands.drop_at(mut w.b.layout, w.stage, x, y, false, 0) is .Part { w.changed() } else if w.stage.spot(x, y) is .None { w.empty_hand() }
+        }
+        .Flip => if w.hands.flip(w.b.layout, w.stage) { w.stage.plug(w.b.layout, w.hands.ghost, false) }
+        .PutAway => w.empty_hand()
+        .Remake { kind } => if w.hands.holds_part() {
+            w.hands.remake(kind)
+            let _ = w.hands.follow_again(w.b.layout, w.stage)
+            w.stage.plug(w.b.layout, w.hands.ghost, false)
+        } else if w.pointer.part(w.places) is .Some(id) {
+            w.hands.remember(w.b.layout)
+            w.b.layout.change(id, kind)
+            w.changed()
+        }
+        .PickUp => if w.pointer.part(w.places) is .Some(id) {
+            w.hands.pick_up(mut w.b.layout, id)
+            w.look_down()
+        }
+        .Remove => if w.pointer.part(w.places) is .Some(id) {
+            w.hands.remember(w.b.layout)
+            w.b.layout.remove(id)
+            w.pointer.clear()
+            w.changed()
+        }
+        .Set { to } => if w.pointer.part(w.places) is .Some(id) { if w.b.layout.set(id, to) { w.hand_moved(true) } }
+        .Undo => if w.hands.undo(mut w.b.layout) { w.changed() }
+        .Heed => if w.b.ui.dock.advice is .Some(a) && a.part is .Some(id) && w.b.layout.find(id) is .Some(i) {
+            talk.leave_tour()
+            if w.pointer.go(mut w.stage, w.places, board.part_id(w.b.layout.parts[i]), true) { w.b.ui.moved = true }
+        }
         .Nudge { dx, dy } => { talk.leave_tour(); w.stage.nudge(dx, dy); w.b.ui.moved = true }
         .Zoom { by, x, y } => if w.stage.zoom(by, x, y) { talk.leave_tour(); w.b.ui.moved = true }
         .Home => { talk.leave_tour(); w.go_home() }
-        .Release { x, y } => if !w.stage.was_dragged() { talk.leave_tour(); w.pointer.touch(w.stage, w.places, x, y) }
         .Show { place } => {
             talk.leave_tour()
-            w.pointer.go(mut w.stage, w.places, place, true)
-            w.b.ui.moved = true
+            if w.pointer.go(mut w.stage, w.places, place, true) { w.b.ui.moved = true }
         }
         .Walk { step } => {
             talk.leave_tour()
-            w.pointer.walk(mut w.stage, w.places, step)
+            w.empty_hand()
+            if step == 0u64 && !w.pointer.is_walking() { w.pointer.set_out(mut w.stage, w.places, w.b.layout) } else { w.pointer.go_on(mut w.stage, w.places, step) }
             w.b.ui.moved = w.pointer.is_walking()
         }
         .Close => { talk.leave_tour(); w.pointer.clear() }
@@ -149,8 +272,10 @@ fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.
             w.shelf.keep(code)
         }
     }
-    w.pointer.mark(w.stage, w.places, mut w.b.ui)
+    w.mark()
 }
+
+priv fn Workshop.restart(mut w: Workshop) needs { std.sys.Fs } { if w.path is .Some(p) && w.b.is_file() { load(mut w.b, p) } else { app.restart(mut w.b, std.perf.now_ns()) } }
 
 /// Hands the new picture to the window.
 priv fn show(mut r: ui.app.Runner<ui.app.Main, view.Msg>, stage: Stage, mut s: view.State) needs { ui.WindowHost } {

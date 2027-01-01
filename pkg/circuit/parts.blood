@@ -49,6 +49,19 @@ pub fn Color.name(c: Color) -> str {
     }
 }
 
+/// The color of its plastic, as written for the web.
+pub fn Color.plastic(c: Color) -> u32 {
+    match c {
+        .Red => 0xF0503F
+        .Orange => 0xE8751A
+        .Yellow => 0xF5C518
+        .Green => 0x3FC465
+        .Blue => 0x4A83F5
+        .White => 0xEDF1F4
+        .Black => 0x1E1F23
+    }
+}
+
 priv fn color_named(name: str, among: [Color]) -> Option<Color> {
     for c in among { if c.name() == name { return .Some(c) } }
     .None
@@ -143,7 +156,8 @@ priv fn beside(col: u64, row: u64, left: i64, right: i64) -> Option<(Hole, Hole)
 /// Where a new part goes when the pointer is at `h`. A wire's other end follows the pointer, so it has none yet.
 pub fn Kind.ends_at(k: Kind, h: Hole, turned: bool) -> Option<(Hole, Hole)> {
     let ends: Option<(Hole, Hole)> = match k {
-        .Light { .. } | .Sensor => if turned { beside(h.col, h.row, 1, 0) } else { beside(h.col, h.row, 0, 1) }
+        // A light's longer leg is the one that goes where the pointer is, whichever way round it is.
+        .Light { .. } | .Sensor => if turned { beside(h.col, h.row, 0, -1) } else { beside(h.col, h.row, 0, 1) }
         .Buzzer => beside(h.col, h.row, -1, 2)
         .Knob => beside(h.col, h.row, -2, 2)
         .Button => if beside(h.col, ROW_E, -1, 1) is .Some((a, b)) { .Some((a, Hole { row: ROW_F, col: b.col })) } else { .None }

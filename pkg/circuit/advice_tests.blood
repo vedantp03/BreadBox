@@ -1,0 +1,87 @@
+/// The mistakes people make on their first breadboards, and what BreadBox says about them.
+namespace circuit
+
+/// The advice about `text` while a program uses its pins as in `w`.
+priv fn told(text: str, w: Watch) -> str { if built(text).advice(w) is .Some(a) { a.why } else { "" } }
+
+priv const DRIVES_4: Watch = Watch { settled: true, driven: 16 }
+priv const BUTTON: str = "button e20 f22\nwire yellow pin5 a20\nwire black gnd a22\n"
+priv const KNOB: str = "knob c20 c24\nwire black gnd a20\nwire yellow pin3 a22\nwire red 3v3 a24\n"
+priv const SENSOR: str = "sensor e20 e21\nresistor 10000 c21 c26\nwire red 3v3 a20\nwire yellow pin3 a21\nwire black gnd a26\n"
+
+test "nothing is said about circuits that work" {
+    assert told(BLINK, DRIVES_4) == "" && told("", Watch {}) == ""
+    assert told(BUTTON, Watch { settled: true, read: 32 }) == ""
+    assert told(KNOB, Watch { settled: true, measured: 8 }) == "" && told(SENSOR, Watch { settled: true, measured: 8 }) == ""
+    assert told("buzzer e22 e25\nwire yellow pin6 a22\nwire black gnd a25", Watch { settled: true, driven: 64 }) == ""
+    // From 3.3 volts into a pin that is low.
+    assert told("light green e26 e27\nresistor 330 b21 b26\nwire red 3v3 a21\nwire blue pin5 a27", Watch { settled: true, driven: 32 }) == ""
+    // Straight from 3.3 volts to ground, where no program matters.
+    assert told("light green e26 e27\nresistor 330 b21 b26\nwire red 3v3 a21\nwire black gnd a27", Watch { settled: true }) == ""
+    // A button that lets the current through to a light itself.
+    assert told("button e20 f22\nwire red 3v3 a20\nresistor 330 c22 c26\nlight red e26 e27\nwire black gnd a27", Watch { settled: true }) == ""
+    // A knob in a loop, dimming a light without any program.
+    assert told("knob c19 c23\nwire red 3v3 a19\nresistor 330 a21 a26\nlight red e26 e27\nwire black gnd a27", Watch { settled: true }) == ""
+}
+
+test "a light says what is wrong with it" {
+    for (text, words) in [
+        (BLINK.replace("e26 e27", "e27 e26"), "in backwards")
+        ("light red e26 e27", "longer leg isn't connected")
+        ("light red e26 e27\nresistor 330 c21 c26", "shorter leg isn't connected")
+        ("light red e26 e27\nresistor 330 c21 c26\nwire yellow pin4 a21\nwire black a27 front-28", "back to ground yet")
+        ("light red e26 e27\nresistor 330 c21 c26\nwire black gnd a27", "from a pin to the red light's longer leg")
+        ("light red e26 e27\nwire yellow pin4 a26\nwire black gnd a27", "Put a resistor in its way")
+        ("$BLINK\nwire red b26 b27", "goes around it")
+        (BLINK.replace("a7 a21", "pin5 a21"), "connected to pin 5, but the program doesn't switch that pin. It switches pin 4.")
+    ] { assert told(text, DRIVES_4).contains(words) }
+    // Before the program has had time to begin, its pins aren't held against it.
+    assert told(BLINK, Watch {}) == "" && told(BLINK, Watch { settled: true }).contains("doesn't switch any pin yet")
+}
+
+test "a button says what is wrong with it" {
+    for (text, w, words) in [
+        ("button e20 f22", Watch {}, "left side of the button isn't connected")
+        ("button e20 f22\nwire yellow pin5 a20", Watch {}, "right side of the button isn't connected")
+        ("$BUTTON\nwire white b20 b22", Watch {}, "pressing it changes nothing")
+        (BUTTON, Watch { settled: true, read: 64 }, "doesn't read that pin. It reads pin 6.")
+        (BUTTON, Watch { settled: true, driven: 32 }, "as an output")
+        (BUTTON, Watch { settled: true, read: 32, loose: 32 }, "INPUT_PULLUP")
+        (BUTTON.replace("black gnd", "red 3v3"), Watch { settled: true, read: 32, loose: 32 }, "INPUT_PULLDOWN")
+    ] { assert told(text, w).contains(words) }
+}
+
+test "a knob and a sensor say what is wrong with them" {
+    for (text, w, words) in [
+        ("knob c20 c24", Watch {}, "The knob's left leg isn't connected")
+        (KNOB.replace("pin3", "pin5"), Watch {}, "Pin 5 can't measure")
+        (KNOB.replace("red 3v3", "black gnd"), Watch {}, "to GND and the other one to 3V3")
+        (KNOB, Watch { settled: true }, "analogRead(3)")
+        (KNOB, Watch { settled: true, measured: 1 }, "It measures pin 0.")
+        ("sensor e20 e21\nwire red 3v3 a20\nwire yellow pin3 a21", Watch {}, "10,000 ohms from pin 3 to GND")
+        ("sensor e20 e21\nwire black gnd a20\nwire yellow pin3 a21", Watch {}, "10,000 ohms from pin 3 to 3V3")
+        ("sensor e20 e21", Watch {}, "isn't connected")
+    ] { assert told(text, w).contains(words) }
+}
+
+test "what could hurt a real board comes first" {
+    let l = built("$BLINK\nwire red 3v3 gnd")
+    let c = Circuit.of(l)
+    let w = Watch { settled: true }
+    let i = c.look(drives(4, true))
+    w.see(c.known[i], 0, 0)
+    assert told("$BLINK\nwire red 3v3 gnd", w).contains("short circuit")
+    // Once the wire is gone, so is the warning.
+    w.rewired()
+    assert told(BLINK, w) == ""
+    assert told("wire red 5v a20\nwire red pin4 b20", Watch {}).contains("too much for pin 4")
+}
+
+test "the current's way goes through every part of the loop" {
+    let l = built(BLINK)
+    for id in [1u64, 2u64, 3u64] {
+        let .Some(way) = l.loop_through(id) else { assert false; return }
+        assert way.parts == [3u64, 2u64, 1u64, 5u64, 4u64] && io_at(way.out) == .Some(4u64) && way.back == (Hole { row: ROW_B, col: 5 })
+    }
+    assert built("light red e26 e27").loop_through(1) is .None
+}

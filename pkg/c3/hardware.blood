@@ -18,6 +18,8 @@ pub struct Hardware {
     pub serial: Serial = Serial {}
     /// What the pins are connected to outside the chip.
     pub around: circuit.Circuit = circuit.Circuit {}
+    /// The pins whose voltage the program has measured, one bit each.
+    pub measured: u32 = 0
     priv timer: Timer = Timer {}
     priv dimmers: Dimmers = Dimmers {}
     priv meter: Meter = Meter {}
@@ -206,6 +208,7 @@ priv fn levels_outside(mut h: Hardware) -> u32 {
 priv fn measure(mut h: Hardware, pin: u64) {
     if h.dimmers.clocks_on & METER_POWER == 0u32 || h.dimmers.resets_on & METER_POWER != 0u32 { return }
     if pin >= METER_PINS { finish(mut h.meter, 0u32); return }
+    h.measured = h.measured | 1u32 << pin.to_u32()
     if h.around.millivolts(h.pins.drive, pin) is .Some(mv) { finish(mut h.meter, mv) } else { finish(mut h.meter, noise(h.now / DRIFT + pin) % 2_800u32) }
 }
 

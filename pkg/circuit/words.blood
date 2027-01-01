@@ -1,0 +1,75 @@
+/// Says in words what is connected to what.
+namespace circuit
+
+/// What a sentence calls a part, such as "red light".
+pub fn Kind.noun(k: Kind) -> str {
+    match k {
+        .Resistor { .. } => "resistor"
+        _ => std.text.ascii_lower_str(k.name())
+    }
+}
+
+/// What one leg of a part is called, such as "the red light's longer leg".
+pub fn Part.leg_name(p: Part, h: Hole) -> str {
+    match p.kind {
+        .Light { .. } => "the ${p.kind.noun()}'s ${if h == p.from { "longer" } else { "shorter" }} leg"
+        .Knob => "the knob's ${if h == p.from { "left" } else if h == p.to { "right" } else { "middle" }} leg"
+        .Resistor { .. } | .Button | .Sensor | .Buzzer | .Wire { .. } => "the ${p.kind.noun()}"
+    }
+}
+
+/// What a pin of the board is called in a sentence.
+pub fn pin_words(label: str) -> str { if label.byte(0) <= '9' && label != "3V3" && label != "5V" { "pin $label" } else { "the $label pin" } }
+
+/// What a long rail is called.
+pub fn rail_name(row: u64) -> str {
+    match row {
+        0 => "the blue line at the front"
+        1 => "the red line at the front"
+        12 => "the blue line at the back"
+        _ => "the red line at the back"
+    }
+}
+
+/// What is on a strip, leaving out the part `except`: a rail or a pin first, then the parts, and the wires last.
+pub fn Layout.on_strip(l: Layout, strip: u64, except: u64) -> Vec<str> {
+    let all: Vec<str> = []
+    let holes = holes_of(strip)
+    if holes[0].is_rail() { all.push(rail_name(holes[0].row)) }
+    for (_, front, i) in board_pins() { if pin_hole(front, i).strip() == strip { all.push(pin_words(if front { FRONT_PINS[i] } else { BACK_PINS[i] })) } }
+    for wires in [false, true] {
+        for p in l.parts {
+            if p.id == except || p.kind.is_wire() != wires { continue }
+            for h in p.legs() { if h.strip() == strip { all.push(p.leg_name(h)); break } }
+        }
+    }
+    all
+}
+
+/// A list as it is said: "a", "a and b", or "a, b and c".
+pub fn said_together(all: Vec<str>) -> str {
+    let out = ""
+    for i in 0..all.len() { out = if i == 0u64 { all[i].clone() } else if i + 1u64 == all.len() { "$out and ${all[i]}" } else { "$out, ${all[i]}" } }
+    out
+}
+
+/// What kind of thing a strip leads to along wires alone.
+@derive(Eq)
+pub struct Reached { pub ground: bool = false, pub volts3: bool = false, pub volts5: bool = false, pub pins: Vec<u64> = [] }
+
+/// What every strip reaches along wires, without going through any part.
+pub fn Layout.reached(l: Layout) -> Vec<Reached> {
+    let joined = l.joined_strips()
+    let all = std.Vec.from_fn(STRIPS) { _ => Reached {} }
+    for (pin, front, i) in board_pins() {
+        let at = joined[pin_hole(front, i).strip()]
+        match pin {
+            .Ground => all[at].ground = true
+            .Volts3 => all[at].volts3 = true
+            .Volts5 => all[at].volts5 = true
+            .Io { number } => all[at].pins.push(number)
+            .Reset => {}
+        }
+    }
+    std.Vec.from_fn(STRIPS) { s => Reached { ground: all[joined[s]].ground, volts3: all[joined[s]].volts3, volts5: all[joined[s]].volts5, pins: all[joined[s]].pins.clone() } }
+}

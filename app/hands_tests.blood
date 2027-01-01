@@ -1,0 +1,273 @@
+/// Builds and changes circuits with the messages that the window sends, on the real breadboard.
+namespace app
+
+priv struct Table { w: Workshop, talk: Talk = Talk {}, now: u64 = 0 }
+
+/// A workshop with these parts plugged in, seen from above.
+priv fn table(text: str) -> Table needs { std.tasks.Tasks } {
+    let wrong = ""
+    let layout = circuit.read_layout(text) catch { circuit.Misread { line, why } => { wrong = "line $line: $why"; circuit.Layout {} } }
+    assert wrong == ""
+    let t = Table { w: Workshop { stage: Stage.new(), shelf: Shelf {} } }
+    t.w.b.layout = layout
+    t.w.replugged()
+    let _ = t.w.stage.update(DESK, 0.1, [0.0], 16_000_000)
+    let _ = t.w.stage.look_down()
+    t.rest()
+    t
+}
+
+/// Waits until the camera has come to rest.
+priv fn Table.rest(mut t: Table) needs { std.tasks.Tasks } { let _ = settle(mut t.w.stage, DESK, 0.0, mut t.now, 0.1) }
+
+priv fn Table.does(mut t: Table, msg: view.Msg) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    t.w.on(mut t.talk, msg.clone())
+    t.rest()
+}
+
+priv fn hole_called(name: str) -> circuit.Hole {
+    let .Some(h) = circuit.hole_named(name) else { assert false; return circuit.Hole { row: 0, col: 0 } }
+    h
+}
+
+/// Where a hole is in the window now.
+priv fn Table.over(t: Table, name: str) -> (f32, f32) {
+    let .Some((x, y, _)) = t.w.stage.seen(board.hole_at(hole_called(name))) else { assert false; return (0.0, 0.0) }
+    (x, y)
+}
+
+priv fn Table.part_at(t: Table, id: u64) -> (f32, f32) {
+    let .Some(i) = t.w.b.layout.find(id) else { assert false; return (0.0, 0.0) }
+    spot(t.w, board.part_id(t.w.b.layout.parts[i]))
+}
+
+/// Presses the mouse button and lets go of it, without moving.
+priv fn Table.tap_at(mut t: Table, at: (f32, f32)) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    t.does(.Hover { x: at.0, y: at.1 })
+    t.does(.Grab { x: at.0, y: at.1 })
+    t.does(.Release { x: at.0, y: at.1 })
+}
+
+/// Drags from one place to another.
+priv fn Table.drags(mut t: Table, from: (f32, f32), to: (f32, f32)) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    t.does(.Grab { x: from.0, y: from.1 })
+    for i in 1..=4u64 {
+        let part = i.to_f32() / 4.0
+        let (dx, dy) = ((to.0 - from.0) * part, (to.1 - from.1) * part)
+        t.does(.Turn { x: from.0 + dx, y: from.1 + dy, dx, dy })
+    }
+    t.does(.Release { x: to.0, y: to.1 })
+}
+
+priv fn Table.has(t: Table) -> str { t.w.b.layout.text() }
+
+test "the first circuit can be built with clicks alone, and then the light blinks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("")
+        defer t.talk.close()
+        t.does(.Take { kind: .Light { color: .Red } })
+        t.tap_at(t.over("e26"))
+        t.does(.Take { kind: .Resistor { ohms: 330 } })
+        t.tap_at(t.over("c23"))
+        // After a wire there is another one in the hand.
+        t.does(.Take { kind: .Wire { color: .Yellow } })
+        for (from, to) in [("a7", "a21"), ("a6", "front-5"), ("front-28", "a27")] { t.tap_at(t.over(from)); t.tap_at(t.over(to)) }
+        t.does(.PutAway)
+        // Without a choice of its own, a wire to ground is black.
+        assert t.has() == "light red e26 e27\nresistor 330 c21 c26\nwire yellow a7 a21\nwire black a6 front-5\nwire black front-28 a27\n"
+        t.w.b.ui.code.put(sketch.EXAMPLE)
+        t.does(.Run)
+        let lit: u64 = 0
+        for _i in 0..20u64 {
+            let from = t.w.b.at_ns
+            advance(mut t.w.b, from + 50u64 * MS)
+            if t.w.b.ui.lamps[0].level > 0.5 { lit += 1u64 }
+        }
+        // On for half of the second.
+        assert lit >= 8u64 && lit <= 12u64 && t.w.b.ui.dock.advice is .None
+    }
+}
+
+test "a part that is pulled from the tray lands where it is let go, or goes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("")
+        defer t.talk.close()
+        let (x, y) = t.over("h22")
+        t.does(.Carry { kind: .Buzzer, x: 200.0, y: 600.0 })
+        // The camera has gone to look from above, where the hole is where it was.
+        assert t.w.hands.holds_part() && t.over("h22") == (x, y)
+        t.does(.Carry { kind: .Buzzer, x, y })
+        assert t.w.b.ui.dock.held == .Some(.Buzzer) && !t.w.b.ui.dock.refused && !t.w.b.ui.dock.dots.is_empty()
+        t.does(.Put { x, y })
+        assert t.has() == "buzzer h21 h24\n" && t.w.hands.is_empty() && t.w.b.ui.dock.held is .None
+        // Let go over the chip it stays in the hand, and off the board it is gone.
+        let over_chip = t.over("e10")
+        t.does(.Carry { kind: .Buzzer, x: over_chip.0, y: over_chip.1 })
+        assert t.w.b.ui.dock.refused && t.w.b.ui.dock.hint == "The ESP32-C3 board covers that hole."
+        t.does(.Put { x: over_chip.0, y: over_chip.1 })
+        assert t.has() == "buzzer h21 h24\n" && t.w.hands.holds_part()
+        t.does(.Put { x: 770.0, y: 300.0 })
+        assert t.has() == "buzzer h21 h24\n" && t.w.hands.is_empty()
+    }
+}
+
+test "a wire can be drawn by dragging from one hole to the other" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("light red e26 e27\n")
+        defer t.talk.close()
+        t.does(.Take { kind: .Wire { color: .Yellow } })
+        t.does(.Remake { kind: .Wire { color: .White } })
+        t.drags(t.over("a22"), t.over("a26"))
+        assert t.has() == "light red e26 e27\nwire white a22 a26\n"
+        // A hole with something in it takes no second wire, and the window says so.
+        let taken = t.over("a26")
+        t.does(.Hover { x: taken.0, y: taken.1 })
+        assert t.w.b.ui.dock.refused && t.w.b.ui.dock.hint == "There is something in that hole already."
+        t.tap_at(taken)
+        t.tap_at(t.over("a29"))
+        // That click only started a wire.
+        assert t.has() == "light red e26 e27\nwire white a22 a26\n"
+    }
+}
+
+test "parts that are there can be dragged somewhere else" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("light green e22 e23\nresistor 220 b24 b29\n")
+        defer t.talk.close()
+        // Held by its dome, not by its legs, it goes as far as the hand does.
+        let (from, a, b) = (t.part_at(1), t.over("e22"), t.over("h25"))
+        let moved_by = (b.0 - a.0, b.1 - a.1)
+        t.drags(from, (from.0 + moved_by.0, from.1 + moved_by.1))
+        assert t.has().starts_with("light green ") && !t.has().contains("e22")
+        let text = t.has()
+        // Somewhere it doesn't fit, it stays where it was.
+        t.drags(t.part_at(1), t.over("e9"))
+        assert t.has() == text
+        // One end of a resistor alone.
+        t.drags(t.over("b29"), t.over("e28"))
+        assert t.has().contains("resistor 220 b24 e28")
+        t.does(.Undo)
+        t.does(.Undo)
+        assert t.has() == "light green e22 e23\nresistor 220 b24 b29\n" && !t.w.b.ui.dock.undo
+    }
+}
+
+test "a click on a part shows what can be done with it, and changes nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("light green e22 e23\n")
+        defer t.talk.close()
+        t.tap_at(t.part_at(1))
+        let .Some(p) = t.w.b.ui.dock.picked else { assert false; return }
+        assert p.name == "Green light" && p.part.id == 1u64 && t.w.b.ui.dock.held is .None
+        t.does(.Remake { kind: .Light { color: .Blue } })
+        assert t.has() == "light blue e22 e23\n"
+        // Picked up, turned around and put down one column further.
+        t.does(.PickUp)
+        t.does(.Flip)
+        t.tap_at(t.over("e24"))
+        assert t.has() == "light blue e24 e23\n"
+        t.does(.Undo)
+        t.does(.Undo)
+        assert t.has() == "light green e22 e23\n"
+        t.tap_at(t.part_at(1))
+        t.does(.Remove)
+        assert t.has() == "" && t.w.b.ui.dock.picked is .None && t.w.b.ui.marker is .None && t.w.b.ui.lamps.is_empty()
+        t.does(.Undo)
+        assert t.has() == "light green e22 e23\n"
+    }
+}
+
+priv const BUTTON_READER: str = "void setup() {\n  Serial.begin(115200);\n  pinMode(5, INPUT_PULLUP);\n  pinMode(9, INPUT_PULLUP);\n}\nvoid loop() {\n  Serial.print(digitalRead(5));\n  Serial.println(digitalRead(9));\n  delay(20);\n}\n"
+
+/// The last line the program sent, after a tenth of a second.
+priv fn Table.hears(mut t: Table) -> str {
+    for _i in 0..2u64 { let from = t.w.b.at_ns; advance(mut t.w.b, from + 50u64 * MS) }
+    if t.w.b.ui.lines.is_empty() { "" } else { t.w.b.ui.lines[t.w.b.ui.lines.len() - 1u64].text.clone() }
+}
+
+test "a button is down for as long as the mouse button is" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("button e20 f22\nwire yellow pin5 a20\nwire black gnd a22\n")
+        defer t.talk.close()
+        t.w.b.ui.code.put(BUTTON_READER)
+        t.does(.Run)
+        assert t.hears() == "11"
+        for (place, down) in [("button-1", "01"), ("boot-button", "10")] {
+            let (x, y) = spot(t.w, place)
+            t.does(.Grab { x, y })
+            assert t.hears() == down
+            // Wandering off with it doesn't matter, and doesn't turn the view.
+            t.does(.Turn { x: x + 60.0, y, dx: 60.0, dy: 0.0 })
+            assert t.hears() == down && spot(t.w, place) == (x, y)
+            t.does(.Release { x: x + 60.0, y })
+            assert t.hears() == "11"
+        }
+        // When the window loses the mouse, it comes up as well.
+        let (x, y) = spot(t.w, "button-1")
+        t.does(.Grab { x, y })
+        t.does(.LetGo)
+        assert t.hears() == "11"
+    }
+}
+
+test "a knob is turned by dragging, and what the program measures follows" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("knob c20 c24\nwire black gnd a20\nwire yellow pin3 a22\nwire red 3v3 a24\n")
+        defer t.talk.close()
+        t.w.b.ui.code.put("void setup() {\n  Serial.begin(115200);\n}\nvoid loop() {\n  Serial.println(analogRead(3));\n  delay(20);\n}\n")
+        t.does(.Run)
+        let at = t.part_at(1)
+        t.drags(at, (at.0 - 400.0, at.1))
+        let low = t.hears()
+        t.drags(at, (at.0 + 400.0, at.1))
+        let high = t.hears()
+        t.drags(at, (at.0 - KNOB_TRAVEL / 2.0, at.1))
+        let half = t.hears()
+        assert low == "0" && high == "4095"
+        let middle = half.parse_u64()?
+        assert middle > 1900u64 && middle < 2800u64
+        // With the slider too.
+        t.tap_at(at)
+        t.does(.Set { to: 0.0 })
+        assert t.hears() == "0"
+    }
+}
+
+test "what was built is there again the next time" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let t = table("light red e26 e27\n")
+        defer t.talk.close()
+        t.w.shelf = Shelf { path: .Some(dir.join("BreadBox/program.ino")?) }
+        t.does(.Take { kind: .Sensor })
+        t.tap_at(t.over("h20"))
+        let again = Shelf { path: t.w.shelf.path.clone() }
+        assert again.parts().text() == t.has() && t.has().contains("sensor h20 h21")
+        t.does(.Undo)
+        assert again.parts().text() == "light red e26 e27\n"
+    }
+}
+
+test "a part can go in the other way round" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("resistor 330 c21 c26\n")
+        defer t.talk.close()
+        // The longer leg is where the pointer is, either way.
+        t.does(.Take { kind: .Light { color: .Red } })
+        t.does(.Flip)
+        t.tap_at(t.over("h24"))
+        assert t.has() == "resistor 330 c21 c26\nlight red h24 h23\n"
+        // A resistor goes across the groove, and along a row again.
+        t.tap_at(t.part_at(1))
+        t.does(.PickUp)
+        t.does(.Flip)
+        t.tap_at(t.over("b28"))
+        assert t.has() == "resistor 330 b28 i28\nlight red h24 h23\n"
+        t.tap_at(t.part_at(1))
+        t.does(.PickUp)
+        t.does(.Flip)
+        t.tap_at(t.over("b23"))
+        assert t.has() == "resistor 330 b21 b26\nlight red h24 h23\n"
+    }
+}

@@ -1,0 +1,80 @@
+/// The way the current takes.
+namespace circuit
+
+/// Something the current goes through, and the strip it comes out at.
+@derive(Copy)
+struct Step { part: u64, from: u64, to: u64 }
+
+/// The ways through a part, from strip to strip. Every button counts as held down.
+priv fn ways(p: Part) -> Vec<(u64, u64)> {
+    let legs = [h.strip() for h in p.legs()]
+    match p.kind {
+        // Only in at the longer leg.
+        .Light { .. } => [(legs[0], legs[1])]
+        .Button => [(legs[0], legs[1]), (legs[1], legs[0]), (legs[0], legs[2]), (legs[2], legs[0]), (legs[1], legs[3]), (legs[3], legs[1])]
+        .Knob => [(legs[0], legs[1]), (legs[1], legs[0]), (legs[1], legs[2]), (legs[2], legs[1])]
+        _ => [(legs[0], legs[1]), (legs[1], legs[0])]
+    }
+}
+
+/// The parts on the shortest way between strips, from one in `from` to one in `to`, leaving out `except`. `.None` if
+/// there is no way.
+fn Layout.way_between(l: Layout, from: Vec<u64>, to: Vec<u64>, except: u64) -> Option<(u64, Vec<u64>, u64)> {
+    let came: Vec<Option<Step>> = Vec.filled(STRIPS, Option<Step>.None)
+    let seen: Vec<bool> = Vec.filled(STRIPS, false)
+    let queue = from.clone()
+    for s in from { seen[s] = true }
+    let next: u64 = 0
+    while next < queue.len() {
+        let at = queue[next]
+        next += 1u64
+        if to.contains(at) {
+            let parts: Vec<u64> = []
+            let back = at
+            while came[back] is .Some(step) { parts.insert(0, step.part) ?? {}; back = step.from }
+            return .Some((back, parts, at))
+        }
+        for p in l.parts {
+            if p.id == except { continue }
+            for (a, b) in ways(p) { if a == at && !seen[b] { seen[b] = true; came[b] = .Some(Step { part: p.id, from: a, to: b }); queue.push(b) } }
+        }
+    }
+    .None
+}
+
+/// A round trip of the current: where it leaves the board, the parts it goes through, and where it comes back.
+pub struct Loop { pub out: Hole, pub parts: Vec<u64>, pub back: Hole }
+
+priv fn strips_of(wanted: Pin -> bool) -> Vec<u64> { [pin_hole(front, i).strip() for (pin, front, i) in board_pins() if wanted(pin)] }
+
+priv fn pin_on(strip: u64) -> Hole {
+    for (_, front, i) in board_pins() { if pin_hole(front, i).strip() == strip { return pin_hole(front, i) } }
+    pin_hole(true, 0)
+}
+
+/// The way through part `id`, from a pin or from 3.3 volts to ground. A pin that is low can also be where it ends.
+/// `.None` if there isn't a way yet.
+pub fn Layout.loop_through(l: Layout, id: u64) -> Option<Loop> {
+    let .Some(i) = l.find(id) else { return .None }
+    l.loop_of(l.parts[i])
+}
+
+fn Layout.loop_of(l: Layout, part: Part) -> Option<Loop> {
+    let from = strips_of { p => p is .Io { .. } | .Volts3 }
+    for to in [strips_of { p => p is .Ground }, strips_of { p => p is .Io { .. } }] {
+        let best: Option<Loop> = .None
+        for (a, b) in ways(part) {
+            let .Some((out, before, _)) = l.way_between(from, [a], part.id) else { continue }
+            let .Some((_, after, back)) = l.way_between([b], [s for s in to if s != out], part.id) else { continue }
+            // Not the same wire there and back.
+            if (for p in before { if after.contains(p) { break true } } else { false }) { continue }
+            let parts = before.clone()
+            parts.push(part.id)
+            for p in after { parts.push(p) }
+            if best is .Some(known) { if known.parts.len() <= parts.len() { continue } }
+            best = .Some(Loop { out: pin_on(out), parts, back: pin_on(back) })
+        }
+        if best is .Some(_) { return best }
+    }
+    .None
+}

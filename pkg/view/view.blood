@@ -22,13 +22,15 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.row("window", ui.Box { w: .Fill, h: .Fill, style: stage }) { mut v =>
         v.stack("stage", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             picture(mut v, s)
+            if !s.dock.dots.is_empty() { dots(mut v, s.dock.dots) }
             if s.marker is .Some(m) { ring(mut v, m) }
             v.col("front", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 top_bar(mut v, s)
                 handle(mut v, s)
                 bottom_bar(mut v, s)
             }
-            if s.marker is .Some(m) { card(mut v, m, stage_size(v.width(), v.height())) }
+            dock(mut v, s, stage_size(v.width(), v.height()))
+            if s.marker is .Some(m) && !m.docked { card(mut v, m, stage_size(v.width(), v.height())) }
         }
         v.rect("rule", ui.Box { w: .Fixed(RULE_W), h: .Fill, style: rule })
         v.col("side", ui.Box { w: .Fixed(SIDE_W), h: .Fill, style: side }) { mut v =>
@@ -80,6 +82,7 @@ priv fn bottom_bar(mut v: ui.View<Msg>, s: State) {
     let bar = v.style(ui.Style { bg: .Some(faded(C_STAGE, BAR_COVER)) })
     v.row("bottom", ui.Box { w: .Fill, h: .Fixed(BAR_H), pad: ui.Insets.xy(20.0, 0.0), gap: 12.0, align: .Center, style: bar }) { mut v =>
         v.text_box("status", status(s), .Fill, .Hug, text)
+        if s.moved { quiet_button(mut v, "home", "Reset view", .Home) }
         v.text_box("clock", "${seconds(s.tenths)} s", .Fixed(90.0), .Fixed(18.0), clock)
     }
 }

@@ -2,7 +2,7 @@
 namespace board
 
 pub struct Place {
-    /// A short name without spaces, for an assistant to point with.
+    /// A short name without spaces, for an assistant to point with. It stays the same for as long as the thing is there.
     pub id: str
     pub name: str
     /// What it is for, for someone who has never seen one.
@@ -10,6 +10,8 @@ pub struct Place {
     /// Where to point, and how far around that it reaches.
     pub at: simd<f32, 4>
     pub reach: f32
+    /// The number of the part, if it is one that was plugged in.
+    pub part: Option<u64> = .None
     priv shape: solid.Shape
     /// How steeply to look down at it.
     priv pitch: f32 = 0.85
@@ -24,9 +26,6 @@ pub fn Place.view(p: Place) -> solid.Camera {
     solid.Camera { target: home.target + (p.at - home.target) * solid.all(part), pitch: p.pitch, distance: back, ..home }
 }
 
-/// The walk that shows a beginner around: from the program to the light and back, the way the current flows.
-pub const WALK: [str; 8] = ["board", "chip", "pin-4", "signal-wire", "resistor", "light", "ground-wire", "pin-gnd"]
-
 /// The place under `(x, y)` in a picture of `w` by `h`, and how far away it is there: the nearest one, as the others
 /// are behind it.
 pub fn place_under(places: Vec<Place>, c: solid.Camera, w: f32, h: f32, x: f32, y: f32) -> Option<(u64, f32)> {
@@ -39,17 +38,37 @@ pub fn place_under(places: Vec<Place>, c: solid.Camera, w: f32, h: f32, x: f32, 
     found
 }
 
+/// Which spot on top of the breadboard is at `(x, y)` in such a picture, looking through everything in the way.
+pub fn spot_under(c: solid.Camera, w: f32, h: f32, x: f32, y: f32) -> Option<(f32, f32)> {
+    let top = solid.Shape.Block { low: solid.v3(-HALF_LONG - 4.0, -HALF_DEEP - 4.0, TOP - 0.01), high: solid.v3(HALF_LONG + 4.0, HALF_DEEP + 4.0, TOP) }
+    let .Some(far) = c.hits(w, h, x, y, top) else { return .None }
+    let at = c.point(w, h, x, y, far)
+    .Some((solid.x_of(at), solid.y_of(at)))
+}
+
+/// The hole nearest to it.
+pub fn hole_under(c: solid.Camera, w: f32, h: f32, x: f32, y: f32) -> Option<circuit.Hole> { if spot_under(c, w, h, x, y) is .Some((sx, sy)) { circuit.hole_near(sx, sy) } else { .None } }
+
+/// Where a hole is.
+pub fn hole_at(h: circuit.Hole) -> simd<f32, 4> {
+    let (x, y) = h.middle()
+    solid.v3(x, y, TOP)
+}
+
 pub fn place_named(places: Vec<Place>, id: str) -> Option<u64> {
     for i in 0..places.len() { if places[i].id == id { return .Some(i) } }
     .None
 }
 
-pub fn places() -> Vec<Place> {
+/// The name that a part has for pointing, such as "light-1".
+pub fn part_id(p: circuit.Part) -> str { "${p.kind.word()}-${p.id}" }
+
+pub fn places(l: circuit.Layout) -> Vec<Place> {
     let all: Vec<Place> = []
-    circuit(mut all, wiring())
+    for p in l.parts { part_places(mut all, l, p) }
     dev_board_places(mut all)
-    pin_places(mut all)
-    breadboard_places(mut all)
+    pin_places(mut all, l)
+    breadboard_places(mut all, l)
     all
 }
 
@@ -58,36 +77,74 @@ priv fn block(x: f32, y: f32, half: (f32, f32), low: f32, high: f32) -> solid.Sh
 /// A straight line of points, close enough together for a tube.
 priv fn between(a: simd<f32, 4>, b: simd<f32, 4>) -> Vec<simd<f32, 4>> { [a + (b - a) * solid.all(i.to_f32() / 24.0) for i in 0..=24u64] }
 
-priv fn circuit(mut all: Vec<Place>, w: Wiring) {
-    let (leg, y) = w.light.0.middle()
-    let x = leg + PITCH / 2.0
-    all.push(Place {
-        id: "light", name: "Light (LED)", at: solid.v3(x, y, BULB_LOW + 5.0), reach: 6.5
-        about: "It glows when current flows through it, and only in one direction: in at the longer leg, out at the shorter one."
-        shape: .Tube { path: between(solid.v3(x, y, BULB_LOW + BULB), solid.v3(x, y, BULB_LOW + 6.4)), radius: BULB + 0.4 }
-    })
-    for (id, name, side, about) in [
-        ("long-leg", "Longer leg", -1.0f32, "Current goes into the light here. The longer leg is the plus side, also called the anode."),
-        ("short-leg", "Shorter leg", 1.0f32, "Current leaves the light here, on its way back to ground. This is the minus side, also called the cathode."),
-    ] {
-        let at = x + side * PITCH / 2.0
-        all.push(Place { id: id.clone(), name: name.clone(), about: about.clone(), at: solid.v3(at, y, TOP + 2.4), reach: 1.8, shape: .Tube { path: between(solid.v3(at, y, TOP), solid.v3(at, y, BULB_LOW)), radius: 0.7 }, pitch: 0.3 })
+priv fn part_places(mut all: Vec<Place>, l: circuit.Layout, p: circuit.Part) {
+    let (x, y) = middle(p)
+    let id = part_id(p)
+    let name = p.kind.name()
+    let part: Option<u64> = .Some(p.id)
+    match p.kind {
+        .Light { .. } => {
+            all.push(Place {
+                id: id.clone(), name, part, at: solid.v3(x, y, BULB_LOW + 5.0), reach: 6.5
+                about: "An LED. It glows when current flows through it, and only in one direction: in at the longer leg, out at the shorter one."
+                shape: .Tube { path: between(solid.v3(x, y, BULB_LOW + BULB), solid.v3(x, y, BULB_LOW + 6.4)), radius: BULB + 0.4 }
+            })
+            for (leg, which, about) in [
+                (p.from, "Longer", "Current goes into the light here. The longer leg is the plus side, also called the anode."),
+                (p.to, "Shorter", "Current leaves the light here, on its way back to ground. This is the minus side, also called the cathode."),
+            ] {
+                let (at, _) = leg.middle()
+                all.push(Place { id: "$id-${std.text.ascii_lower_str(which)}-leg", name: "$which leg", part, about: about.clone(), at: solid.v3(at, y, TOP + 2.4), reach: 1.8, shape: .Tube { path: between(solid.v3(at, y, TOP), solid.v3(at, y, BULB_LOW)), radius: 0.7 }, pitch: 0.3 })
+            }
+        }
+        .Resistor { .. } => {
+            let (a, b) = (p.from.middle(), p.to.middle())
+            all.push(Place {
+                id, name, part, at: solid.v3(x, y, TOP + LYING), reach: 5.0
+                about: "It holds the current back, so that neither a light nor a pin gets more than it can take. The colored rings tell its value."
+                shape: .Tube { path: between(solid.v3(a.0, a.1, TOP + LYING), solid.v3(b.0, b.1, TOP + LYING)), radius: 1.6 }
+            })
+        }
+        .Button => all.push(Place {
+            id, name, part, at: solid.v3(x, y, TOP + 4.5), reach: 5.0, shape: block(x, y, (3.4, 4.0), TOP, TOP + 5.6), pitch: 0.95
+            about: "While you hold it down, it joins its left side to its right side. The two legs on the same side are always joined, across the groove."
+        })
+        .Knob => {
+            let (kx, ky) = knob_middle(p)
+            all.push(Place {
+                id, name, part, at: solid.v3(kx, ky, TOP + 8.0), reach: 7.5, shape: block(kx, ky, (6.1, 4.9), TOP + 1.0, TOP + KNOB_TOP), pitch: 0.95
+                about: "A potentiometer. Its middle leg slides along a resistor between the other two, so it has part of the voltage between them. Drag it to turn it."
+            })
+        }
+        .Sensor => all.push(Place {
+            id, name, part, at: solid.v3(x, y, TOP + DISC + 1.0), reach: 4.0, shape: block(x, y, (2.7, 2.7), TOP, TOP + DISC + 2.0), pitch: 0.95
+            about: "A photoresistor. The brighter it is around it, the more current it lets through."
+        })
+        .Buzzer => all.push(Place {
+            id, name, part, at: solid.v3(x, y, TOP + 5.0), reach: 6.5, shape: .Tube { path: between(solid.v3(x, y, TOP), solid.v3(x, y, TOP + DRUM - 3.5)), radius: 4.9 }, pitch: 0.95
+            about: "A passive buzzer. It clicks each time the voltage on it changes, and many clicks a second make a tone. In a program, tone does that."
+        })
+        .Wire { .. } => {
+            let path = wire_path(p, TOP)
+            let (a, b) = (p.from.middle(), p.to.middle())
+            all.push(Place { id, name, part, about: wire_about(l, p), at: path[path.len() / 2u64], reach: std.f32.min(std.f32.max(std.f32.hypot(b.0 - a.0, b.1 - a.1) / 2.0, 5.0), 12.0), shape: .Tube { path, radius: 1.2 } })
+        }
     }
-    let ((x0, ry), (x1, _)) = (w.resistor.0.middle(), w.resistor.1.middle())
-    all.push(Place {
-        id: "resistor", name: "Resistor, 330 ohms", at: solid.v3((x0 + x1) / 2.0, ry, TOP + 2.0), reach: 5.0
-        about: "It holds the current back, so that neither the light nor the pin gets more than it can take. The colored rings tell its value."
-        shape: .Tube { path: between(solid.v3(x0, ry, TOP + 2.0), solid.v3(x1, ry, TOP + 2.0)), radius: 1.6 }
-    })
-    for (id, name, ends, about) in [
-        ("signal-wire", "Signal wire", w.signal, "It carries the current from pin 4 to the resistor. The color makes no difference, but yellow is often used for signals."),
-        ("ground-wire", "Ground wire", w.from_rail, "It takes the current from the light to the blue line. Black is the usual color for ground."),
-        ("ground-wire-2", "Ground wire to the board", w.to_rail, "It takes the current from the blue line back to the board's GND pin, which closes the loop."),
-    ] {
-        let path = jumper_path(ends)
-        let long = ends.0.row == ends.1.row
-        all.push(Place { id: id.clone(), name: name.clone(), about: about.clone(), at: path[path.len() / 2u64], reach: if long { 12.0 } else { 5.0 }, shape: .Tube { path, radius: 1.2 } })
+}
+
+/// What a wire joins, and what its color says to whoever looks at it.
+priv fn wire_about(l: circuit.Layout, p: circuit.Part) -> str {
+    let ends = [l.on_strip(h.strip(), p.id) for h in [p.from, p.to]]
+    let joins = if ends[0].is_empty() && ends[1].is_empty() { "Nothing else is plugged in at either end yet." } else if ends[0].is_empty() || ends[1].is_empty() {
+        let (one, other) = if ends[0].is_empty() { (1u64, 0u64) } else { (0u64, 1u64) }
+        "It starts at ${ends[one][0]}. Nothing is at its other end in ${(if other == 0u64 { p.from } else { p.to }).name()} yet."
+    } else { "It joins ${ends[0][0]} to ${ends[1][0]}." }
+    let color = match p.kind {
+        .Wire { color: .Black } => "Black is the usual color for ground."
+        .Wire { color: .Red } => "Red is the usual color for power."
+        _ => "The color makes no difference to the current."
     }
+    "$joins $color"
 }
 
 priv fn dev_board_places(mut all: Vec<Place>) {
@@ -95,11 +152,11 @@ priv fn dev_board_places(mut all: Vec<Place>) {
     let radio = radio_x()
     let low = BOARD_TOP
     for (id, name, x, y, half, high, reach, about) in [
-        ("chip", "ESP32-C3 chip", radio - 2.2, 0.0f32, LID_HALF, 15.2f32, 8.0f32, "The computer itself, under a metal lid. It runs your program and switches the pins on and off."),
+        ("chip", "ESP32-C3 chip", radio - 2.2, 0.0f32, LID_HALF, 15.2f32, 8.0f32, "The computer itself, under a metal lid. It runs your program, switches pins on and off, and reads them."),
         ("antenna", "Antenna", radio + 5.9, 0.0f32, (2.4f32, 6.6f32), 13.5f32, 6.5f32, "The gold zigzag sends and receives Wi-Fi and Bluetooth. BreadBox doesn't emulate the radio yet."),
         ("usb", "USB socket", mid - 19.4, 0.0f32, (3.3f32, 3.9f32), 15.6f32, 5.5f32, "Your computer plugs in here. It powers the board, and new programs come in this way."),
-        ("boot-button", "BOOT button", mid - 14.6, 7.0f32, (2.1f32, 2.2f32), 14.7f32, 3.2f32, "Hold it while the board starts, and the chip waits for a new program. It is wired to pin 9."),
-        ("reset-button", "RST button", mid - 14.6, -7.0f32, (2.1f32, 2.2f32), 14.7f32, 3.2f32, "RST is short for reset: it starts the program again from the beginning. In BreadBox, use Restart instead."),
+        ("boot-button", "BOOT button", mid - 14.6, 7.0f32, (2.1f32, 2.2f32), 14.7f32, 3.2f32, "It joins pin 9 to ground while you hold it down. On a real board you also hold it while the board starts, to put a new program on it."),
+        ("reset-button", "RST button", mid - 14.6, -7.0f32, (2.1f32, 2.2f32), 14.7f32, 3.2f32, "RST is short for reset: it starts the program again from the beginning. Press it, or use Restart at the top."),
         ("usb-chip", "USB chip", mid - 6.6, 0.0f32, (2.8f32, 2.8f32), 13.5f32, 4.0f32, "It translates between the USB socket and the chip's serial port, which is how text gets to your computer."),
         ("regulator", "Voltage regulator", mid - 7.4, 6.3f32, (1.7f32, 1.05f32), 13.9f32, 2.6f32, "It turns the 5 volts from USB into the 3.3 volts that the chip needs."),
         ("color-light", "Color light", mid - 7.0, -6.2f32, (1.5f32, 1.5f32), 13.5f32, 2.4f32, "A small light that can show any color. BreadBox doesn't emulate it yet."),
@@ -111,74 +168,103 @@ priv fn dev_board_places(mut all: Vec<Place>) {
     })
 }
 
-/// Pins with the same name are told apart by a number. The ground pin the light is wired to comes first, so it is
-/// simply "pin-gnd".
-priv fn pin_places(mut all: Vec<Place>) {
-    let labels: Vec<str> = []
-    for k in 0..=30u64 {
-        if k == GROUND_PIN + 1u64 { continue }
-        let i = if k == 0u64 { GROUND_PIN } else { k - 1u64 }
-        let front = i < 15u64
-        let label = if front { FRONT_PINS[i].clone() } else { BACK_PINS[i - 15u64].clone() }
-        let same: u64 = 0
-        for l in labels { if l == label { same += 1u64 } }
-        labels.push(label.clone())
+/// The name a pin has for pointing. Pins with the same label are told apart by a number, counted from the antenna.
+pub fn pin_id(front: bool, i: u64) -> str {
+    let label = if front { circuit.FRONT_PINS[i] } else { circuit.BACK_PINS[i] }
+    let same: u64 = 0
+    for k in 0..(if front { i } else { circuit.PINS_A_SIDE }) { if circuit.FRONT_PINS[k] == label { same += 1u64 } }
+    if !front { for k in 0..i { if circuit.BACK_PINS[k] == label { same += 1u64 } } }
+    "pin-${std.text.ascii_lower_str(label)}${if same > 0u64 { "-${same + 1u64}" } else { "" }}"
+}
+
+priv fn pin_places(mut all: Vec<Place>, l: circuit.Layout) {
+    for (pin, front, i) in circuit.board_pins() {
+        let label = if front { circuit.FRONT_PINS[i] } else { circuit.BACK_PINS[i] }
+        let hole = circuit.pin_hole(front, i)
+        let (x, y) = hole.middle()
+        let others = [w.clone() for w in l.on_strip(hole.strip(), 0) if w != circuit.pin_words(label)]
+        let about = pin_about(pin, label)
         all.push(Place {
-            id: "pin-${std.text.ascii_lower_str(label)}${if same > 0u64 { "-${same + 1u64}" } else { "" }}"
-            name: if label.byte(0) <= '9' && !label.contains("V") { "Pin $label" } else { "$label pin" }
-            about: pin_about(label, k == 0u64)
-            at: solid.v3(column(FIRST_PIN - i % 15u64), ROWS[if front { ROW_B } else { ROW_I }], BOARD_TOP + 0.9), reach: 1.7
-            shape: pin_shape(column(FIRST_PIN - i % 15u64), front), pitch: 1.2
+            id: pin_id(front, i)
+            name: if pin is .Io { .. } && label.byte(0) <= '9' { "Pin $label" } else { "$label pin" }
+            about: if others.is_empty() { about } else { "$about Here it is connected to ${circuit.said_together(others)}." }
+            at: solid.v3(x, y, BOARD_TOP + 0.9), reach: 1.7
+            shape: block(x, y + (if front { 0.8 } else { -0.8 }), (1.2, 2.0), BOARD_TOP, BOARD_TOP + 0.9), pitch: 1.2
         })
     }
 }
 
-/// The pin, and its name beside it.
-priv fn pin_shape(x: f32, front: bool) -> solid.Shape {
-    let (y, side) = if front { (ROWS[ROW_B], 1.0f32) } else { (ROWS[ROW_I], -1.0f32) }
-    block(x, y + side * 0.8, (1.2, 2.0), BOARD_TOP, BOARD_TOP + 0.9)
-}
-
-priv fn pin_about(label: str, wired: bool) -> str {
-    match label {
-        "GND" => if wired { "Ground, where the current comes back to the board. All GND pins are joined inside the board, so any of them would do." } else { "Ground, where current comes back to the board. All GND pins are joined inside the board." }
-        "3V3" => "Gives 3.3 volts, to power small parts."
-        "5V" => "Gives the 5 volts that come in through USB. That is too much for the chip's own pins."
-        "RST" => "Starts the chip again when it is connected to ground, like the RST button."
-        "TX" => "The chip sends its serial text out here. This is also pin 21."
-        "RX" => "The chip receives serial text here. This is also pin 20."
-        "4" => "The program switches this pin on and off, and the light is wired to it. On means 3.3 volts."
-        "18" | "19" => "One of the two USB data pins of the chip. A program can also take it for its own use."
-        "2" => "A pin the program can switch or read. The chip also looks at it while it starts, so it is better left alone at first."
-        "8" => "A pin the program can switch or read. The color light is on it, and the chip looks at it while it starts."
-        "9" => "A pin the program can switch or read. The BOOT button is on it."
-        "0" | "1" | "3" => "A pin the program can switch or read. It can also measure a voltage."
-        _ => "A pin the program can switch on and off, or read."
+priv fn pin_about(pin: circuit.Pin, label: str) -> str {
+    match pin {
+        .Ground => "Ground, where current comes back to the board. All GND pins are joined inside the board, so any of them will do."
+        .Volts3 => "Gives 3.3 volts, which is what the chip itself runs on. Buttons and sensors use it."
+        .Volts5 => "Gives the 5 volts that come in through USB. That is too much for the chip's own pins."
+        .Reset => "Starts the chip again when it is connected to ground, like the RST button."
+        .Io { number } => match number {
+            21 => "The chip sends its serial text out here. This is also pin 21."
+            20 => "The chip receives serial text here. This is also pin 20."
+            18 | 19 => "One of the two USB data pins of the chip. A program can also take it for its own use."
+            2 => "A pin the program can switch or read, or measure a voltage with. The chip also looks at it while it starts, so it is better left alone at first."
+            8 => "A pin the program can switch or read. The color light is on it, and the chip looks at it while it starts."
+            9 => "A pin the program can switch or read. The BOOT button is on it."
+            0 | 1 | 3 | 4 => "A pin the program can switch or read. It can also measure a voltage, which most others can't."
+            _ => "A pin the program can switch on and off, or read."
+        }
     }
 }
 
-priv fn breadboard_places(mut all: Vec<Place>) {
-    let w = wiring()
+priv fn breadboard_places(mut all: Vec<Place>, l: circuit.Layout) {
     let mark = TOP + 0.05
-    // The strips inside the breadboard that the circuit uses.
-    for (id, name, col, about) in [
-        ("signal-strip", "Joined holes", w.signal.1.col, "These five holes are joined inside the breadboard. That is how the yellow wire reaches the resistor."),
-        ("light-strip", "Joined holes", w.light.0.col, "These five holes are joined inside the breadboard. That is how the resistor reaches the light's longer leg."),
-        ("ground-strip", "Joined holes", w.light.1.col, "These five holes are joined inside the breadboard. That is how the light's shorter leg reaches the ground wire."),
-    ] {
-        let (y0, y1) = (ROWS[ROW_A] - PITCH / 2.0, ROWS[ROW_E] + PITCH / 2.0)
-        let x = column(col)
-        // Row b is free in all three.
-        all.push(Place { id: id.clone(), name: name.clone(), about: about.clone(), at: solid.v3(x, ROWS[ROW_B], mark), reach: 3.5, shape: block(x, (y0 + y1) / 2.0, (PITCH / 2.0, (y1 - y0) / 2.0), TOP - 0.1, mark), pitch: 1.2 })
+    // The strips inside the breadboard that join things.
+    for strip in 0..2u64 * circuit.COLUMNS {
+        let on = l.on_strip(strip, 0)
+        let holes = circuit.holes_of(strip)
+        if on.len() < 2u64 || holes[0].col <= circuit.FIRST_PIN + 1u64 { continue }
+        let (x, _) = holes[0].middle()
+        let (y0, y1) = (circuit.ROW_Y[holes[0].row] - circuit.PITCH / 2.0, circuit.ROW_Y[holes[4].row] + circuit.PITCH / 2.0)
+        // Where nothing covers it.
+        let spot = for h in holes { if l.is_free(h) { break h } } else { holes[2] }
+        all.push(Place {
+            id: "holes-${std.text.ascii_lower_str(holes[0].name())}", name: "Joined holes", at: solid.v3(x, circuit.ROW_Y[spot.row], mark), reach: 3.5, pitch: 1.2
+            about: "These five holes are joined inside the breadboard. That is how ${circuit.said_together(on)} are connected."
+            shape: block(x, (y0 + y1) / 2.0, (circuit.PITCH / 2.0, (y1 - y0) / 2.0), TOP - 0.1, mark)
+        })
     }
-    let half_long = PITCH * COLUMNS.to_f32() / 2.0
-    for (id, name, y, about) in [
-        ("blue-line", "Blue line", ROWS[BLUE_RAIL], "All the holes along this line are joined. Here it is used as ground, so that several parts can share it."),
-        ("red-line", "Red line", ROWS[BLUE_RAIL + 1u64], "All the holes along this line are joined. It is meant for power, and nothing uses it here."),
-    ] { all.push(Place { id: id.clone(), name: name.clone(), about: about.clone(), at: solid.v3(column(17), y, mark), reach: 9.0, shape: block(0.0, y, (half_long, PITCH / 2.0), TOP - 0.1, mark), pitch: 1.1 }) }
+    let reached = l.reached()
+    let half_long = circuit.PITCH * circuit.COLUMNS.to_f32() / 2.0
+    for (id, name, row) in [("blue-line", "Blue line", circuit.FRONT_MINUS), ("red-line", "Red line", circuit.FRONT_PLUS), ("blue-line-back", "Blue line", circuit.BACK_MINUS), ("red-line-back", "Red line", circuit.BACK_PLUS)] {
+        let strip = circuit.Hole { row, col: 0 }.strip()
+        let r = reached[strip]
+        let now = if r.ground { "Here it is joined to ground, so every part on it shares the way back to the board." } else if r.volts3 { "Here it carries 3.3 volts." } else if r.volts5 { "Here it carries 5 volts." } else if name == "Blue line" { "It is meant for ground." } else { "It is meant for power." }
+        all.push(Place { id: id.clone(), name: name.clone(), about: "All the holes along this line are joined. $now", at: solid.v3(circuit.column_x(19), circuit.ROW_Y[row], mark), reach: 9.0, shape: block(0.0, circuit.ROW_Y[row], (half_long, circuit.PITCH / 2.0), TOP - 0.1, mark), pitch: 1.1 })
+    }
     all.push(Place {
         id: "breadboard", name: "Breadboard", at: solid.v3(20.0, 14.0, TOP), reach: 24.0
         about: "A board for trying things out without soldering. The holes hold the parts, and metal strips inside join them in fives."
         shape: block(0.0, 0.0, (HALF_LONG, HALF_DEEP), 0.0, TOP)
     })
 }
+
+/// The walk that shows a beginner around: from the program to the first light, or whatever else there is, and back,
+/// the way the current flows. Each step is the name of a place.
+pub fn walk(l: circuit.Layout) -> Vec<str> {
+    let steps: Vec<str> = ["board", "chip"]
+    let way: Option<circuit.Loop> = .None
+    for lights in [true, false] { for p in l.parts { if way is .None && p.kind.is_light() == lights && !p.kind.is_wire() { way = l.loop_through(p.id) } } }
+    let .Some(way) = way else {
+        steps.push("breadboard")
+        return steps
+    }
+    steps.push(pin_place(way.out))
+    let wires = false
+    for id in way.parts {
+        let .Some(i) = l.find(id) else { continue }
+        // Of several wires in a row, one is enough.
+        if !wires || !l.parts[i].kind.is_wire() { steps.push(part_id(l.parts[i])) }
+        wires = l.parts[i].kind.is_wire()
+    }
+    steps.push(pin_place(way.back))
+    steps
+}
+
+priv fn pin_place(h: circuit.Hole) -> str { pin_id(h.row == circuit.ROW_B, circuit.FIRST_PIN - h.col) }

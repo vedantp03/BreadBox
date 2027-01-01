@@ -1,4 +1,4 @@
-/// Keeps the program from one time to the next. A file the person opened is never changed.
+/// Keeps the program and the parts from one time to the next. A file the person opened is never changed.
 namespace app
 
 struct Shelf {
@@ -6,7 +6,11 @@ struct Shelf {
     path: Option<str> = .None
     /// The text it began with or that was kept last. Only something else is worth writing.
     last: str = ""
+    priv last_parts: str = ""
 }
+
+/// The parts are in a file of their own beside the program.
+priv const PARTS: str = "parts.txt"
 
 fn Shelf.new() -> Shelf needs { std.sys.Env } {
     let .Some(home) = std.sys.Env.var("HOME") else { return Shelf {} }
@@ -30,4 +34,33 @@ fn Shelf.keep(mut s: Shelf, code: str) needs { std.sys.Fs } {
     std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return }
     std.sys.Fs.write_atomic(path, code) catch { std.sys.IoError { .. } => return }
     s.last = code.clone()
+}
+
+/// The parts from last time. Without any, or if the file can't be followed, the circuit that BreadBox begins with.
+fn Shelf.parts(mut s: Shelf) -> circuit.Layout needs { std.sys.Fs } {
+    let text = s.parts_text() ?? circuit.BLINK.clone()
+    s.last_parts = text.clone()
+    circuit.read_layout(text) catch { circuit.Misread { .. } => circuit.read_layout(circuit.BLINK) catch { circuit.Misread { .. } => circuit.Layout {} } }
+}
+
+priv fn Shelf.parts_path(s: Shelf) -> Option<str> {
+    let .Some(path) = s.path else { return .None }
+    let folder = std.path.parent(path) catch { NotFound { .. } => return .None }
+    .Some(std.path.join(folder, PARTS))
+}
+
+priv fn Shelf.parts_text(s: Shelf) -> Option<str> needs { std.sys.Fs } {
+    let .Some(path) = s.parts_path() else { return .None }
+    let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(std.text.from_utf8_lossy(file))
+}
+
+fn Shelf.keep_parts(mut s: Shelf, l: circuit.Layout) needs { std.sys.Fs } {
+    let text = l.text()
+    if text == s.last_parts { return }
+    let .Some(path) = s.parts_path() else { return }
+    let folder = std.path.parent(path) catch { NotFound { .. } => return }
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return }
+    std.sys.Fs.write_atomic(path, text) catch { std.sys.IoError { .. } => return }
+    s.last_parts = text
 }

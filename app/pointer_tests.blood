@@ -5,37 +5,37 @@ priv const DESK: ui.Size = ui.Size { w: 780.0, h: 700.0 }
 
 /// A stage that has been drawn once, so that it knows its size.
 priv fn desk() -> Stage needs { std.tasks.Tasks } {
-    let s = Stage.new()
-    let _ = s.update(DESK, 0.25, 0.0, 16_000_000)
+    let s = fitted_stage()
+    let _ = s.update(DESK, 0.25, [0.0], 16_000_000)
     s
 }
 
 test "a click on a part says what it is, and leaves the view alone" {
     provide { std.tasks.PoolTasks } {
-        let places = board.places()
+        let places = board.places(blink_parts())
         let s = desk()
         let p = Pointer {}
         let ui = view.State {}
         // Where every part is in the first view is where a click has to find it.
         let found: u64 = 0
-        for id in ["light", "chip", "usb", "resistor", "boot-button"] {
+        for id in ["light-1", "chip", "usb", "resistor-2", "boot-button"] {
             let .Some(i) = board.place_named(places, id) else { assert false; return }
             let .Some((x, y, _)) = s.ring(places[i].at, 1.0) else { assert false; return }
             p.touch(s, places, x, y)
-            p.mark(s, places, mut ui)
+            p.mark(s, places, blink_parts(), mut ui)
             let .Some(m) = ui.marker else { assert false; return }
-            if ui.shown == .Some(i) && m.about == places[i].about && m.x == x && m.y == y { found += 1u64 }
+            if ui.shown == places[i].id && m.about == places[i].about && m.x == x && m.y == y { found += 1u64 }
         }
         assert found == 5u64
         p.touch(s, places, 3.0, 3.0)
-        p.mark(s, places, mut ui)
-        assert ui.marker is .None && ui.shown is .None
+        p.mark(s, places, blink_parts(), mut ui)
+        assert ui.marker is .None && ui.shown.is_empty()
     }
 }
 
 test "something wide is marked where it was clicked" {
     provide { std.tasks.PoolTasks } {
-        let places = board.places()
+        let places = board.places(blink_parts())
         let s = desk()
         let p = Pointer {}
         let ui = view.State {}
@@ -43,9 +43,9 @@ test "something wide is marked where it was clicked" {
         // The front side of the breadboard, which nothing else covers.
         let .Some((x, y, _)) = s.ring(solid.v3(0.0, -27.0, 5.0), 1.0) else { assert false; return }
         p.touch(s, places, x, y)
-        p.mark(s, places, mut ui)
+        p.mark(s, places, blink_parts(), mut ui)
         let .Some(m) = ui.marker else { assert false; return }
-        assert ui.shown == .Some(i)
+        assert ui.shown == places[i].id
         assert std.f32.abs(m.x - x) < 0.5 && std.f32.abs(m.y - y) < 0.5 && m.r < 20.0
     }
 }
@@ -65,28 +65,30 @@ test "a hand that isn't quite still still clicks" {
 
 test "the walk goes through every step and then back to the first view" {
     provide { std.tasks.PoolTasks } {
-        let places = board.places()
+        let places = board.places(blink_parts())
         let s = desk()
         let p = Pointer {}
         let ui = view.State {}
-        for step in 0..board.WALK.len() {
-            p.walk(mut s, places, step)
-            assert p.is_walking()
-            p.mark(s, places, mut ui)
+        let steps = board.walk(blink_parts())
+        p.set_out(mut s, places, blink_parts())
+        for step in 0..steps.len() {
+            assert p.is_walking() && p.place == steps[step]
+            p.mark(s, places, blink_parts(), mut ui)
             let .Some(m) = ui.marker else { assert false; return }
-            assert m.step == .Some((step, board.WALK.len())) && !m.about.is_empty()
+            // Its card has the way on, so a part isn't shown in the dock.
+            assert m.step == .Some((step, steps.len())) && !m.about.is_empty() && !m.docked && ui.dock.picked is .None
+            p.go_on(mut s, places, step + 1u64)
         }
-        p.walk(mut s, places, board.WALK.len())
-        p.mark(s, places, mut ui)
+        p.mark(s, places, blink_parts(), mut ui)
         assert !p.is_walking() && ui.marker is .None
     }
 }
 
 test "every place is seen the way its view was planned, and nothing pushes the camera away" {
     provide { std.tasks.PoolTasks } {
-        let s = Stage.new()
-        let _ = s.update(SMALL, 1.0, 0.0, FRAME_NS)
-        for p in board.places() {
+        let s = fitted_stage()
+        let _ = s.update(SMALL, 1.0, [0.0], FRAME_NS)
+        for p in board.places(blink_parts()) {
             s.visit(p)
             // Only where the camera ends up matters here, so nothing is drawn on the way.
             let frames: u64 = 0

@@ -109,7 +109,7 @@ priv fn message(mut v: ui.View<Msg>, s: State, i: u64, b: Block) {
     }
     let bubble = v.style(ui.Style { bg: .Some(ink(C_HOVER)), radius: 12.0 })
     v.row("turn", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-        v.col("question", ui.Box { w: .Hug, h: .Fill, max_w: BUBBLE_W, pad: ui.Insets.xy(BUBBLE_X, BUBBLE_Y), style: bubble }) { mut v => rows(mut v, m.pieces, b.rows, .None) }
+        v.col("question", ui.Box { w: .Hug, h: .Fill, max_w: BUBBLE_W, pad: ui.Insets.xy(BUBBLE_X, BUBBLE_Y), style: bubble }) { mut v => rows(mut v, m.pieces, b.rows, "") }
     }
 }
 
@@ -142,7 +142,7 @@ priv fn program_box(mut v: ui.View<Msg>, made: Made, message: u64, runs: bool) {
 }
 
 /// The lines of a message. A link shows its place on the workbench.
-priv fn rows(mut v: ui.View<Msg>, pieces: Vec<Piece>, lines: Vec<Row>, shown: Option<u64>) {
+priv fn rows(mut v: ui.View<Msg>, pieces: Vec<Piece>, lines: Vec<Row>, shown: str) {
     let plain = v.style(ui.Style { font: chat_font(), color: .Some(ink(C_TEXT)) })
     let linked = type_style(mut v, 13.0, ui.FACE_MEDIUM, C_POINT)
     let marked = type_style(mut v, 13.0, ui.FACE_MEDIUM, C_STAGE)
@@ -150,11 +150,12 @@ priv fn rows(mut v: ui.View<Msg>, pieces: Vec<Piece>, lines: Vec<Row>, shown: Op
         v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(row_height(lines[i])), align: .Center }) { mut v =>
             for k in 0..lines[i].runs.len() {
                 let run = lines[i].runs[k]
-                let .Some(place) = pieces[run.piece].place else { v.text_box("text$k", run.text, .Hug, .Fixed(17.0), plain); continue }
-                let here = shown == .Some(place)
+                let place = pieces[run.piece].place
+                if place.is_empty() { v.text_box("text$k", run.text, .Hug, .Fixed(17.0), plain); continue }
+                let here = shown == place
                 let style = v.style(ui.Style { radius: 4.0, bg: if here { .Some(ink(C_POINT)) } else { .None }, hover_bg: if here { .None } else { .Some(faded(C_POINT, 0.2)) }, focus_for: v.scope_id().index(k) })
                 v.row_ix(k, ui.Box { w: .Hug, h: .Fixed(17.0), style }) { mut v =>
-                    v.on_click(.Show { place })
+                    v.on_click(.Show { place: place.clone() })
                     v.describe(0, "Show ${run.text}")
                     v.text_box("text", run.text, .Hug, .Fixed(17.0), if here { marked } else { linked })
                 }

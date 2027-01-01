@@ -1,0 +1,366 @@
+/// The hand that plugs parts in and moves them, holds buttons down and turns knobs.
+namespace app
+
+/// What the hand has hold of.
+@derive(Copy)
+enum Grip {
+    Nothing
+    /// A part from the tray, and whether it goes in the other way round.
+    New { kind: circuit.Kind, flipped: bool }
+    /// A wire that starts in this hole and has no end yet.
+    WireFrom { hole: circuit.Hole }
+    /// A part that is there already, how far from its first leg the hand is, and whether it goes back the other way
+    /// round.
+    Whole { id: u64, dx: f32, dy: f32, flipped: bool }
+    /// Only one end of a wire or a resistor.
+    End { id: u64, first: bool }
+    Pressing { id: u64, since_ns: u64 }
+    Boot
+    Turning { id: u64, from: f32 }
+}
+
+/// How many points of dragging turn a knob from one end to the other.
+priv const KNOB_TRAVEL: f32 = 170.0
+/// How near the end of a wire the pointer has to be to take only that end, in points.
+priv const END_REACH: f32 = 15.0
+/// A button that was held for less time was only clicked, to see what it is.
+priv const CLICK_NS: u64 = 350_000_000
+priv const MOST_PAST: u64 = 100
+/// How much of a hole's surroundings its dot covers, in millimetres.
+priv const DOT: f32 = 0.55
+
+struct Hands {
+    grip: Grip = .Nothing
+    /// Whether the mouse button has been down since the hand took hold, so that letting go puts the part down.
+    priv dragging: bool = false
+    /// The part where it would go.
+    ghost: Option<board.Ghost> = .None
+    /// The hole that the pointer is over, and why the part can't go there.
+    priv hole: Option<circuit.Hole> = .None
+    priv why: str = ""
+    /// Where the pointer was last.
+    priv x: f32 = 0.0
+    priv y: f32 = 0.0
+    /// The color the person picked for wires. Before that, each gets the one that is usual.
+    priv wire: Option<circuit.Color> = .None
+    /// The layouts before each change, to go back to.
+    priv past: Vec<circuit.Layout> = []
+}
+
+fn Hands.is_empty(h: Hands) -> bool { h.grip is .Nothing }
+
+/// Whether a part is in the hand that isn't where it is going to stay.
+fn Hands.holds_part(h: Hands) -> bool { h.grip is .New { .. } | .WireFrom { .. } | .Whole { .. } | .End { .. } }
+
+/// Opens the hand without putting anything down. What can be held down comes up again.
+fn Hands.let_go(mut h: Hands, mut l: circuit.Layout) -> bool {
+    let changed = match h.grip {
+        .Pressing { id, .. } => l.set(id, 0.0)
+        .Boot => { let was = l.boot; l.boot = false; was }
+        _ => false
+    }
+    h.grip = .Nothing
+    h.dragging = false
+    h.ghost = .None
+    h.hole = .None
+    h.why = ""
+    changed
+}
+
+/// Takes a new part.
+fn Hands.take(mut h: Hands, mut l: circuit.Layout, kind: circuit.Kind) {
+    let _ = h.let_go(mut l)
+    h.wire = .None
+    h.grip = .New { kind, flipped: false }
+}
+
+/// Whether a new part of this kind is in the hand already.
+fn Hands.carries(h: Hands, kind: circuit.Kind) -> bool { h.grip is .New { kind: held, .. } && held.word() == kind.word() || h.grip is .WireFrom { .. } && kind.is_wire() }
+
+/// Takes a part that is on the breadboard, to put it where the next click is.
+fn Hands.pick_up(mut h: Hands, mut l: circuit.Layout, id: u64) {
+    let _ = h.let_go(mut l)
+    h.grip = .Whole { id, dx: 0.0, dy: 0.0, flipped: false }
+}
+
+/// Another color or value for the part in the hand.
+fn Hands.remake(mut h: Hands, kind: circuit.Kind) {
+    if kind is .Wire { color } { h.wire = .Some(color) }
+    if h.grip is .New { flipped, .. } { h.grip = .New { kind, flipped } }
+}
+
+/// The mouse button went down at `(x, y)`, where `under` is. Says whether that changed something in the circuit.
+fn Hands.grab(mut h: Hands, mut l: circuit.Layout, s: Stage, under: Option<board.Place>, x: f32, y: f32, now_ns: u64) -> bool {
+    h.x = x
+    h.y = y
+    match h.grip {
+        .Nothing => {}
+        .New { kind: .Wire { .. }, .. } => {
+            let .Some(hole) = h.hole_at(s, x, y) else { return false }
+            h.hole = .Some(hole)
+            if l.hole_taken(hole, 0) is .Some(why) { h.why = why; return false }
+            h.why = ""
+            h.grip = .WireFrom { hole }
+            return false
+        }
+        _ => return false
+    }
+    let .Some(p) = under else { return false }
+    if p.id == "boot-button" {
+        h.grip = .Boot
+        l.boot = true
+        return true
+    }
+    let .Some(id) = p.part else { return false }
+    let .Some(i) = l.find(id) else { return false }
+    let part = l.parts[i]
+    h.dragging = true
+    match part.kind {
+        .Button => { h.grip = .Pressing { id, since_ns: now_ns }; return l.set(id, 1.0) }
+        .Knob => h.grip = .Turning { id, from: part.set }
+        _ => {
+            if part.kind.is_loose() {
+                for (end, first) in [(part.from, true), (part.to, false)] { if s.ring(board.hole_at(end), 0.5) is .Some((ex, ey, _)) { if std.f32.hypot(ex - x, ey - y) < END_REACH { h.grip = .End { id, first }; return false } } }
+            }
+            // The middle of a wire covers so much that it is better for turning the view.
+            if part.kind.is_wire() { h.dragging = false; return false }
+            let .Some((sx, sy)) = s.spot(x, y) else { h.dragging = false; return false }
+            let (fx, fy) = part.from.middle()
+            h.grip = .Whole { id, dx: sx - fx, dy: sy - fy, flipped: false }
+        }
+    }
+    false
+}
+
+priv fn Hands.hole_at(h: Hands, s: Stage, x: f32, y: f32) -> Option<circuit.Hole> {
+    let .Some((sx, sy)) = s.spot(x, y) else { return .None }
+    let (dx, dy) = if h.grip is .Whole { dx, dy, .. } { (dx, dy) } else { (0.0f32, 0.0f32) }
+    circuit.hole_near(sx - dx, sy - dy)
+}
+
+/// The part, moved so that its first leg is in `to`. A button always stays across the groove.
+priv fn moved_to(p: circuit.Part, to: circuit.Hole) -> Option<circuit.Part> {
+    let rows = if p.kind is .Button { 0i64 } else { to.row.to_i64() - p.from.row.to_i64() }
+    let cols = to.col.to_i64() - p.from.col.to_i64()
+    let (row, col) = (p.to.row.to_i64() + rows, p.to.col.to_i64() + cols)
+    if row < 0i64 || col < 0i64 || row >= circuit.ROWS.to_i64() || col >= circuit.COLUMNS.to_i64() { return .None }
+    .Some(circuit.Part { from: circuit.Hole { row: (p.from.row.to_i64() + rows).to_u64(), col: to.col }, to: circuit.Hole { row: row.to_u64(), col: col.to_u64() }, ..p })
+}
+
+/// The same, turned around: a light with its legs the other way round, and a resistor across the groove instead of
+/// along it, or the other way.
+priv fn turned_to(p: circuit.Part, to: circuit.Hole) -> Option<circuit.Part> {
+    if p.kind is .Resistor { .. } {
+        let .Some((from, end)) = p.kind.ends_at(to, p.from.row == p.to.row) else { return .None }
+        return .Some(circuit.Part { from, to: end, ..p })
+    }
+    moved_to(circuit.Part { from: p.to, to: p.from, ..p }, to)
+}
+
+/// Whether turning a part around makes a difference.
+priv fn has_ways(k: circuit.Kind) -> bool { k is .Light { .. } | .Resistor { .. } }
+
+/// The pointer is at `(x, y)` with a part in the hand. Says whether the part is somewhere else than before.
+fn Hands.follow(mut h: Hands, l: circuit.Layout, s: Stage, x: f32, y: f32) -> bool {
+    h.x = x
+    h.y = y
+    h.hole = h.hole_at(s, x, y)
+    h.why = ""
+    let wanted: Option<circuit.Part> = .None
+    if h.hole is .Some(hole) {
+        let new = circuit.Part { id: 0, kind: .Button, from: hole, to: hole, set: 0.0 }
+        match h.grip {
+            .New { kind, flipped } => if kind.is_wire() { if l.hole_taken(hole, 0) is .Some(why) { h.why = why } } else if kind.ends_at(hole, flipped) is .Some((from, to)) { wanted = .Some(circuit.Part { kind, from, to, set: if kind is .Button { 0.0 } else { 0.5 }, ..new }) } else { h.why = l.refusal(kind, hole, hole, 0) ?? "" }
+            .WireFrom { hole: from } => if hole != from { wanted = .Some(circuit.Part { kind: .Wire { color: h.wire ?? l.wire_color(from, hole) }, from, ..new }) }
+            .Whole { id, flipped, .. } => if l.find(id) is .Some(i) { wanted = if flipped { turned_to(l.parts[i], hole) } else { moved_to(l.parts[i], hole) } }
+            .End { id, first } => if l.find(id) is .Some(i) { wanted = .Some(if first { circuit.Part { from: hole, ..l.parts[i] } } else { circuit.Part { to: hole, ..l.parts[i] } }) }
+            _ => {}
+        }
+    }
+    let ghost: Option<board.Ghost> = .None
+    if wanted is .Some(part) {
+        let refused = l.refusal(part.kind, part.from, part.to, part.id)
+        ghost = .Some(board.Ghost { part, fits: refused is .None })
+        h.why = refused ?? ""
+    }
+    let changed = ghost != h.ghost
+    h.ghost = ghost
+    changed
+}
+
+/// The camera moved, so the pointer may be over something else.
+fn Hands.follow_again(mut h: Hands, l: circuit.Layout, s: Stage) -> bool {
+    if !h.holds_part() || h.ghost is .None { return false }
+    h.follow(l, s, h.x, h.y)
+}
+
+/// The pointer went `(dx, dy)` from where the mouse button went down, and is at `(x, y)`.
+@derive(Copy, Eq)
+enum Pulled {
+    /// The hand has nothing that could be pulled, so the view turns.
+    View
+    Nothing
+    /// A part is somewhere else, or something in the circuit changed.
+    Part
+    Circuit
+}
+
+fn Hands.pull(mut h: Hands, mut l: circuit.Layout, s: Stage, x: f32, y: f32, dx: f32, dy: f32) -> Pulled {
+    let far = std.f32.hypot(dx, dy) >= DRAG_STARTS
+    match h.grip {
+        .Pressing { .. } | .Boot => .Nothing
+        .Turning { id, from } => if far && l.set(id, from + (dx - dy) / KNOB_TRAVEL) { .Circuit } else { .Nothing }
+        .WireFrom { .. } => if h.follow(l, s, x, y) { .Part } else { .Nothing }
+        .Whole { .. } | .End { .. } if h.dragging => if (far || h.ghost is .Some(_)) && h.follow(l, s, x, y) { .Part } else { .Nothing }
+        _ => .View
+    }
+}
+
+/// What came of letting go of the mouse button.
+@derive(Copy, Eq)
+enum Dropped {
+    Nothing
+    /// It was only a click.
+    Click
+    /// The circuit changed, and if it was only a click as well.
+    Circuit { click: bool }
+    /// A part is somewhere else for good.
+    Part
+}
+
+/// The mouse button came up at `(x, y)`. `turned` is whether it turned the view.
+fn Hands.drop_at(mut h: Hands, mut l: circuit.Layout, s: Stage, x: f32, y: f32, turned: bool, now_ns: u64) -> Dropped {
+    match h.grip {
+        .Nothing => if turned { .Nothing } else { .Click }
+        .Pressing { since_ns, .. } => {
+            let click = now_ns < since_ns + CLICK_NS
+            let _ = h.let_go(mut l)
+            .Circuit { click }
+        }
+        .Boot => { let _ = h.let_go(mut l); .Circuit { click: true } }
+        .Turning { id, from } => {
+            let turned_it = l.find(id) is .Some(i) && l.parts[i].set != from
+            let _ = h.let_go(mut l)
+            if turned_it { .Nothing } else { .Click }
+        }
+        .Whole { .. } | .End { .. } if h.dragging => {
+            let moved = h.ghost is .Some(_)
+            let _ = h.follow(l, s, x, y)
+            let put = moved && h.put(mut l)
+            let _ = h.let_go(mut l)
+            if put || moved { .Part } else { .Click }
+        }
+        _ => {
+            if turned { return .Nothing }
+            let _ = h.follow(l, s, x, y)
+            if h.put(mut l) { .Part } else { .Nothing }
+        }
+    }
+}
+
+/// Puts the part down where it is, if it can be there. After a wire there is another one.
+priv fn Hands.put(mut h: Hands, mut l: circuit.Layout) -> bool {
+    let .Some(g) = h.ghost else { return false }
+    if !g.fits { return false }
+    h.remember(l)
+    if g.part.id == 0u64 { let _ = l.add(g.part.kind, g.part.from, g.part.to) catch { circuit.Refused { .. } => return false } } else { l.move_to(g.part.id, g.part.from, g.part.to) catch { circuit.Refused { .. } => return false } }
+    h.ghost = .None
+    h.grip = if h.grip is .WireFrom { .. } { .New { kind: g.part.kind, flipped: false } } else { .Nothing }
+    true
+}
+
+/// Turns the part in the hand around. Says whether that changed anything.
+fn Hands.flip(mut h: Hands, l: circuit.Layout, s: Stage) -> bool {
+    match h.grip {
+        .New { kind, flipped } if has_ways(kind) => h.grip = .New { kind, flipped: !flipped }
+        .Whole { id, dx, dy, flipped } => {
+            let .Some(i) = l.find(id) else { return false }
+            if !has_ways(l.parts[i].kind) { return false }
+            h.grip = .Whole { id, dx, dy, flipped: !flipped }
+        }
+        _ => return false
+    }
+    let _ = h.follow(l, s, h.x, h.y)
+    true
+}
+
+/// Keeps the layout as it is, to come back to.
+fn Hands.remember(mut h: Hands, l: circuit.Layout) {
+    h.past.push(l.clone())
+    if h.past.len() > MOST_PAST { h.past.drop_front(1u64) }
+}
+
+/// Goes back to how it was before the last change.
+fn Hands.undo(mut h: Hands, mut l: circuit.Layout) -> bool {
+    let .Some(before) = h.past.try_pop() else { return false }
+    let _ = h.let_go(mut l)
+    l = before
+    true
+}
+
+fn Hands.forget(mut h: Hands) { h = Hands {} }
+
+// What the window shows of it.
+
+/// What a leg would be joined to, in words.
+priv fn joined_to(l: circuit.Layout, h: circuit.Hole, except: u64) -> str {
+    let on = l.on_strip(h.strip(), except)
+    if on.is_empty() { "nothing yet" } else { circuit.said_together(on) }
+}
+
+priv fn Hands.hint(h: Hands, l: circuit.Layout) -> str {
+    if !h.why.is_empty() { return h.why.clone() }
+    if h.ghost is .Some(g) {
+        let (p, id) = (g.part, g.part.id)
+        if !p.kind.is_wire() && p.legs().all({ leg => l.on_strip(leg.strip(), id).is_empty() }) { return "These holes aren't joined to anything yet." }
+        let (a, b) = (joined_to(l, p.from, id), joined_to(l, p.to, id))
+        return match p.kind {
+            .Light { .. } => "Its longer leg would be joined to $a, its shorter one to $b."
+            .Resistor { .. } | .Sensor | .Buzzer => "One end would be joined to $a, the other one to $b."
+            .Wire { .. } => "It would join $a to $b."
+            .Button => "Its left side would be joined to $a, its right side to ${joined_to(l, circuit.Hole { row: p.from.row, col: p.to.col }, id)}."
+            .Knob => "Its middle leg would be joined to ${joined_to(l, p.legs()[1], id)}, the outer ones to $a and $b."
+        }
+    }
+    match h.grip {
+        .New { kind, .. } => match kind {
+            .Light { .. } => "Click the hole for its longer leg. Current goes in there, and comes out at the shorter one."
+            .Resistor { .. } | .Buzzer => "Click where it should go. It makes no difference which way round it is."
+            .Button => "Click next to the groove in the middle. It sits across it."
+            .Knob => "Click the hole for its middle leg."
+            .Sensor => "Click the hole for one of its legs. It makes no difference which way round it is."
+            .Wire { .. } => if h.hole is .Some(hole) { "This hole is joined to ${joined_to(l, hole, 0)}. Click to start the wire here." } else { "Click the hole where the wire should start." }
+        }
+        .WireFrom { .. } => "Now click the hole where it should end."
+        .Whole { .. } | .End { .. } => "Click where it should go."
+        _ => ""
+    }
+}
+
+/// Shows in the dock what is in the hand, and on the stage what it would be joined to.
+fn Hands.show(h: Hands, l: circuit.Layout, s: Stage, mut d: view.Dock) {
+    d.undo = !h.past.is_empty()
+    d.dots.clear()
+    d.held = .None
+    d.hint = ""
+    d.refused = false
+    if !h.holds_part() { return }
+    let of: Option<u64> = match h.grip { .Whole { id, .. } | .End { id, .. } => l.find(id), _ => .None }
+    // Before a part that is there already has moved, it is only being clicked.
+    if h.dragging && h.ghost is .None { return }
+    d.moving = of is .Some(_)
+    d.held = .Some(if of is .Some(i) { l.parts[i].kind } else if h.ghost is .Some(g) { g.part.kind } else if h.grip is .New { kind, .. } { if kind.is_wire() && h.wire is .Some(color) { .Wire { color } } else { kind } } else { .Wire { color: h.wire ?? .Yellow } })
+    d.hint = h.hint(l)
+    d.refused = !h.why.is_empty()
+    // The holes that would be joined, with the ones it goes in marked most.
+    let mine: Vec<circuit.Hole> = if h.ghost is .Some(g) { g.part.legs() } else if h.grip is .WireFrom { hole } { [hole] } else if h.grip is .New { kind: .Wire { .. }, .. } && h.hole is .Some(hole) { [hole] } else { [] }
+    let strips: Vec<u64> = []
+    for m in mine { if !strips.contains(m.strip()) { strips.push(m.strip()) } }
+    for strip in strips {
+        for hole in circuit.holes_of(strip) {
+            let main = mine.contains(hole)
+            if !main && !l.is_free(hole) { continue }
+            if s.seen(board.hole_at(hole)) is .Some((x, y, millimetre)) { d.dots.push(view.Dot { x, y, r: std.f32.max(DOT * millimetre, 2.0), main }) }
+        }
+    }
+}

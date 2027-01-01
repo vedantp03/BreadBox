@@ -137,11 +137,11 @@ pub fn Hole.away(h: Hole, other: Hole) -> f32 {
     std.f32.hypot(a.0 - b.0, a.1 - b.1)
 }
 
-/// The hole nearest to a place on the breadboard. A place more than about a hole's width from all of them has none.
+/// The hole nearest to a place on the breadboard, if there is one within about half the width of the groove.
 pub fn hole_near(x: f32, y: f32) -> Option<Hole> {
     let col = std.f32.min(std.f32.max((x / PITCH + 14.5).round(), 0.0), (COLUMNS - 1u64).to_f32()).to_u64()
     let found: Option<Hole> = .None
-    let closest: f32 = PITCH * 1.1
+    let closest: f32 = PITCH * 1.6
     for row in 0..ROWS {
         let h = Hole { row, col }
         let far = std.f32.hypot(x - column_x(col), y - ROW_Y[row])

@@ -64,9 +64,9 @@ test "the program's name isn't under the window's own buttons" {
 }
 
 test "a screen reader says the light is on whenever it glows" {
-    for (light, said) in [(0.0f32, "It is off."), (0.3f32, "It is on."), (1.0f32, "It is on.")] {
+    for (light, said) in [(0.0f32, "The red light is off. The blue light is off."), (0.3f32, "The red light is on. The blue light is off."), (1.0f32, "The red light is on.")] {
         let d = drawn_desk()
-        d.s.light = light
+        d.s.lamps = [Lamp { name: "Red light", level: light }, Lamp { name: "Blue light" }]
         let w = open_scene(d)
         assert w.a11y.speak(ui.key("window").child("stage").child("front").child("handle")).contains(said)
     }
@@ -87,7 +87,7 @@ test "dragging turns the workbench by as much as the pointer moved" {
     w.input_with(mut d, .Move { x: 880.0, y: 20.0 }, desk_draw, desk_on)
     w.input_with(mut d, .Up { x: 880.0, y: 20.0 }, desk_draw, desk_on)
     w.input_with(mut d, .Move { x: 300.0, y: 300.0 }, desk_draw, desk_on)
-    assert d.sent == [Msg.Grab, Msg.Turn { dx: 30.0, dy: -10.0 }, Msg.Turn { dx: 680.0, dy: -280.0 }, Msg.Release { x: 880.0, y: 20.0 }]
+    assert d.sent == [Msg.Grab { x: 200.0, y: 300.0 }, Msg.Turn { x: 230.0, y: 290.0, dx: 30.0, dy: -10.0 }, Msg.Turn { x: 880.0, y: 20.0, dx: 680.0, dy: -280.0 }, Msg.Release { x: 880.0, y: 20.0 }]
 }
 
 test "scrolling up goes closer, to where the pointer is" {
@@ -121,19 +121,19 @@ test "what the program prints doesn't turn the workbench" {
     assert d.sent.is_empty()
 }
 
-test "the first view comes back with a button, a double click or not at all when nothing moved" {
+test "the first view comes back with a button, which is only there once something moved" {
     let d = drawn_desk()
     let w = open_scene(d)
-    assert !click(mut w, mut d, "home", "handle")
+    assert !click(mut w, mut d, "home", "bottom")
     d.s.moved = true
     show(mut w, d)
-    assert click(mut w, mut d, "home", "handle")
+    assert click(mut w, mut d, "home", "bottom")
     assert d.sent == [Msg.Home]
     for _i in 0..2u64 {
         w.input_with(mut d, .Down { x: 200.0, y: 300.0 }, desk_draw, desk_on)
         w.input_with(mut d, .Up { x: 200.0, y: 300.0 }, desk_draw, desk_on)
     }
-    assert d.sent == [Msg.Home, Msg.Grab, Msg.Release { x: 200.0, y: 300.0 }, Msg.Home]
+    assert d.sent == [Msg.Home, Msg.Grab { x: 200.0, y: 300.0 }, Msg.Release { x: 200.0, y: 300.0 }, Msg.DoubleClick { x: 200.0, y: 300.0 }]
 }
 
 test "the arrow keys turn it too" {

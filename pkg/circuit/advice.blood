@@ -1,0 +1,175 @@
+/// What is missing or wrong with the wiring, in words that help.
+namespace circuit
+
+/// What a program has done with its pins so far, one bit for each, and how much current has flowed.
+@derive(Copy, Eq)
+pub struct Watch {
+    /// Whether it has run for long enough to have set its pins up.
+    pub settled: bool = false
+    /// Pins it has made an output, ones it reads, and ones it has measured.
+    pub driven: u32 = 0
+    pub read: u32 = 0
+    pub measured: u32 = 0
+    /// Pins that it read while nothing held them at a level.
+    pub loose: u32 = 0
+    /// The most that a pin and the board's supply have given since the wiring last changed, and which pin it was.
+    pub pin_amps: f64 = 0.0
+    pub pin: u64 = 0
+    pub supply_amps: f64 = 0.0
+}
+
+/// Takes note of one thing that the chip did.
+pub fn Watch.see(mut w: Watch, look: Look, read: u32, measured: u32) {
+    w.driven = w.driven | look.drive.driven
+    w.read = w.read | read
+    w.measured = w.measured | measured
+    w.loose = w.loose | look.loose & read
+    if look.pin_amps > w.pin_amps { w.pin_amps = look.pin_amps; w.pin = look.pin }
+    w.supply_amps = std.f64.max(w.supply_amps, look.supply_amps)
+}
+
+/// What flowed before the wiring changed says nothing about how it is now.
+pub fn Watch.rewired(mut w: Watch) {
+    w.loose = 0
+    w.pin_amps = 0.0
+    w.supply_amps = 0.0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Sort {
+    /// Something that can't work, or that would hurt a real board.
+    Wrong
+    /// A leg that still leads nowhere.
+    Unfinished
+    /// The wiring is fine, but the program does something else with that pin.
+    Program
+}
+
+/// One thing to say about the wiring, and the part it is about.
+@derive(Eq)
+pub struct Advice { pub part: Option<u64> = .None, pub why: str, pub sort: Sort = .Wrong }
+
+priv fn listed(pins: u32) -> Vec<str> { ["pin $i" for i in 0..IO_PINS if pins & bit(i) != 0u32] }
+
+priv fn upper(text: str) -> str {
+    let first = std.text.ascii_upper_str(text[0..1].clone())
+    "$first${text[1..]}"
+}
+
+/// The most important thing to say about the wiring, if there is anything.
+pub fn Layout.advice(l: Layout, w: Watch) -> Option<Advice> {
+    let joined = l.joined_strips()
+    let reached = l.reached()
+    if w.supply_amps > SHORT_FROM { return .Some(Advice { why: "3.3 or 5 volts are joined straight to ground. That is a short circuit, and a real board would switch off. Take away the wire that joins them." }) }
+    for r in reached { if r.volts5 && !r.pins.is_empty() { return .Some(Advice { why: "5 volts are too much for pin ${r.pins[0]}. Use the 3V3 pin instead." }) } }
+    let unfinished: Option<Advice> = .None
+    for p in l.parts {
+        let found: Option<Advice> = match p.kind {
+            .Light { .. } | .Buzzer => l.about_load(p, joined, w)
+            .Button => l.about_button(p, joined, reached, w)
+            .Knob => l.about_knob(p, joined, reached, w)
+            .Sensor => l.about_sensor(p, joined, reached, w)
+            .Resistor { .. } => if joined[p.from.strip()] == joined[p.to.strip()] { part_advice(p, "Both ends of the resistor are joined already, so the current goes around it.", .Wrong) } else { .None }
+            .Wire { .. } => .None
+        }
+        let .Some(a) = found else { continue }
+        if a.sort is .Wrong { return .Some(a) }
+        if unfinished is .None { unfinished = .Some(a) }
+    }
+    if w.pin_amps > PIN_MOST { return .Some(Advice { why: "Pin ${w.pin} gives more current than it can take. Something with too little resistance is connected to it." }) }
+    unfinished
+}
+
+priv fn Layout.is_bare(l: Layout, p: Part, h: Hole) -> bool { l.on_strip(h.strip(), p.id).is_empty() }
+
+priv fn part_advice(p: Part, why: str, sort: Sort) -> Option<Advice> { .Some(Advice { part: .Some(p.id), why: why.clone(), sort }) }
+
+/// A light or a buzzer: something that current has to go through.
+priv fn Layout.about_load(l: Layout, p: Part, joined: Vec<u64>, w: Watch) -> Option<Advice> {
+    let noun = p.kind.noun()
+    if joined[p.from.strip()] == joined[p.to.strip()] { return part_advice(p, "Both legs of the $noun are joined to each other, so the current goes around it.", .Wrong) }
+    for h in [p.from, p.to] { if l.is_bare(p, h) { return part_advice(p, "${upper(if p.kind.is_light() { p.leg_name(h) } else { "one leg of the $noun" })} isn't connected to anything yet. It shares the other holes in its column of five.", .Unfinished) } }
+    let .Some(way) = l.loop_of(p) else {
+        if p.kind.is_light() && l.loop_of(Part { from: p.to, to: p.from, ..p }) is .Some(_) { return part_advice(p, "The $noun is in backwards. Current only goes in at its longer leg, so turn it around.", .Wrong) }
+        if l.way_between([p.to.strip()], strips_of { q => q is .Ground }, p.id) is .None && l.way_between([p.from.strip()], strips_of { q => q is .Ground }, p.id) is .None { return part_advice(p, "There is no way from the $noun back to ground yet. Connect ${if p.kind.is_light() { "its shorter leg" } else { "one of its legs" }} to a GND pin.", .Unfinished) }
+        return part_advice(p, "There is no way from a pin to ${if p.kind.is_light() { "the $noun's longer leg" } else { "the $noun" }} yet.", .Unfinished)
+    }
+    if p.kind.is_light() {
+        let held = for id in way.parts { if l.find(id) is .Some(i) && l.parts[i].kind is .Resistor { .. } | .Knob | .Sensor { break true } } else { false }
+        if !held { return part_advice(p, "Nothing holds back the current through the $noun, and on a real board that wears it out. Put a resistor in its way, such as 330 ohms.", .Wrong) }
+    }
+    // Which pins could switch it.
+    let pins: u32 = 0
+    for id in [way.out, way.back] { if io_at(id) is .Some(n) { pins = pins | bit(n) } }
+    if w.settled && pins != 0u32 && w.driven & pins == 0u32 {
+        let does = if w.driven == 0u32 { "The program doesn't switch any pin yet." } else { "It switches ${said_together(listed(w.driven))}." }
+        return part_advice(p, "The $noun is connected to ${said_together(listed(pins))}, but the program doesn't switch that pin. $does", .Program)
+    }
+    .None
+}
+
+priv fn io_at(h: Hole) -> Option<u64> {
+    for (pin, front, i) in board_pins() { if pin_hole(front, i) == h { if pin is .Io { number } { return .Some(number) } } }
+    .None
+}
+
+priv fn Layout.about_button(l: Layout, p: Part, joined: Vec<u64>, reached: Vec<Reached>, w: Watch) -> Option<Advice> {
+    let legs = p.legs()
+    let (left, right) = (joined[legs[0].strip()], joined[legs[1].strip()])
+    if left == right { return part_advice(p, "Both sides of the button are joined already, so pressing it changes nothing.", .Wrong) }
+    for (side, a, b) in [("left", legs[0], legs[2]), ("right", legs[1], legs[3])] { if l.is_bare(p, a) && l.is_bare(p, b) { return part_advice(p, "The $side side of the button isn't connected to anything yet.", .Unfinished) } }
+    for (one, other) in [(left, right), (right, left)] {
+        let pins = reached[one].pins
+        if pins.is_empty() || !(reached[other].ground || reached[other].volts3) { continue }
+        let n = pins[0]
+        if !w.settled { return .None }
+        if w.driven & bit(n) != 0u32 { return part_advice(p, "The button is on pin $n, but the program uses that pin as an output. Pressing it joins the pin straight to ${if reached[other].ground { "ground" } else { "3.3 volts" }}.", .Program) }
+        if w.read & bit(n) == 0u32 { return part_advice(p, "The button is on pin $n, but the program doesn't read that pin.${if w.read == 0u32 { "" } else { " It reads ${said_together(listed(w.read))}." }}", .Program) }
+        if w.loose & bit(n) != 0u32 { return part_advice(p, "Nothing holds pin $n while the button is up, so it reads high or low by chance. ${if reached[other].ground { "Write pinMode($n, INPUT_PULLUP) in the program." } else { "Write pinMode($n, INPUT_PULLDOWN) in the program." }}", .Program) }
+        return .None
+    }
+    .None
+}
+
+/// Whether one of these pins can measure a voltage, and the advice if none can.
+priv fn cannot_measure(p: Part, pins: Vec<u64>, which: str) -> Option<Advice> {
+    if pins.is_empty() { return part_advice(p, "$which isn't connected to a pin yet. Pins 0 to 4 can measure it.", .Unfinished) }
+    for n in pins { if n <= 4u64 { return .None } }
+    part_advice(p, "Pin ${pins[0]} can't measure a voltage. Only pins 0 to 4 can.", .Wrong)
+}
+
+priv fn not_measured(p: Part, pins: Vec<u64>, w: Watch) -> Option<Advice> {
+    if !w.settled { return .None }
+    for n in pins { if w.measured & bit(n) != 0u32 { return .None } }
+    part_advice(p, "The ${p.kind.noun()} is on pin ${pins[0]}, but the program doesn't measure that pin.${if w.measured == 0u32 { " It would need analogRead(${pins[0]})." } else { " It measures ${said_together(listed(w.measured))}." }}", .Program)
+}
+
+priv fn Layout.about_knob(l: Layout, p: Part, joined: Vec<u64>, reached: Vec<Reached>, w: Watch) -> Option<Advice> {
+    let legs = p.legs()
+    let at = [joined[h.strip()] for h in legs]
+    if at[0] == at[1] || at[1] == at[2] || at[0] == at[2] { return part_advice(p, "Two of the knob's legs are joined to each other.", .Wrong) }
+    // A knob that only holds the current back in a loop needs no pin of its own.
+    if l.is_bare(p, legs[0]) != l.is_bare(p, legs[2]) && l.loop_of(p) is .Some(_) { return .None }
+    for h in legs { if l.is_bare(p, h) { return part_advice(p, "${upper(p.leg_name(h))} isn't connected to anything yet.", .Unfinished) } }
+    let (ground, volts) = ((reached[at[0]].ground, reached[at[2]].ground), (reached[at[0]].volts3, reached[at[2]].volts3))
+    if !(ground.0 && volts.1 || volts.0 && ground.1) { return part_advice(p, "One outer leg of the knob has to go to GND and the other one to 3V3.", .Unfinished) }
+    let pins = reached[at[1]].pins
+    if cannot_measure(p, pins, "The knob's middle leg") is .Some(a) { return .Some(a) }
+    not_measured(p, pins, w)
+}
+
+priv fn Layout.about_sensor(l: Layout, p: Part, joined: Vec<u64>, reached: Vec<Reached>, w: Watch) -> Option<Advice> {
+    let (a, b) = (joined[p.from.strip()], joined[p.to.strip()])
+    if a == b { return part_advice(p, "Both legs of the light sensor are joined to each other.", .Wrong) }
+    for h in [p.from, p.to] { if l.is_bare(p, h) { return part_advice(p, "One leg of the light sensor isn't connected to anything yet.", .Unfinished) } }
+    for (one, other) in [(a, b), (b, a)] {
+        if reached[one].pins.is_empty() || !(reached[other].ground || reached[other].volts3) { continue }
+        let pins = reached[one].pins
+        if cannot_measure(p, pins, "The light sensor") is .Some(a) { return .Some(a) }
+        let goal = if reached[other].volts3 { "GND" } else { "3V3" }
+        let against = for q in l.parts { if q.kind is .Resistor { .. } && (joined[q.from.strip()] == one || joined[q.to.strip()] == one) { break true } } else { false }
+        if !against { return part_advice(p, "The light sensor needs a partner to share the voltage with. Put a resistor of 10,000 ohms from pin ${pins[0]} to $goal.", .Unfinished) }
+        return not_measured(p, pins, w)
+    }
+    .None
+}

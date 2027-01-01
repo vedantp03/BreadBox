@@ -41,20 +41,20 @@ test "an answer leads from one place to the next, and gives each some time" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         let t = Talk {}
         defer t.close()
-        t.start(stand_in(dir, "From [pin 4](pin-4) to [the moon](moon) and [the light](light).")?, places)?
+        t.start(stand_in(dir, "From [pin 4](pin-4) to [the moon](moon) and [the light](light-1).")?, places)?
         t.ask(mut b, places, "  Where? ")
         assert b.ui.answering && b.ui.talk.len() == 1u64 && words(b.ui.talk[0]) == "Where?"
         hear_out(mut t, mut b, places)
         assert !b.ui.answering && b.ui.trouble == "" && b.ui.talk.len() == 2u64
         assert words(b.ui.talk[1]) == "From pin 4 to the moon and the light."
         // The moon isn't on the workbench, so it is only words.
-        assert t.next_stop(SECOND) == board.place_named(places, "pin-4")
+        assert t.next_stop(SECOND) == .Some("pin-4")
         assert t.next_stop(2u64 * SECOND) is .None && t.busy()
-        assert t.next_stop(4u64 * SECOND) == board.place_named(places, "light")
+        assert t.next_stop(4u64 * SECOND) == .Some("light-1")
         assert t.next_stop(9u64 * SECOND) is .None && !t.busy()
     }
 }
@@ -63,8 +63,8 @@ test "a stopped answer doesn't end up under the next question" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         let t = Talk {}
         defer t.close()
         t.start(stand_in(dir, "Here is [the chip](chip).")?, places)?
@@ -86,8 +86,8 @@ test "looking at something else ends the tour" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         let t = Talk {}
         defer t.close()
         t.start(stand_in(dir, "[One](chip), [two](usb).")?, places)?
@@ -100,14 +100,14 @@ test "looking at something else ends the tour" {
 }
 
 test "a question carries how the workbench is" {
-    let b = Bench {}
+    let b = wired_bench()
     b.ui.program = "own.bin"
     b.ui.run = .Stopped
     b.ui.problem = "It crashed."
     b.ui.tenths = 12
     for i in 0..40u64 { b.ui.lines.push(view.Line { at: i, text: "line $i" }) }
     let scene = report(b)
-    assert scene.state == "The program own.bin isn't running. It crashed. It has run for 1.2 seconds. The program uses no pin as an output. The light is off at this moment."
+    assert scene.state == "The program own.bin isn't running. It crashed. It has run for 1.2 seconds. The program uses no pin as an output. The red light is off at this moment."
     assert scene.printed.starts_with("2.5 s: line 25\n") && scene.printed.ends_with("3.9 s: line 39\n")
     assert scene.program == ""
     // After a crash nothing runs, whatever is being written.
@@ -123,8 +123,8 @@ test "if Claude quits after an answer was stopped, the next question isn't left 
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         let t = Talk {}
         defer t.close()
         // It takes the question, the interruption and the next question, and then it breaks.
@@ -154,14 +154,14 @@ test "a program in an answer is built and started, and undo brings the old one b
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         b.ui.code = view.Draft.of(sketch.EXAMPLE)
         assert app.build(mut b, 0)
         assert b.ui.program == "Blink"
         let t = Talk {}
         defer t.close()
-        t.start(stand_in(dir, "Watch [the light](light).\n```cpp\n$SOS\n```")?, places)?
+        t.start(stand_in(dir, "Watch [the light](light-1).\n```cpp\n$SOS\n```")?, places)?
         t.ask(mut b, places, "SOS please")
         hear_out(mut t, mut b, places)
         assert words(b.ui.talk[1]) == "Watch the light." && stage_of(b, 1) == .Some(.Ready)
@@ -177,8 +177,8 @@ test "a program that can't be built goes back to Claude, and the running one goe
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         b.ui.code = view.Draft.of(sketch.EXAMPLE)
         assert app.build(mut b, 0)
         let t = Talk {}
@@ -198,8 +198,8 @@ test "Claude gives up after two repairs, and the program that ran before is stil
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         b.ui.code = view.Draft.of(sketch.EXAMPLE)
         assert app.build(mut b, 0)
         let t = Talk {}
@@ -218,8 +218,8 @@ test "a program that is stopped halfway never runs" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         b.ui.code = view.Draft.of(sketch.EXAMPLE)
         assert app.build(mut b, 0)
         let t = Talk {}
@@ -235,8 +235,8 @@ test "an answer without a word in it says so, and nothing is left waiting" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         let t = Talk {}
         defer t.close()
         t.start(stand_in(dir, " \n")?, places)?
@@ -254,8 +254,8 @@ test "a repair that comes back empty ends the repair" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         b.ui.code = view.Draft.of(sketch.EXAMPLE)
         assert app.build(mut b, 0)
         let t = Talk {}
@@ -272,8 +272,8 @@ test "there are never more than 60 messages, even after questions without an ans
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         let t = Talk {}
         defer t.close()
         t.start(stand_in(dir, "Yes.")?, places)?
