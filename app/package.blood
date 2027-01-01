@@ -5,6 +5,7 @@ Package {
     test_caps: [.Clock, .Env, .Fs, .Process, .Scheduler]
     deps: [
         Dep { name: "c3", source: .Path { path: "../pkg/c3" } }
+        Dep { name: "circuit", source: .Path { path: "../pkg/circuit" } }
         Dep { name: "rv32", source: .Path { path: "../pkg/rv32" } }
         Dep { name: "view", source: .Path { path: "../pkg/view" } }
         Dep { name: "solid", source: .Path { path: "../pkg/solid" } }

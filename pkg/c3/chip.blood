@@ -65,19 +65,32 @@ pub enum Pause {
 
 /// Runs the program until `until`, in ticks since the chip started.
 pub fn Chip.run(mut c: Chip, until: u64) -> Pause {
-    while c.hardware.pins.changed == 0u32 {
-        // The moment it was due, and not the end of the instruction that ran past it.
-        while c.hardware.now >= c.hardware.dimmers.next { switch_dimmers(mut c.hardware, c.hardware.dimmers.next) }
-        if c.hardware.now >= until { return .OnTime }
-        let trap = rv32.step(mut c.cpu, mut c.hardware)
-        c.hardware.now += TICKS_PER_INSTRUCTION
-        c.instructions += 1u64
-        if trap is .Some(t) {
-            // Asking for a trap on purpose isn't a crash, as long as there is something at the handler.
-            let answered = t.cause == .EnvironmentCall && c.hardware.fetch(c.cpu.handler()) is .Some(_)
-            if !answered && c.crash is .None { c.crash = .Some(t) }
-            if t.cause == .FetchFault && t.at == c.cpu.handler() { return .Stopped }
-        }
-    }
+    while c.hardware.pins.changed == 0u32 { if c.go_on(until) is .Some(end) { return end } }
     .PinChanged { change: take_change(mut c.hardware.pins) }
+}
+
+/// Runs the program until `until`, or until it does something else with its pins: an output that changes its level,
+/// but also a pin that stops being one, is held another way, or is dimmed another way. True if that is why it came
+/// back.
+pub fn Chip.follow(mut c: Chip, until: u64) -> bool {
+    while !c.hardware.pins.stirred { if c.go_on(until) is .Some(_) { return false } }
+    c.hardware.pins.stirred = false
+    c.hardware.pins.changed = 0
+    true
+}
+
+/// Runs one instruction, unless there is a reason not to.
+@inline(always)
+priv fn Chip.go_on(mut c: Chip, until: u64) -> Option<Pause> {
+    // The moment it was due, and not the end of the instruction that ran past it.
+    while c.hardware.now >= c.hardware.dimmers.next { switch_dimmers(mut c.hardware, c.hardware.dimmers.next) }
+    if c.hardware.now >= until { return .Some(.OnTime) }
+    let trap = rv32.step(mut c.cpu, mut c.hardware)
+    c.hardware.now += TICKS_PER_INSTRUCTION
+    c.instructions += 1u64
+    let .Some(t) = trap else { return .None }
+    // Asking for a trap on purpose isn't a crash, as long as there is something at the handler.
+    let answered = t.cause == .EnvironmentCall && c.hardware.fetch(c.cpu.handler()) is .Some(_)
+    if !answered && c.crash is .None { c.crash = .Some(t) }
+    if t.cause == .FetchFault && t.at == c.cpu.handler() { .Some(.Stopped) } else { .None }
 }

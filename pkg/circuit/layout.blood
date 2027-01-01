@@ -10,7 +10,7 @@ pub struct Layout {
     pub parts: Vec<Part> = []
     /// Whether the board's own BOOT button is held down.
     pub boot: bool = false
-    priv next: u64 = 1
+    next: u64 = 1
 }
 
 /// Why a part can't go somewhere, in words.

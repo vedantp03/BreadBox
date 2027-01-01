@@ -5,6 +5,8 @@ priv const CODE_RAM_BYTES: u64 = 0x4000
 priv const SLEEP_RAM_BYTES: u64 = 0x2000
 /// Direct boot maps the first 4 MB of flash.
 priv const FLASH_BYTES: u64 = 0x40_0000
+/// The register that says what is on the pins.
+priv const PIN_LEVELS: u32 = 0x6000_403C
 /// The first address after the registers.
 priv const REGISTERS_END: u32 = 0x6010_0000
 
@@ -14,8 +16,11 @@ pub struct Hardware {
     pub now: u64 = 0
     pub pins: Pins = Pins {}
     pub serial: Serial = Serial {}
+    /// What the pins are connected to outside the chip.
+    pub around: circuit.Circuit = circuit.Circuit {}
     priv timer: Timer = Timer {}
     priv dimmers: Dimmers = Dimmers {}
+    priv meter: Meter = Meter {}
     /// The main memory. Programs see it twice: at 0x3FC80000 for data and at 0x40380000 for code.
     priv ram: Vec<u8> = Vec.filled<u8>(RAM_BYTES, 0u8)
     priv code_ram: Vec<u8> = Vec.filled<u8>(CODE_RAM_BYTES, 0u8)
@@ -162,6 +167,7 @@ priv fn held(h: Hardware, address: u32) -> Option<u32> {
         0x6000_9000 => read_function(h.pins, offset)
         0x6001_9000 => read_dimmers(h.dimmers, offset)
         0x6002_3000 => read_timer(h.timer, offset)
+        0x6004_0000 => read_meter(h.meter, offset)
         0x6004_3000 => read_usb(h.pins, offset)
         0x600C_0000 => match offset { 0x10 => .Some(h.dimmers.clocks_on), 0x18 => .Some(h.dimmers.resets_on), _ => .None }
         _ => .None
@@ -185,7 +191,48 @@ pub fn Hardware.dimmed(h: Hardware, pin: u64) -> Option<f32> {
     .Some(if turned { 1.0 - part } else { part })
 }
 
+/// How often a pin that nothing holds seems to change, in ticks: every two thousandths of a second. What a real one
+/// does depends on everything around it, down to the hand that comes near.
+priv const DRIFT: u64 = 960_000
+
+/// What the program sees on its pins. Each that nothing holds at a level reads whatever it likes.
+priv fn levels_outside(mut h: Hardware) -> u32 {
+    let i = h.around.look(h.pins.drive)
+    let (levels, loose) = (h.around.known[i].levels, h.around.known[i].loose)
+    (levels & (loose ^ 0xFFFF_FFFFu32) | noise(h.now / DRIFT) & loose) & readable(h.pins)
+}
+
+/// Measures the voltage at a pin. One that nothing holds at a voltage gives a different answer every time.
+priv fn measure(mut h: Hardware, pin: u64) {
+    if h.dimmers.clocks_on & METER_POWER == 0u32 || h.dimmers.resets_on & METER_POWER != 0u32 { return }
+    if pin >= METER_PINS { finish(mut h.meter, 0u32); return }
+    if h.around.millivolts(h.pins.drive, pin) is .Some(mv) { finish(mut h.meter, mv) } else { finish(mut h.meter, noise(h.now / DRIFT + pin) % 2_800u32) }
+}
+
+/// The same bits for the same moment, without a pattern to them (the last steps of MurmurHash3).
+@overflow(wrap) priv fn noise(moment: u64) -> u32 {
+    let x = (moment.to_u32() + 1u32) * 0x9E37_79B9u32
+    x = (x ^ x >> 16u32) * 0x85EB_CA6Bu32
+    x = (x ^ x >> 13u32) * 0xC2B2_AE35u32
+    x ^ x >> 16u32
+}
+
+/// What the chip does with its pins over one round of the dimmers: each thing it does, and for what share of the time.
+/// Without a dimmer that is only one.
+pub fn Hardware.shares(h: Hardware) -> Vec<(f64, circuit.Drive)> {
+    let any = for pin in 0..PIN_COUNT { if dimmer_of(h.pins, pin) is .Some(_) { break true } } else { false }
+    if !any { return [(1.0, h.pins.drive)] }
+    let out: Vec<(f64, circuit.Drive)> = []
+    for (part, dimmed) in dimmer_shares(h.dimmers, h.now) {
+        let d = drive_of(h.pins, dimmed)
+        let same: Option<u64> = for i in 0..out.len() { if out[i].1 == d { break .Some(i) } } else { .None }
+        if same is .Some(i) { out[i] = (out[i].0 + part, d) } else { out.push((part, d)) }
+    }
+    out
+}
+
 priv fn read_register(mut h: Hardware, address: u32) -> u32 {
+    if address == PIN_LEVELS { return levels_outside(mut h) }
     if held(h, address) is .Some(value) { return value }
     h.others.insert(address, 0u32)
     0u32
@@ -202,6 +249,12 @@ priv fn write_register(mut h: Hardware, address: u32, value: u32, written: u32) 
         0x6000_9000 => write_function(mut h.pins, offset, whole, h.now)
         0x6001_9000 => write_dimmers(mut h.dimmers, offset, whole, h.now)
         0x6002_3000 => write_timer(mut h.timer, offset, whole, h.now)
+        0x6004_0000 => {
+            let before = h.meter.once
+            let known = write_meter(mut h.meter, offset, whole)
+            if asks_for(h.meter, before) is .Some(pin) { measure(mut h, pin) }
+            known
+        }
         0x6004_3000 => write_usb(mut h.pins, offset, whole, h.now)
         0x600C_0000 => match offset {
             0x10 => { h.dimmers.clocks_on = whole; true }
@@ -210,7 +263,10 @@ priv fn write_register(mut h: Hardware, address: u32, value: u32, written: u32) 
         }
         _ => false
     }
-    if address & 0xFFFF_F000u32 == 0x6001_9000u32 || address & 0xFFFF_F000u32 == 0x600C_0000u32 { switch_dimmers(mut h, h.now) }
+    if address & 0xFFFF_F000u32 == 0x6001_9000u32 || address & 0xFFFF_F000u32 == 0x600C_0000u32 {
+        switch_dimmers(mut h, h.now)
+        h.pins.stirred = true
+    }
     if done { return }
     h.others.insert(address, whole)
     if turns_on_watchdog(address, whole) && watchdog_at(address) is .Some(dog) { h.watchdogs_used[dog] = true }

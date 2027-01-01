@@ -1,0 +1,154 @@
+/// What a program sees of the parts around the chip, through the registers it would use. Which bit does what comes
+/// from Espressif's headers, and the voltages from Ohm's law.
+namespace c3
+
+priv const METER: u32 = 0x6004_0000
+priv const ONCE: u32 = 0x6004_0020
+priv const VALUE: u32 = 0x6004_002C
+priv const FLAGS: u32 = 0x6004_0044
+priv const CLEAR: u32 = 0x6004_004C
+priv const METER_CLOCKS: u32 = 0x6004_0054
+/// A pin that can be read, as its IO MUX register says it: bit 9, and a plain pin in bits 12 to 14.
+priv const AS_INPUT: u32 = 0x1200
+priv const HELD_HIGH: u32 = 0x100
+priv const HELD_LOW: u32 = 0x80
+
+/// A chip's surroundings with `parts` plugged in. Each `(id, set)` is what a hand does to one of them.
+priv fn with(parts: str, hands: [(u64, f32)]) -> Hardware {
+    let l = circuit.read_layout(parts) catch { circuit.Misread { .. } => { assert false; circuit.Layout {} } }
+    for (id, set) in hands { let _ = l.set(id, set) }
+    Hardware { around: circuit.Circuit.of(l) }
+}
+
+priv fn sees(mut h: Hardware, pin: u32) -> bool { peek(mut h, GPIO_IN) >> pin & 1u32 == 1u32 }
+
+/// Measures a pin the way Espressif's driver does: choose, clear the flag, start, wait for the flag, read.
+priv fn measured(mut h: Hardware, pin: u32, attenuation: u32) -> u32 {
+    poke(mut h, METER_CLOCKS, 2u32 << 21u32 | 1u32 << 8u32 | 15u32)
+    let once = 1u32 << 31u32 | pin << 25u32 | attenuation << 23u32
+    poke(mut h, CLEAR, 1u32 << 31u32)
+    assert peek(mut h, FLAGS) >> 31u32 == 0u32
+    poke(mut h, ONCE, once)
+    poke(mut h, ONCE, once | 1u32 << 29u32)
+    poke(mut h, ONCE, once)
+    assert peek(mut h, FLAGS) >> 31u32 == 1u32
+    peek(mut h, VALUE) & 0xFFFu32
+}
+
+test "a pin reads what is connected to it" {
+    for (wire, high) in [("wire red pin6 3v3", true), ("wire black pin6 gnd", false)] {
+        let h = with(wire, [])
+        assert sees(mut h, 6u32) == high
+        // A weak hold inside the chip gives way to a wire.
+        for hold in [HELD_HIGH, HELD_LOW] { poke(mut h, io_mux(6u32), AS_INPUT | hold); assert sees(mut h, 6u32) == high }
+        // Without its input switched on, a pin reads low.
+        poke(mut h, io_mux(6u32), 0x1000u32)
+        assert !sees(mut h, 6u32)
+    }
+}
+
+test "a button reads high until it is pressed, if the chip holds its pin" {
+    let parts = "button e20 f22\nwire yellow pin5 a20\nwire black gnd a22"
+    for (down, high) in [(0.0f32, true), (1.0f32, false)] {
+        let h = with(parts, [(1u64, down)])
+        poke(mut h, io_mux(5u32), AS_INPUT | HELD_HIGH)
+        assert sees(mut h, 5u32) == high
+    }
+}
+
+test "a pin that nothing holds is sometimes high and sometimes low" {
+    let h = with("button e20 f22\nwire yellow pin5 a20\nwire black gnd a22", [])
+    poke(mut h, io_mux(5u32), AS_INPUT)
+    let high: u64 = 0
+    for i in 0..200u64 { h.now = i * 5_000_000u64; if sees(mut h, 5u32) { high += 1u64 } }
+    assert high > 50u64 && high < 150u64
+    // The same moment gives the same answer, so a program that is run again does the same again.
+    let once = sees(mut h, 5u32)
+    assert sees(mut h, 5u32) == once
+    // Once the chip holds it, nothing is left to chance.
+    for (hold, level) in [(HELD_HIGH, true), (HELD_LOW, false)] {
+        poke(mut h, io_mux(5u32), AS_INPUT | hold)
+        for i in 0..50u64 { h.now += 5_000_000u64 + i; assert sees(mut h, 5u32) == level }
+    }
+}
+
+test "an output shows at a pin that is wired to it" {
+    let h = with("wire blue pin6 pin7", [])
+    poke(mut h, io_mux(6u32), AS_INPUT)
+    poke(mut h, GPIO_ENABLE_SET, 1u32 << 7u32)
+    poke(mut h, io_mux(7u32), 0x1000u32)
+    assert !sees(mut h, 6u32)
+    poke(mut h, GPIO_OUT_SET, 1u32 << 7u32)
+    assert sees(mut h, 6u32)
+}
+
+test "the meter follows a knob up to where it is full" {
+    // Espressif's typical values: with attenuation 3, 1370 thousandths of a volt read as 2000, and 4095 is the end.
+    for (set, attenuation, value) in [
+        (0.0f32, 3u32, 0u32), (0.25f32, 3u32, 1204u32), (0.5f32, 3u32, 2409u32), (0.75f32, 3u32, 3613u32), (1.0f32, 3u32, 4095u32)
+        (0.25f32, 2u32, 2200u32), (0.1f32, 1u32, 1200u32), (0.1f32, 0u32, 1650u32), (0.5f32, 0u32, 4095u32)
+    ] {
+        let h = with("knob c20 c24\nwire black gnd a20\nwire yellow pin3 a22\nwire red 3v3 a24", [(1u64, set)])
+        poke(mut h, io_mux(3u32), 0x1000u32)
+        let got = measured(mut h, 3u32, attenuation)
+        assert got + 3u32 >= value && got <= value + 3u32
+        assert h.not_modelled().is_empty()
+    }
+}
+
+test "only pins 0 to 4 reach the meter" {
+    let h = with("wire red pin0 3v3\nwire red pin5 a25\nwire red b25 3v3", [])
+    assert measured(mut h, 0u32, 3u32) == 4095u32
+    assert measured(mut h, 5u32, 3u32) == 0u32
+}
+
+test "without its clock the meter never finishes" {
+    let h = with("wire red pin0 3v3", [])
+    let once = 1u32 << 31u32 | 3u32 << 23u32
+    for _try in 0..2u64 {
+        poke(mut h, ONCE, once)
+        poke(mut h, ONCE, once | 1u32 << 29u32)
+        assert peek(mut h, FLAGS) >> 31u32 == 0u32
+        // Its clock is on now, but the whole meter is switched off.
+        poke(mut h, METER_CLOCKS, 2u32 << 21u32)
+        poke(mut h, CLOCKS_ON, peek(mut h, CLOCKS_ON) & 0xEFFF_FFFFu32)
+    }
+}
+
+test "every way in which two dimmers can meet counts" {
+    // Dimmers 0 and 1 follow timer 0, so they go on together. Dimmer 2 follows timer 1.
+    let chip = with_timer(0u32)?
+    poke(mut chip.hardware, timer_at(1u32), 0x200_0000u32 | EIGHT_BITS_1000_HZ)
+    dim(mut chip.hardware, 0u32, 0u32, 0u32, 64u32, 6u32)
+    dim(mut chip.hardware, 1u32, 0u32, 0u32, 128u32, 7u32)
+    dim(mut chip.hardware, 2u32, 1u32, 0u32, 128u32, 10u32)
+    let both: f64 = 0.0
+    let third: f64 = 0.0
+    let whole: f64 = 0.0
+    for (part, d) in chip.hardware.shares() {
+        whole += part
+        if d.high & 0xC0u32 == 0xC0u32 { both += part }
+        if d.high & 0x480u32 == 0x480u32 { third += part }
+        // Pin 6 is never on without pin 7.
+        assert d.high & 0xC0u32 != 0x40u32 || part == 0.0
+    }
+    assert whole == 1.0 && both == 0.25 && third == 0.25
+}
+
+test "following the pins stops for every change, but not for what a dimmer does by itself" {
+    let chip = with_timer(0u32)?
+    assert chip.follow(MILLISECOND)
+    dim(mut chip.hardware, 0u32, 0u32, 0u32, 64u32, 6u32)
+    assert chip.follow(MILLISECOND)
+    assert !chip.follow(20u64 * MILLISECOND)
+    chip.hardware.pins.every_switch = true
+    // From the middle of one round to the middle of another, ten later.
+    while chip.follow(20u64 * MILLISECOND + MILLISECOND / 2u64) { }
+    let switches: u64 = 0
+    while chip.follow(30u64 * MILLISECOND + MILLISECOND / 2u64) { switches += 1u64 }
+    assert switches == 20u64
+    // A pin that is only held another way doesn't change its own level, but what is around it may.
+    chip.hardware.pins.every_switch = false
+    poke(mut chip.hardware, io_mux(5u32), AS_INPUT | HELD_HIGH)
+    assert chip.follow(40u64 * MILLISECOND) && !chip.follow(40u64 * MILLISECOND)
+}

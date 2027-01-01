@@ -17,7 +17,7 @@ test "the first circuit sends 4 thousandths of an ampere through the light" {
     let c = Circuit.of(built(BLINK))
     // 3.3 V less the light's 1.75, over what the pin, the resistor and the light add up to.
     let on = c.look(drives(4, true))
-    assert near(c.known[on].amps[0], (3.3 - 1.75) / (33.0 + 330.0 + 12.0), 1e-5)
+    assert near(c.known[on].amps[0], (3.3 - 1.75) / (66.0 + 330.0 + 12.0), 1e-5)
     assert c.known[on].glow[0] == 1.0f32 && c.known[on].levels & 16u32 != 0u32
     let off = c.look(drives(4, false))
     assert c.known[off].amps[0] == 0.0 && c.known[off].glow[0] == 0.0f32
@@ -33,22 +33,26 @@ test "a light the wrong way around stays dark" {
 
 test "a bigger resistor makes the light darker, and none at all lets too much through" {
     let seen: Vec<f64> = []
-    for ohms in [220.0, 330.0, 1000.0, 10000.0] {
+    for ohms in [220.0f64, 330.0, 1000.0, 10000.0] {
         let c = Circuit.of(built(BLINK.replace("330", "${ohms.to_u64()}")))
         let i = c.look(drives(4, true))
-        assert near(c.known[i].amps[0], 1.55 / (45.0 + ohms), 1e-5)
+        assert near(c.known[i].amps[0], 1.55 / (78.0 + ohms), 1e-5)
         seen.push(c.known[i].amps[0])
     }
     for i in 1..4u64 { assert seen[i] < seen[i - 1u64] }
     let c = Circuit.of(built("light red e26 e27\nwire yellow pin4 a26\nwire black gnd a27"))
     let i = c.look(drives(4, true))
+    assert near(c.known[i].amps[0], 1.55 / 78.0, 1e-4)
+    // Pin 10 is made for twice as much as pin 4.
+    let c = Circuit.of(built("light red e26 e27\nwire yellow pin10 a26\nwire black gnd a27"))
+    let i = c.look(drives(10, true))
     assert near(c.known[i].amps[0], 1.55 / 45.0, 1e-4) && c.known[i].amps[0] > LIGHT_MOST
 }
 
 test "a light can also hang from 3.3 volts and go on when the pin is low" {
     let c = Circuit.of(built("light green e26 e27\nresistor 330 b21 b26\nwire red 3v3 a21\nwire blue pin5 a27"))
     let low = c.look(drives(5, false))
-    assert near(c.known[low].amps[0], (3.3 - 1.95) / (330.0 + 14.0 + 35.0), 1e-4)
+    assert near(c.known[low].amps[0], (3.3 - 1.95) / (330.0 + 14.0 + 70.8), 1e-4)
     let high = c.look(drives(5, true))
     assert c.known[high].glow[0] == 0.0f32
 }
@@ -128,9 +132,9 @@ test "a wire from 3.3 volts to ground is a short circuit, and so are two pins th
     let c = Circuit.of(built("wire red 3v3 gnd"))
     let i = c.look(Drive {})
     assert c.known[i].supply_amps > SHORT_FROM
-    let c = Circuit.of(built("wire red pin4 pin5"))
-    let i = c.look(Drive { driven: 0x30, high: 0x10 })
-    assert near(c.known[i].pin_amps, 3.3 / 68.0, 1e-6) && c.known[i].pin_amps > PIN_MOST
+    let c = Circuit.of(built("wire red pin6 pin7"))
+    let i = c.look(Drive { driven: 0xC0, high: 0x40 })
+    assert near(c.known[i].pin_amps, 3.3 / (33.0 + 35.4), 1e-6) && c.known[i].pin_amps > PIN_MOST
 }
 
 test "what flows into a point flows out of it again" {
@@ -152,7 +156,7 @@ test "what flows into a point flows out of it again" {
         for pin in 4..8u64 {
             if c.known[i].drive.driven >> pin.to_u32() & 1u32 == 0u32 { continue }
             let high = state >> pin.to_u32() & 1u32 == 1u32
-            sum[c.pins[pin]] += ((if high { 3.3 } else { 0.0 }) - volts[c.pins[pin]]) / (if high { 33.0 } else { 35.0 })
+            sum[c.pins[pin]] += ((if high { 3.3 } else { 0.0 }) - volts[c.pins[pin]]) / ((if high { 16.5 } else { 17.7 }) * (if pin < 6u64 { 4.0 } else { 2.0 }))
         }
         for s in sum { assert near(s, 0.0, 1e-7) }
     }

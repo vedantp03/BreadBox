@@ -133,3 +133,38 @@ priv fn dimmer_part(d: Dimmers, i: u64, now: u64) -> f32 {
     if !counts(d, d.dimmers[i].timer) { return if at >= on && at < off { 1.0 } else { 0.0 } }
     if on >= off { 0.0 } else { ((off - on).to_f64() / long.to_f64()).to_f32() }
 }
+
+/// What the dimmers put out over time: each set of levels, one bit for each dimmer, and for what share of the time.
+/// Dimmers on the same timer go on and off in step. Those on different ones don't, so every way in which they can
+/// meet counts by how often it happens.
+priv fn dimmer_shares(d: Dimmers, now: u64) -> Vec<(f64, u32)> {
+    let out: Vec<(f64, u32)> = [(1.0, 0u32)]
+    if !has_power(d) { return out }
+    for timer in 0..4u64 {
+        let edges: Vec<u64> = [0u64]
+        let whole: u64 = 1
+        for i in 0..6u64 {
+            if !d.dimmers[i].on || d.dimmers[i].timer != timer || !counts(d, timer) { continue }
+            let (_, on, off, long) = round_of(d, i, now)
+            whole = long
+            for edge in [on, off] { if edge < long && !edges.contains(edge) { edges.push(edge) } }
+        }
+        edges.sort_u64()
+        let next: Vec<(f64, u32)> = []
+        for k in 0..edges.len() {
+            let end = if k + 1u64 < edges.len() { edges[k + 1u64] } else { whole }
+            let part = (end - edges[k]).to_f64() / whole.to_f64()
+            let levels: u32 = 0
+            for i in 0..6u64 {
+                let dimmer = d.dimmers[i]
+                if dimmer.timer != timer { continue }
+                let (at, on, off, _) = round_of(d, i, now)
+                let where = if counts(d, timer) { edges[k] } else { at }
+                if if dimmer.on { where >= on && where < off } else { dimmer.idle_high } { levels = levels | 1u32 << i.to_u32() }
+            }
+            for (share, others) in out { next.push((share * part, others | levels)) }
+        }
+        out = next
+    }
+    out
+}

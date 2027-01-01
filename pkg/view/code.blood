@@ -426,7 +426,7 @@ priv const LANGUAGE: [str; 31] = [
     "void", "int", "long", "unsigned", "signed", "short", "bool", "boolean", "char", "byte", "const", "static", "enum", "uint8_t", "int8_t", "uint16_t", "int16_t", "uint32_t", "int32_t"
     "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "return", "sizeof"
 ]
-priv const FIXED_WORDS: [str; 5] = ["HIGH", "LOW", "OUTPUT", "true", "false"]
+priv const FIXED_WORDS: [str; 8] = ["HIGH", "LOW", "OUTPUT", "INPUT", "INPUT_PULLUP", "INPUT_PULLDOWN", "true", "false"]
 
 /// Splits the whole program into stretches of one colour.
 priv fn colour(text: str) -> Vec<Span> {

@@ -43,6 +43,11 @@ unsigned millis() {
   return result | rest / 125;
 }
 
+// The pin that has a tone, counted from 1, and when the tone is over if it has an end.
+int __tone_pin = 0;
+bool __tone_ends = false;
+unsigned __tone_until = 0;
+
 // Each step is timed from the one before, so small delays never add up.
 void delay(unsigned ms) {
   unsigned next = __ticks();
@@ -50,6 +55,7 @@ void delay(unsigned ms) {
     next += 16000;
     while ((int)(__ticks() - next) < 0) { }
     ms--;
+    if (__tone_ends) __end_tone();
   }
 }
 
@@ -63,22 +69,24 @@ void delayMicroseconds(unsigned us) {
   while (__ticks() - start < us * 16) { }
 }
 
-void yield() { }
+// This also runs each time loop is over.
+void yield() { if (__tone_ends) __end_tone(); }
 
 // Which dimmer each pin has, counted from 1, and whether the pin follows it at the moment.
 byte __dimmer[22];
 bool __is_dimmed[22];
 int __dimmers = 0;
 
-// Connects a pin to the outside. A program may also read what it puts on the pin itself.
-void __connect(int pin) {
+// Connects a pin to the outside. A program may also read what it puts on the pin itself. The chip can hold a pin
+// weakly high or low, for a button that only connects it to one side.
+void __connect(int pin, unsigned hold) {
   unsigned mux = 0x60009004 + 4 * pin;
-  __write(mux, __read(mux) & ~0x7000 | 0x1200);
+  __write(mux, __read(mux) & ~0x7380 | 0x1200 | hold);
 }
 
 void pinMode(int pin, int mode) {
   if (pin < 0 || pin > 21) return;
-  __connect(pin);
+  __connect(pin, mode == INPUT_PULLUP ? 0x100 : mode == INPUT_PULLDOWN ? 0x80 : 0);
   __write(0x60004554 + 4 * pin, 128);
   __is_dimmed[pin] = false;
   if (mode == OUTPUT) __write(0x60004024, 1u << pin);
@@ -100,22 +108,18 @@ int digitalRead(int pin) {
   return __read(0x6000403C) >> pin & 1;
 }
 
-// The LED controller switches a pin on and off a thousand times a second. How long it is on each time is how
-// bright a light looks. There are six of them.
-void analogWrite(int pin, int value) {
-  if (pin < 0 || pin > 21) return;
-  if (value < 0) value = 0;
-  // All the way up has no gap at all.
-  if (value >= 255) value = 256;
+// The LED controller switches a pin on and off by itself. It has six dimmers, and four timers that they can follow.
+// This has one of them switch a pin on for the first `count` steps of each round of `timer`. It gives back whether
+// there was one left.
+bool __dim(int pin, int timer, int count) {
   if (__dimmer[pin] == 0) {
-    if (__dimmers == 6) return;
+    if (__dimmers == 6) return false;
     if (__dimmers == 0) {
       __write(0x600C0010, __read(0x600C0010) | 0x800);
       __write(0x600C0018, __read(0x600C0018) & ~0x800);
       __write(0x600190D0, 0x80000003);
       // 256 steps, and the 40 MHz crystal divided by 156.25, which makes 1000 rounds a second.
-      __write(0x600190A0, 40000 << 4 | 8);
-      __write(0x600190A0, 1 << 25 | 40000 << 4 | 8);
+      __set_timer(0, 40000, 8);
     }
     __dimmers++;
     __dimmer[pin] = __dimmers;
@@ -123,16 +127,102 @@ void analogWrite(int pin, int value) {
   int which = __dimmer[pin] - 1;
   unsigned at = 0x60019000 + 20 * which;
   __write(at + 4, 0);
-  __write(at + 8, value << 4);
+  __write(at + 8, count << 4);
   __write(at + 12, 0xC0100400);
-  __write(at, 0x14);
+  __write(at, 0x14 | timer);
   if (!__is_dimmed[pin]) {
-    __connect(pin);
+    __connect(pin, 0);
     __write(0x60004554 + 4 * pin, 45 + which);
     __write(0x60004024, 1u << pin);
     __is_dimmed[pin] = true;
   }
+  return true;
 }
+
+// The divider is in 256ths, and a round has 2 to the power of `bits` steps.
+void __set_timer(int timer, unsigned divider, unsigned bits) {
+  unsigned at = 0x600190A0 + 8 * timer;
+  __write(at, divider << 4 | bits);
+  __write(at, 1 << 25 | divider << 4 | bits);
+}
+
+// A thousand times a second is too fast to see. How long the pin is on each time is how bright a light looks.
+void analogWrite(int pin, int value) {
+  if (pin < 0 || pin > 21) return;
+  if (value < 0) value = 0;
+  // All the way up has no gap at all.
+  if (value >= 255) value = 256;
+  __dim(pin, 0, value);
+}
+
+void noTone(int pin) {
+  if (__tone_pin != pin + 1) return;
+  __tone_pin = 0;
+  __tone_ends = false;
+  digitalWrite(pin, LOW);
+}
+
+void __end_tone() { if ((int)(millis() - __tone_until) >= 0) noTone(__tone_pin - 1); }
+
+// A tone is a pin that goes on and off as many times a second as the tone is high. As on Arduino for the ESP32,
+// there is one at a time, and one with an end is played to it before the next begins.
+void tone(int pin, unsigned frequency, unsigned ms) {
+  if (pin < 0 || pin > 21) return;
+  while (__tone_ends) __end_tone();
+  if (__tone_pin != 0 && __tone_pin != pin + 1) return;
+  __tone_pin = pin + 1;
+  if (frequency == 0) digitalWrite(pin, LOW);
+  else {
+    // The lowest and the highest that the timer can do with 1024 steps.
+    if (frequency < 39) frequency = 39;
+    if (frequency > 39062) frequency = 39062;
+    if (__dim(pin, 1, 512)) __set_timer(1, 10000000 / frequency, 10);
+  }
+  if (ms > 0) {
+    __tone_ends = true;
+    __tone_until = millis() + ms;
+  }
+}
+
+void tone(int pin, unsigned frequency) { tone(pin, frequency, 0); }
+
+int __analog_bits = 12;
+
+void analogReadResolution(int bits) { __analog_bits = bits < 1 ? 1 : bits > 16 ? 16 : bits; }
+
+// The analog-to-digital converter compares the voltage at a pin with ones it makes itself. Only pins 0 to 4 reach it.
+int __measure(int pin) {
+  if (pin < 0 || pin > 4) return 0;
+  // The pin must neither be an output nor be held by the chip.
+  unsigned mux = 0x60009004 + 4 * pin;
+  __write(mux, __read(mux) & ~0x7380 | 0x1000);
+  __write(0x60004028, 1u << pin);
+  __is_dimmed[pin] = false;
+  __write(0x600C0010, __read(0x600C0010) | 0x10000000);
+  __write(0x600C0018, __read(0x600C0018) & ~0x10000000);
+  // The 80 MHz clock divided by 16, and the setting for up to about 2.8 volts.
+  __write(0x60040054, 2 << 21 | 1 << 8 | 15);
+  __write(0x60040000, __read(0x60040000) & ~0x7F80 | 1 << 7 | 1 << 6);
+  unsigned once = 0x80000000 | pin << 25 | 3 << 23;
+  __write(0x6004004C, 0x80000000);
+  __write(0x60040020, once);
+  __write(0x60040020, once | 1 << 29);
+  delayMicroseconds(3);
+  __write(0x60040020, once);
+  delayMicroseconds(3);
+  while (!(__read(0x60040044) & 0x80000000)) { }
+  int value = __read(0x6004002C) & 0xFFF;
+  __write(0x60040020, 13 << 25);
+  return value;
+}
+
+int analogRead(int pin) {
+  int value = __measure(pin);
+  return __analog_bits < 12 ? value >> 12 - __analog_bits : value << __analog_bits - 12;
+}
+
+// What Espressif's calibration code takes as typical: 1370 thousandths of a volt are 2000.
+int analogReadMilliVolts(int pin) { return (__measure(pin) * 1370 + 1000) / 2000; }
 
 int abs(int x) { return x < 0 ? -x : x; }
 int min(int a, int b) { return a < b ? a : b; }

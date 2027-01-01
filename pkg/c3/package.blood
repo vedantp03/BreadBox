@@ -1,9 +1,10 @@
-/// An ESP32-C3: the processor with its memory, pins, dimmers, serial port and timer. No I/O of its own.
+/// An ESP32-C3: the processor with its memory, pins, dimmers, voltage
+/// meter, serial port and timer. No I/O of its own.
 ///
 /// Addresses and register bits come from Espressif's headers for the chip, in ESP-IDF under
 /// `components/soc/esp32c3/register/soc`.
 Package {
     name: "c3"
     caps: []
-    deps: [Dep { name: "rv32", source: .Path { path: "../rv32" } }]
+    deps: [Dep { name: "rv32", source: .Path { path: "../rv32" } }, Dep { name: "circuit", source: .Path { path: "../circuit" } }]
 }

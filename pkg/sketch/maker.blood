@@ -258,6 +258,7 @@ fn Maker.fetch_as(mut m: Maker, v: Value, to: Type) fails { Mistake } {
         fail Mistake { line, why: if v.ty.is_text() { "Text can't be used as a number here." } else if v.ty.many { "This is a whole list. Pick one of it with a number in square brackets, such as [0]." } else if to.is_text() { "This has to be text in double quotes, not a number." } else { "This has to be a list, not one number." } }
     }
     if v.ty.many && v.ty.base != to.base { fail Mistake { line, why: "This list holds another kind of value than the function expects." } }
+    if !to.is_text() && v.ty.fixed_inside && !to.fixed_inside { fail Mistake { line, why: "This list is a const, so it can't go where it could be changed. Write const in front of what takes it, such as const int list[]." } }
     if to.is_text() && v.ty.fixed_inside && !to.fixed_inside { fail Mistake { line, why: "This text can't be changed, so it needs a const char* here, not a char*. For letters that change, make a list, such as char text[] = \"hi\"." } }
     if v.held is .Known { value } && !to.many { m.put_number(A0, narrow(value, to.base)); return }
     m.fetch(v, A0)?
