@@ -130,7 +130,7 @@ fn Workshop.mark_next(mut w: Workshop) {
 fn Workshop.kind_to_take(w: Workshop, kind: circuit.Kind) -> circuit.Kind { if w.hands.aim is .Some(part) && part.kind.word() == kind.word() { part.kind } else { kind } }
 
 /// How large the ring around a hole is, in millimetres.
-priv const MARK: f32 = 1.05
+priv const MARK: f32 = 1.2
 
 priv fn Workshop.tick(mut w: Workshop, name: str) needs { std.sys.Fs } {
     if w.lesson.is_done(name) { return }

@@ -33,6 +33,9 @@ pub struct Lesson {
 pub struct Learn { pub projects: Vec<Project> = [], pub open: Option<Lesson> = .None }
 
 priv const CARD_H: f32 = 40.0
+/// Buttons that are only text have this much room around it, for when the pointer is on them. They go that much further
+/// out than everything else, so that all the text begins at the same place.
+priv const BLEED: f32 = 8.0
 priv const SEGMENT_GAP: f32 = 4.0
 /// Around the step above the program.
 priv const STRIP_TOP: f32 = 2.0
@@ -55,7 +58,7 @@ fn with_code(text: str) -> Vec<Piece> {
 }
 
 priv fn learn_page(mut v: ui.View<Msg>, s: State, height: f32) {
-    v.col("learn", ui.Box { w: .Fill, h: .Fixed(height), pad: ui.Insets { left: CHAT_PAD, right: CHAT_PAD, top: 2.0 } }) { mut v =>
+    v.col("learn", ui.Box { w: .Fill, h: .Fixed(height), pad: ui.Insets { left: CHAT_PAD - BLEED, right: CHAT_PAD - BLEED, top: 2.0 } }) { mut v =>
         if s.learn.open is .Some(l) { lesson(mut v, s, l) } else { project_list(mut v, s) }
     }
 }
@@ -63,7 +66,7 @@ priv fn learn_page(mut v: ui.View<Msg>, s: State, height: f32) {
 // The list.
 
 priv fn project_list(mut v: ui.View<Msg>, s: State) {
-    bright_button(mut v, "walk", "Show me around", .Fill, 34.0, .Walk { step: 0 })
+    v.row("start", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(BLEED, 0.0) }) { mut v => bright_button(mut v, "walk", "Show me around", .Fill, 34.0, .Walk { step: 0 }) }
     v.spacer("gap", .Fill, .Fixed(8.0))
     for i in 0..s.learn.projects.len() { project_card(mut v, i, s.learn.projects[i]) }
 }
@@ -74,7 +77,7 @@ priv fn project_card(mut v: ui.View<Msg>, i: u64, p: Project) {
     let number = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(ink(C_MUTED)), text_align: .Some(.Center) })
     let name = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, C_TEXT)
     let about = type_style(mut v, 12.0, ui.FACE_REGULAR, C_FAINT)
-    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(CARD_H), pad: ui.Insets { left: 6.0, right: 8.0 }, gap: 11.0, align: .Center, style }) { mut v =>
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(CARD_H), pad: ui.Insets.xy(BLEED, 0.0), gap: 11.0, align: .Center, style }) { mut v =>
         v.on_click(.OpenProject { index: i })
         v.describe(0, "${p.name}. ${p.about}${if p.done { " Done." } else { "" }}")
         v.row("badge", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: badge }) { mut v => if p.done { symbol(mut v, "checkmark", 10.0, C_GOOD) } else { v.text_box("number", "${i + 1u64}", .Fill, .Fixed(16.0), number) } }
@@ -90,7 +93,7 @@ priv fn project_card(mut v: ui.View<Msg>, i: u64, p: Project) {
 
 /// One small bar for each step, green once it is done.
 priv fn segments(mut v: ui.View<Msg>, l: Lesson) {
-    v.row("segments", ui.Box { w: .Fill, h: .Fixed(4.0), gap: SEGMENT_GAP }) { mut v =>
+    v.row("segments", ui.Box { w: .Fill, h: .Fixed(4.0), gap: SEGMENT_GAP, pad: ui.Insets.xy(BLEED, 0.0) }) { mut v =>
         v.decorative()
         for i in 0..l.done.len() {
             let style = v.style(ui.Style { radius: 2.0, bg: .Some(ink(if l.done[i] { C_GOOD } else if i == l.step { C_POINT } else { C_PRESS })) })
@@ -105,11 +108,11 @@ priv fn step_rows(mut v: ui.View<Msg>, text: str) -> (Vec<Piece>, Vec<Row>) {
     (pieces, rows)
 }
 
-priv fn step_text(mut v: ui.View<Msg>, pieces: Vec<Piece>, lines: Vec<Row>) {
+priv fn step_text(mut v: ui.View<Msg>, pieces: Vec<Piece>, lines: Vec<Row>, side: f32) {
     let text = type_style(mut v, 13.0, ui.FACE_REGULAR, C_MUTED)
     // In the same type as the rest, because the lines were broken for that.
     let code = type_style(mut v, 13.0, ui.FACE_REGULAR, C_NUMBER)
-    v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+    v.col("text", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
         for i in 0..lines.len() {
             v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(STEP_ROW), align: .Center }) { mut v =>
                 for k in 0..lines[i].runs.len() {
@@ -125,10 +128,11 @@ priv fn lesson(mut v: ui.View<Msg>, s: State, l: Lesson) {
     let name = type_style(mut v, 15.0, ui.FACE_SEMIBOLD, C_TEXT)
     let count = type_style(mut v, 12.0, ui.FACE_REGULAR, C_FAINT)
     v.row("way", ui.Box { w: .Fill, h: .Fixed(26.0), align: .Center }) { mut v =>
-        v.row("back_box", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: -8.0 } }) { mut v => link_button(mut v, "back", "All projects", true, .CloseProject) }
+        link_button(mut v, "back", "All projects", true, .CloseProject)
+        v.spacer("gap", .Fill, .Fixed(1.0))
         if l.done.contains(true) { quiet_button(mut v, "over", "Start over", .StartOver) }
     }
-    v.row("head", ui.Box { w: .Fill, h: .Fixed(28.0), align: .Center }) { mut v =>
+    v.row("head", ui.Box { w: .Fill, h: .Fixed(28.0), pad: ui.Insets.xy(BLEED, 0.0), align: .Center }) { mut v =>
         v.text_box("name", l.name, .Fill, .Fixed(20.0), name)
         v.text_box("count", if l.end is .Some(_) { "Done" } else { "Step ${l.step + 1u64} of ${l.done.len()}" }, .Hug, .Fixed(16.0), count)
     }
@@ -143,10 +147,11 @@ priv fn step(mut v: ui.View<Msg>, l: Lesson) {
     v.col("step", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
         v.describe(0, "${l.title}. ${l.text}")
         v.describe_live_polite()
-        v.text_box("title", l.title, .Fill, .Fixed(19.0), title)
-        step_text(mut v, pieces, lines)
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(19.0), pad: ui.Insets.xy(BLEED, 0.0) }) { mut v => v.text_box("title", l.title, .Fill, .Fixed(19.0), title) }
+        step_text(mut v, pieces, lines, BLEED)
         v.spacer("gap", .Fill, .Fixed(5.0))
-        v.row("ways", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+        let bright = l.code || !l.showing
+        v.row("ways", ui.Box { w: .Fill, h: .Fixed(32.0), pad: ui.Insets { left: if bright { BLEED } else { 0.0 } }, gap: 8.0, align: .Center }) { mut v =>
             if l.code { bright_button(mut v, "code", "Open the program", .Hug, 32.0, .Open { tab: .Code }) } else if l.showing { quiet_button(mut v, "show", "Hide where it goes", .ShowStep) } else { bright_button(mut v, "show", "Show me where", .Hug, 32.0, .ShowStep) }
             quiet_button(mut v, "do", if l.code { "Type it for me" } else { "Do it for me" }, .DoStep)
         }
@@ -158,9 +163,9 @@ priv fn ending(mut v: ui.View<Msg>, s: State, l: Lesson, e: End) {
     v.col("end", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
         v.describe(0, e.text)
         v.describe_live_polite()
-        step_text(mut v, pieces, lines)
-        more_box(mut v, s, e)
-        v.row("ways", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, align: .Center }) { mut v =>
+        step_text(mut v, pieces, lines, BLEED)
+        v.row("try", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(BLEED, 0.0) }) { mut v => more_box(mut v, s, e) }
+        v.row("ways", ui.Box { w: .Fill, h: .Fixed(32.0), pad: ui.Insets { left: BLEED }, gap: 8.0, align: .Center }) { mut v =>
             if e.next.is_empty() { bright_button(mut v, "next", "All projects", .Hug, 32.0, .CloseProject) } else { bright_button(mut v, "next", "Next: ${e.next}", .Hug, 32.0, .NextProject) }
             quiet_button(mut v, "code", "Open the program", .Open { tab: .Code })
         }
@@ -172,13 +177,13 @@ priv fn more_box(mut v: ui.View<Msg>, s: State, e: End) {
     let title = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, if e.more_done { C_GOOD } else { C_TEXT })
     let pieces = with_code(e.more)
     let lines = wrap(mut v, pieces, chat_font(), CHAT_W - 24.0)
-    v.col("more", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 10.0), gap: 4.0, style: box_style }) { mut v =>
-        v.row("head", ui.Box { w: .Fill, h: .Fixed(18.0), gap: 6.0, align: .Center }) { mut v =>
+    v.col("more", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0 - BLEED, 10.0), gap: 4.0, style: box_style }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(18.0), pad: ui.Insets.xy(BLEED, 0.0), gap: 6.0, align: .Center }) { mut v =>
             symbol(mut v, if e.more_done { "star.fill" } else { "star" }, 11.0, C_NUMBER)
             v.text_box("title", if e.more_done { "You did it!" } else { "Now try this" }, .Fill, .Fixed(18.0), title)
         }
-        step_text(mut v, pieces, lines)
-        if s.has_claude && !e.more_done { v.row("ask", ui.Box { w: .Fill, h: .Fixed(26.0), pad: ui.Insets { left: -8.0 } }) { mut v => link_button(mut v, "hint", "Ask Claude for a hint", !s.answering, .Hint) } }
+        step_text(mut v, pieces, lines, BLEED)
+        if s.has_claude && !e.more_done { link_button(mut v, "hint", "Ask Claude for a hint", !s.answering, .Hint) }
     }
 }
 
@@ -200,14 +205,14 @@ priv fn code_strip(mut v: ui.View<Msg>, l: Lesson, height: f32, pieces: Vec<Piec
     let title = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, if l.end is .Some(_) { C_GOOD } else { C_TEXT })
     let rule = v.style(ui.Style { bg: .Some(ink(C_LINE)) })
     let (head, text) = strip_words(l)
-    v.col("strip", ui.Box { w: .Fill, h: .Fixed(height - 1.0), pad: ui.Insets { left: CHAT_PAD, right: CHAT_PAD, top: STRIP_TOP } }) { mut v =>
+    v.col("strip", ui.Box { w: .Fill, h: .Fixed(height - 1.0), pad: ui.Insets { left: CHAT_PAD - BLEED, right: CHAT_PAD - BLEED, top: STRIP_TOP } }) { mut v =>
         v.describe(0, "$head. $text")
         v.describe_live_polite()
-        v.row("head", ui.Box { w: .Fill, h: .Fixed(STRIP_HEAD), pad: ui.Insets { right: -8.0 }, align: .Center }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(STRIP_HEAD), pad: ui.Insets { left: BLEED }, align: .Center }) { mut v =>
             v.text_box("title", head, .Fill, .Fixed(18.0), title)
             if l.end is .Some(_) || !l.code { link_button(mut v, "learn", "Back to the steps", true, .Open { tab: .Learn }) } else { link_button(mut v, "do", "Type it for me", true, .DoStep) }
         }
-        step_text(mut v, pieces, rows)
+        step_text(mut v, pieces, rows, BLEED)
     }
     v.rect("strip_rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: rule })
 }

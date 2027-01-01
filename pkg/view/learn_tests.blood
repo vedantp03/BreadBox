@@ -18,7 +18,7 @@ test "the window opens on the projects, and a click on one opens it" {
     assert State {}.tab is .Learn
     let d = learning(.None)
     let w = open_scene(d)
-    assert click_on(mut w, mut d, page().child("walk")) && click_on(mut w, mut d, page().index(1))
+    assert click_on(mut w, mut d, page().child("start").child("walk")) && click_on(mut w, mut d, page().index(1))
     assert d.sent == [Msg.Walk { step: 0 }, Msg.OpenProject { index: 1 }]
     // What is a tick to the eye is a word to the ear.
     assert w.a11y.speak(page().index(0)).contains("Done") && !w.a11y.speak(page().index(1)).contains("Done")
@@ -29,7 +29,7 @@ test "a step says what to do, and helps in two ways" {
     let w = open_scene(d)
     let ways = page().child("step").child("ways")
     assert w.a11y.speak(page().child("step")).contains("Plug in a button")
-    assert click_on(mut w, mut d, ways.child("show")) && click_on(mut w, mut d, ways.child("do")) && click_on(mut w, mut d, page().child("way").child("over")) && click_on(mut w, mut d, page().child("way").child("back_box").child("back"))
+    assert click_on(mut w, mut d, ways.child("show")) && click_on(mut w, mut d, ways.child("do")) && click_on(mut w, mut d, page().child("way").child("over")) && click_on(mut w, mut d, page().child("way").child("back"))
     assert d.sent == [Msg.ShowStep, Msg.DoStep, Msg.StartOver, Msg.CloseProject]
     // Nothing to start over with before anything is done.
     let first = a_step()
@@ -67,13 +67,13 @@ test "at the end there is something to try, and the next project" {
     let w = open_scene(d)
     let end = page().child("end")
     assert w.a11y.speak(end).contains("It works!")
-    assert click_on(mut w, mut d, end.child("more").child("ask").child("hint")) && click_on(mut w, mut d, end.child("ways").child("next"))
+    assert click_on(mut w, mut d, end.child("try").child("more").child("hint")) && click_on(mut w, mut d, end.child("ways").child("next"))
     assert d.sent == [Msg.Hint, Msg.NextProject]
     // After the last project there is only the way back.
     l.end = .Some(End { text: "It works!", more: "Make each press switch it over.", more_done: true })
     d.s.learn.open = .Some(l)
     show(mut w, d)
-    assert w.rect_of(end.child("more").child("ask")) is .None && click_on(mut w, mut d, end.child("ways").child("next"))
+    assert w.rect_of(end.child("try").child("more").child("hint")) is .None && click_on(mut w, mut d, end.child("ways").child("next"))
     assert d.sent[2] == Msg.CloseProject
 }
 

@@ -29,6 +29,7 @@ pub struct Ghost { pub part: circuit.Part, pub fits: bool }
 /// Plugs in everything in `l`, and takes out what was there before. The lamps are in the order of the lights.
 pub fn put_parts(mut s: solid.Scene, l: circuit.Layout, ghost: Option<Ghost>) {
     s.clear_parts()
+    let ways = wire_ways(l, ghost)
     for p in l.parts {
         let shown = Ghost { part: p, fits: true }
         if ghost is .Some(g) && g.part.id == p.id { shown = g }
@@ -37,9 +38,9 @@ pub fn put_parts(mut s: solid.Scene, l: circuit.Layout, ghost: Option<Ghost>) {
             lamp = .Some(s.lamps.len())
             s.lamps.push(lamp_of(shown.part, color))
         }
-        part(mut s.mesh, shown, lamp)
+        part(mut s.mesh, shown, lamp, ways)
     }
-    if ghost is .Some(g) && l.find(g.part.id) is .None { part(mut s.mesh, g, .None) }
+    if ghost is .Some(g) && l.find(g.part.id) is .None { part(mut s.mesh, g, .None, ways) }
 }
 
 /// A small drawing of one part on its own, `side` dots wide and high: red, green, blue and 255 for each.
@@ -54,7 +55,7 @@ pub fn portrait(kind: circuit.Kind, behind: u32, side: u64) -> Vec<u8> needs { s
     }
     let p = circuit.Part { id: 1, kind, from, to, set: if kind is .Button { 0.0 } else { 0.6 } }
     let m = solid.Mesh.new()
-    part(mut m, Ghost { part: p, fits: true }, .None)
+    part(mut m, Ghost { part: p, fits: true }, .None, [Way { id: p.id, path: wire_path(p, TOP) }])
     let s = solid.Scene.new(move m, behind)
     s.bare = true
     let (x, y) = if kind is .Knob { knob_middle(p) } else { middle(p) }

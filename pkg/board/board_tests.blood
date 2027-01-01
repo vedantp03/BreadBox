@@ -163,3 +163,32 @@ test "the first view shows the whole breadboard" {
         }
     }
 }
+
+/// The distance between the middles of two wires where they are nearest, measured on lines between their points.
+priv fn nearest(a: Vec<simd<f32, 4>>, b: Vec<simd<f32, 4>>) -> f32 {
+    let least: f32 = 1000.0
+    for i in 1..a.len() { for j in 1..b.len() { for s in 0..4u64 { for t in 0..4u64 {
+        let (u, w) = (solid.all(s.to_f32() / 4.0), solid.all(t.to_f32() / 4.0))
+        let gap = a[i - 1u64] + (a[i] - a[i - 1u64]) * u - b[j - 1u64] - (b[j] - b[j - 1u64]) * w
+        least = std.f32.min(least, solid.dot(gap, gap))
+    } } } }
+    std.f32.sqrt(least)
+}
+
+test "wires pass over each other, and not through each other" {
+    for text in [
+        // From pin 4 and from ground to a light, which cross on the way.
+        "wire yellow pin4 a21\nwire black a17 a27"
+        // Three lights with one ground, and a knob among them.
+        "wire black j17 back-17\nwire black back-21 j21\nwire black back-25 j25\nwire black back-29 j29\nwire red pin4 a20\nwire yellow pin5 a24\nwire green pin6 a28\nwire white pin3 j23"
+        "wire red a19 a29\nwire blue b19 b29\nwire green a20 b28\nwire white c19 a30"
+    ] {
+        let ways = wire_ways(built(text), .None)
+        assert ways.len() == built(text).parts.len()
+        for i in 0..ways.len() { for k in 0..i { assert nearest(ways[i].path, ways[k].path) >= 1.5 } }
+    }
+    // A wire on its own isn't bent any further than it has to be.
+    let alone = built("wire yellow pin4 a21")
+    let (bent, straight) = (wire_ways(alone, .None)[0].path.clone(), wire_path(alone.parts[0], TOP))
+    for i in 0..straight.len() { assert solid.dot(bent[i] - straight[i], bent[i] - straight[i]) == 0.0 }
+}

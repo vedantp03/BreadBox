@@ -27,6 +27,8 @@ priv const C_WRONG: u32 = 0x3A272A
 priv const C_PICK: u32 = 0x2C4059
 /// Something works.
 priv const C_GOOD: u32 = 0x8FD9A0
+/// Around the holes for the next part. It has to stand out on the white of the breadboard.
+priv const C_HERE: u32 = 0x17A34A
 
 priv fn type_style(mut v: ui.View<Msg>, pt: f32, face: u8, rgb: u32) -> ui.StyleId { v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink(rgb)) }) }
 

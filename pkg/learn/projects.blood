@@ -30,7 +30,7 @@ pub struct Project {
 }
 
 /// The text that the editor begins with.
-pub fn Project.start(p: Project) -> str { "// ${p.name}\n\nvoid setup() {\n  // What is written here happens once, at the start.\n\n}\n\nvoid loop() {\n  // What is written here happens over and over.\n\n}\n" }
+pub fn Project.start(p: Project) -> str { "// ${p.name}\n\nvoid setup() {\n  // This happens once, at the start.\n\n}\n\nvoid loop() {\n  // This happens over and over.\n\n}\n" }
 
 pub fn Step.is_code(s: Step) -> bool { s.goal is .Some(_) }
 
@@ -59,7 +59,7 @@ priv fn blink() -> Project {
     Project {
         id: "blink"
         name: "Blink"
-        about: "Make a light go on and off. Everyone starts with this one."
+        about: "Make a light go on and off. Start with this one."
         pieces: [light_on(4, .None)]
         model: "light red e26 e27\nresistor 330 c21 c26\nwire yellow pin4 a21\nwire black gnd a27\n"
         steps: [
@@ -87,7 +87,7 @@ priv fn blink() -> Project {
                 title: "Get pin 4 ready"
                 text: "The circuit is finished, and now it needs a program. Inside `setup`, write `pinMode(4, OUTPUT);` so that the chip can switch pin 4. Then press Run."
                 goal: .Some(.Output { pin: 4 })
-                code: "// Blink\n\nvoid setup() {\n  pinMode(4, OUTPUT);\n}\n\nvoid loop() {\n  // What is written here happens over and over.\n\n}\n"
+                code: "// Blink\n\nvoid setup() {\n  pinMode(4, OUTPUT);\n}\n\nvoid loop() {\n  // This happens over and over.\n\n}\n"
             }
             Step {
                 title: "Switch the light on"
@@ -123,7 +123,7 @@ priv fn button() -> Project {
         title: "Get both pins ready"
         text: "Inside `setup`, pin 4 is an OUTPUT again. Add `pinMode(5, INPUT_PULLUP);` for the button. That holds pin 5 HIGH until the button pulls it LOW. Then press Run."
         goal: .Some(.ReadsHeld { pin: 5 })
-        code: "// Button\n\nvoid setup() {\n  pinMode(4, OUTPUT);\n  pinMode(5, INPUT_PULLUP);\n}\n\nvoid loop() {\n  // What is written here happens over and over.\n\n}\n"
+        code: "// Button\n\nvoid setup() {\n  pinMode(4, OUTPUT);\n  pinMode(5, INPUT_PULLUP);\n}\n\nvoid loop() {\n  // This happens over and over.\n\n}\n"
     })
     steps.push(Step {
         title: "Let the button decide"
@@ -147,7 +147,7 @@ priv fn traffic() -> Project {
     Project {
         id: "traffic"
         name: "Traffic light"
-        about: "Three lights that take turns, and how to share ground."
+        about: "Three lights that take turns and share ground."
         pieces: [light_on(4, .Some(.Red)), light_on(5, .Some(.Yellow)), light_on(6, .Some(.Green))]
         model: "light red h20 h21\nlight yellow h24 h25\nlight green h28 h29\nresistor 330 d20 g20\nresistor 330 d24 g24\nresistor 330 d28 g28\nwire black j17 back-17\nwire black back-21 j21\nwire black back-25 j25\nwire black back-29 j29\nwire red pin4 a20\nwire yellow pin5 a24\nwire green pin6 a28\n"
         steps: [
@@ -292,7 +292,7 @@ priv fn melody() -> Project {
                 title: "Play one note"
                 text: "Inside `setup`, write `tone(6, 262);` and press Run. That switches pin 6 on and off 262 times each second, which is the note C."
                 goal: .Some(.Sounds)
-                code: "// Melody\n\nvoid setup() {\n  tone(6, 262);\n}\n\nvoid loop() {\n  // What is written here happens over and over.\n\n}\n"
+                code: "// Melody\n\nvoid setup() {\n  tone(6, 262);\n}\n\nvoid loop() {\n  // This happens over and over.\n\n}\n"
             }
             Step {
                 title: "Play a tune"

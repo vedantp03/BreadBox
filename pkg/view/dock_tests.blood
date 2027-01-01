@@ -182,3 +182,17 @@ test "the dock never covers the bars or leaves the stage" {
         assert close.x + close.w <= panel.x + panel.w
     }
 }
+
+test "what is wrong with the marked part is said instead of what it is for" {
+    let d = drawn_desk()
+    d.s.dock.picked = marked_part("light red e26 e27")
+    let id = a_part("light red e26 e27").id
+    let w = open_scene(d)
+    let picked = in_dock().child("picked")
+    assert w.a11y.speak(picked).contains("What it is for.")
+    for (part, sort, said) in [(id, circuit.Sort.Wrong, true), (id, circuit.Sort.Program, true), (id, circuit.Sort.Unfinished, false), (id + 1u64, circuit.Sort.Wrong, false)] {
+        d.s.dock.advice = .Some(circuit.Advice { part: .Some(part), why: "It is in backwards.", sort })
+        show(mut w, d)
+        assert w.a11y.speak(picked).contains("backwards") == said && w.a11y.speak(picked).contains("What it is for.") == !said
+    }
+}

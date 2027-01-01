@@ -39,7 +39,7 @@ pub fn Watch.rewired(mut w: Watch) {
 pub enum Sort {
     /// Something that can't work, or that would hurt a real board.
     Wrong
-    /// A leg that still leads nowhere.
+    /// Something that is still to be done: a leg that leads nowhere, or a pin that the program hasn't touched yet.
     Unfinished
     /// The wiring is fine, but the program does something else with that pin.
     Program
@@ -82,6 +82,9 @@ pub fn Layout.advice(l: Layout, w: Watch) -> Option<Advice> {
 
 priv fn Layout.is_bare(l: Layout, p: Part, h: Hole) -> bool { l.on_strip(h.strip(), p.id).is_empty() }
 
+/// Of a program that doesn't use the pin it should: whether it uses others like it instead, or none so far.
+priv fn sort_of(others: u32) -> Sort { if others == 0u32 { .Unfinished } else { .Program } }
+
 priv fn part_advice(p: Part, why: str, sort: Sort) -> Option<Advice> { .Some(Advice { part: .Some(p.id), why: why.clone(), sort }) }
 
 /// A light or a buzzer: something that current has to go through.
@@ -103,7 +106,7 @@ priv fn Layout.about_load(l: Layout, p: Part, joined: Vec<u64>, w: Watch) -> Opt
     for id in [way.out, way.back] { if io_at(id) is .Some(n) { pins = pins | bit(n) } }
     if w.settled && pins != 0u32 && w.driven & pins == 0u32 {
         let does = if w.driven == 0u32 { "The program doesn't switch any pin yet." } else { "It switches ${said_together(listed(w.driven))}." }
-        return part_advice(p, "The $noun is connected to ${said_together(listed(pins))}, but the program doesn't switch that pin. $does", .Program)
+        return part_advice(p, "The $noun is connected to ${said_together(listed(pins))}, but the program doesn't switch that pin. $does", sort_of(w.driven))
     }
     .None
 }
@@ -124,7 +127,7 @@ priv fn Layout.about_button(l: Layout, p: Part, joined: Vec<u64>, reached: Vec<R
         let n = pins[0]
         if !w.settled { return .None }
         if w.driven & bit(n) != 0u32 { return part_advice(p, "The button is on pin $n, but the program uses that pin as an output. Pressing it joins the pin straight to ${if reached[other].ground { "ground" } else { "3.3 volts" }}.", .Program) }
-        if w.read & bit(n) == 0u32 { return part_advice(p, "The button is on pin $n, but the program doesn't read that pin.${if w.read == 0u32 { "" } else { " It reads ${said_together(listed(w.read))}." }}", .Program) }
+        if w.read & bit(n) == 0u32 { return part_advice(p, "The button is on pin $n, but the program doesn't read that pin.${if w.read == 0u32 { "" } else { " It reads ${said_together(listed(w.read))}." }}", sort_of(w.read)) }
         if w.loose & bit(n) != 0u32 { return part_advice(p, "Nothing holds pin $n while the button is up, so it reads high or low by chance. ${if reached[other].ground { "Write pinMode($n, INPUT_PULLUP) in the program." } else { "Write pinMode($n, INPUT_PULLDOWN) in the program." }}", .Program) }
         return .None
     }
@@ -141,7 +144,7 @@ priv fn cannot_measure(p: Part, pins: Vec<u64>, which: str) -> Option<Advice> {
 priv fn not_measured(p: Part, pins: Vec<u64>, w: Watch) -> Option<Advice> {
     if !w.settled { return .None }
     for n in pins { if w.measured & bit(n) != 0u32 { return .None } }
-    part_advice(p, "The ${p.kind.noun()} is on pin ${pins[0]}, but the program doesn't measure that pin.${if w.measured == 0u32 { " It would need analogRead(${pins[0]})." } else { " It measures ${said_together(listed(w.measured))}." }}", .Program)
+    part_advice(p, "The ${p.kind.noun()} is on pin ${pins[0]}, but the program doesn't measure that pin.${if w.measured == 0u32 { " It would need analogRead(${pins[0]})." } else { " It measures ${said_together(listed(w.measured))}." }}", sort_of(w.measured))
 }
 
 priv fn Layout.about_knob(l: Layout, p: Part, joined: Vec<u64>, reached: Vec<Reached>, w: Watch) -> Option<Advice> {
