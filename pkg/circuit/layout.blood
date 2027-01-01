@@ -24,12 +24,6 @@ pub fn Layout.find(l: Layout, id: u64) -> Option<u64> {
     .None
 }
 
-/// The part with a leg in a hole.
-pub fn Layout.part_in(l: Layout, h: Hole) -> Option<u64> {
-    for i in 0..l.parts.len() { if l.parts[i].legs().contains(h) { return .Some(i) } }
-    .None
-}
-
 /// Where the lights are among the parts, in the order of their lamps.
 pub fn Layout.lights(l: Layout) -> Vec<u64> { [i for i in 0..l.parts.len() if l.parts[i].kind.is_light()] }
 

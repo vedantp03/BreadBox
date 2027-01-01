@@ -226,8 +226,8 @@ fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.
             if w.hands.follow(w.b.layout, w.stage, x, y) { w.stage.plug(w.b.layout, w.hands.ghost, true) }
         }
         .Put { x, y } => {
-            let wire = w.hands.grab(mut w.b.layout, w.stage, .None, x, y, 0)
-            if !wire && w.hands.drop_at(mut w.b.layout, w.stage, x, y, false, 0) is .Part { w.changed() } else if w.stage.spot(x, y) is .None { w.empty_hand() }
+            let _ = w.hands.grab(mut w.b.layout, w.stage, .None, x, y, 0)
+            if w.hands.drop_at(mut w.b.layout, w.stage, x, y, false, 0) is .Part { w.changed() } else if w.stage.spot(x, y) is .None { w.empty_hand() }
         }
         .Flip => if w.hands.flip(w.b.layout, w.stage) { w.stage.plug(w.b.layout, w.hands.ghost, false) }
         .PutAway => w.empty_hand()
@@ -277,9 +277,9 @@ fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.
         .Forget => { talk.forget(mut w.b.ui); w.pointer.clear() }
         .Scroll { to } => w.b.ui.scroll = to
         .Open { tab } => w.b.ui.tab = tab
-        .OpenProject { index } => { talk.leave_tour(); w.open_project(index) }
-        .CloseProject => { talk.leave_tour(); w.close_project() }
-        .NextProject => if w.lesson.open is .Some(i) { w.open_project(i + 1u64) }
+        .OpenProject { index } => { talk.hush(mut w.b.ui, w.places); talk.leave_tour(); w.open_project(index) }
+        .CloseProject => { talk.hush(mut w.b.ui, w.places); talk.leave_tour(); w.close_project() }
+        .NextProject => if w.lesson.open is .Some(i) { talk.hush(mut w.b.ui, w.places); talk.leave_tour(); w.open_project(i + 1u64) }
         .StartOver => w.start_over()
         .ShowStep => {
             w.lesson.showing = !w.lesson.showing

@@ -1,0 +1,115 @@
+/// Makes the mistakes that beginners make, in the circuit or in the program, and lets the real chip run until the
+/// window says what is wrong.
+namespace app
+
+/// A bench with these parts on it that has run `code` for `ms`.
+priv fn tried(parts: str, code: str, ms: u64 = 1_000) -> Bench {
+    let wrong = ""
+    let b = Bench { layout: circuit.read_layout(parts) catch { circuit.Misread { line, why } => { wrong = "line $line: $why"; circuit.Layout {} } } }
+    assert wrong == ""
+    rewire(mut b)
+    b.ui.code = view.Draft.of(code)
+    assert app.build(mut b, 0)
+    play(mut b, 0, ms)
+    b
+}
+
+priv fn said_about(b: Bench) -> str { if b.ui.dock.advice is .Some(a) { a.why.clone() } else { "" } }
+
+test "in the traffic light, the one that is in backwards is found" {
+    let p = learn.projects()[2].clone()
+    let code = p.steps[p.steps.len() - 1u64].code.clone()
+    assert said_about(tried(p.model, code)) == ""
+    for (right, turned, color) in [("red h20 h21", "red h21 h20", "red"), ("yellow h24 h25", "yellow h25 h24", "yellow"), ("green h28 h29", "green h29 h28", "green")] {
+        let b = tried(p.model.replace(right, turned), code)
+        assert said_about(b) == "The $color light is in backwards. Current only goes in at its longer leg, so turn it around."
+    }
+}
+
+priv const KNOB_LEFT: str = "wire black gnd a20\n"
+priv const KNOB_RIGHT: str = "wire red 3v3 a24\n"
+priv const MEASURES: str = "void setup() { Serial.begin(115200); }\nvoid loop() { Serial.println(analogRead(3)); delay(20); }"
+
+test "a knob that is only half wired says which leg is missing" {
+    let knob = "knob c20 c24\nwire yellow pin3 a22\n"
+    assert said_about(tried("$knob$KNOB_LEFT$KNOB_RIGHT", MEASURES)) == ""
+    assert said_about(tried("$knob$KNOB_LEFT", MEASURES)) == "The knob's right leg isn't connected to anything yet."
+    assert said_about(tried("$knob$KNOB_RIGHT", MEASURES)) == "The knob's left leg isn't connected to anything yet."
+    // In the way of a light's current it needs no third leg, whether a pin or the board's supply lights it.
+    for (from, code) in [("pin4", "void setup() { pinMode(4, OUTPUT); digitalWrite(4, HIGH); }\nvoid loop() { }"), ("3v3", "void setup() { }\nvoid loop() { }")] {
+        let b = tried("knob c19 c23\nwire red $from a19\nresistor 330 a21 a26\nlight red e26 e27\nwire black gnd a27", code)
+        assert said_about(b) == "" && b.ui.lamps[0].level > 0.0
+    }
+}
+
+priv const BUTTON: str = "button e20 f22\nwire yellow pin5 a20\nwire black gnd a22\n"
+
+test "a program that forgot pinMode is told the line to write, and no other one is" {
+    let reads = "void loop() { Serial.println(digitalRead(5)); delay(20); }"
+    let forgot = said_about(tried(BUTTON, "void setup() { Serial.begin(115200); }\n$reads"))
+    assert forgot == "The button is on pin 5, but the program hasn't made that pin an input yet. Write pinMode(5, INPUT_PULLUP) in setup."
+    assert said_about(tried(BUTTON, "void setup() { Serial.begin(115200); pinMode(6, INPUT_PULLUP); }\n$reads")).contains("It has done that with pin 6.")
+    assert said_about(tried(BUTTON.replace("black gnd", "red 3v3"), "void setup() { Serial.begin(115200); }\n$reads")).contains("Write pinMode(5, INPUT_PULLDOWN) in setup.")
+    // Once it is there, it works.
+    assert said_about(tried(BUTTON, "void setup() { Serial.begin(115200); pinMode(5, INPUT_PULLUP); }\n$reads")) == ""
+    // The same mistake with a light: without pinMode, digitalWrite does nothing to the pin.
+    let dark = tried(circuit.BLINK, "void setup() { }\nvoid loop() { digitalWrite(4, HIGH); delay(20); }")
+    assert dark.ui.lamps[0].level == 0.0f32
+    assert said_about(dark) == "The red light is connected to pin 4, but the program hasn't made that pin an output yet. Write pinMode(4, OUTPUT) in setup."
+    let lit = tried(circuit.BLINK, "void setup() { pinMode(4, OUTPUT); }\nvoid loop() { digitalWrite(4, HIGH); delay(20); }")
+    assert lit.ui.lamps[0].level == 1.0f32 && said_about(lit) == ""
+}
+
+test "too much current from the board is put down to what really lets it through" {
+    let quiet = "void setup() { }\nvoid loop() { }"
+    assert said_about(tried("wire red 3v3 a20\nwire black gnd b20", quiet)).starts_with("3.3 volts are joined straight to ground.")
+    assert said_about(tried("wire red 5v a20\nwire black gnd b20", quiet)).starts_with("5 volts are joined straight to ground.")
+    let joined = said_about(tried("wire red 5v 3v3", quiet))
+    assert joined.starts_with("5 volts are joined straight to 3.3 volts.") && !joined.contains("ground")
+    // Each of these takes (5 - 1.75) / 12 amperes, so two of them take more than the half ampere of a USB socket.
+    let lights = "light red e20 e21\nlight red e25 e26\nwire red 5v a20\nwire red b20 a25\nwire black gnd a21\nwire black b21 a26"
+    let b = tried(lights, quiet)
+    assert !said_about(b).contains("straight") && said_about(b).contains("holds back too little") && said_about(b).contains("light without a resistor")
+    // One alone takes 0.27 amperes. The board can give that, and the light can't take it.
+    assert said_about(tried("light red e20 e21\nwire red 5v a20\nwire black gnd a21", quiet)).contains("Put a resistor in its way")
+    assert said_about(tried("light red e26 e27\nresistor 330 c21 c26\nwire red 5v a21\nwire black gnd a27", quiet)) == ""
+    // A button joins them only while it is down.
+    let held = tried("button e20 f22\nwire red 3v3 a20\nwire black gnd a22", quiet)
+    assert said_about(held) == ""
+    let _ = held.layout.set(1, 1.0)
+    rewire(mut held)
+    assert said_about(held).contains("holds back too little") && said_about(held).contains("button")
+}
+
+test "four blinks a second are fast enough, and three are not, however they fall into the frames" {
+    for (on, off, fast) in [(125u64, 125u64, true), (50u64, 200u64, true), (200u64, 50u64, true), (100u64, 100u64, true), (150u64, 150u64, false), (50u64, 280u64, false), (500u64, 500u64, false)] {
+        for wait in [0u64, 5u64, 11u64] {
+            let b = wired_bench()
+            b.ui.code = view.Draft.of("void setup() { pinMode(4, OUTPUT); delay($wait); }\nvoid loop() { digitalWrite(4, HIGH); delay($on); digitalWrite(4, LOW); delay($off); }")
+            assert app.build(mut b, 0)
+            let done = false
+            // The window looks after every frame.
+            for i in 0..200u64 { play(mut b, i * 16u64, (i + 1u64) * 16u64); done = done || b.seen.did(.BlinksFast) }
+            assert done == fast
+        }
+    }
+}
+
+test "a button can play a note for as long as it is held, and the melody's first note can be in loop" {
+    let parts = "button e26 f28\nwire blue pin5 a26\nwire black j17 j28\nbuzzer e21 e24\nwire yellow pin6 a21\nwire black gnd a24"
+    let b = tried(parts, "void setup() { pinMode(5, INPUT_PULLUP); }\nvoid loop() { if (digitalRead(5) == LOW) tone(6, 440); else noTone(6); }", 200)
+    let at: u64 = 200
+    for _again in 0..2u64 {
+        assert b.ear.tone() == 0u32
+        let _ = b.layout.set(1, 1.0)
+        rewire(mut b)
+        play(mut b, at, at + 200u64)
+        assert b.ear.tone() >= 438u32 && b.ear.tone() <= 442u32
+        let _ = b.layout.set(1, 0.0)
+        rewire(mut b)
+        play(mut b, at + 200u64, at + 400u64)
+        at += 400u64
+    }
+    assert b.seen.did(.Sounds)
+    assert tried("buzzer e22 e25\nwire yellow pin6 a22\nwire black gnd a25", "void setup() { }\nvoid loop() { tone(6, 262); }", 300).seen.did(.Sounds)
+}

@@ -53,15 +53,18 @@ test "nothing is under the pointer beside the breadboard" {
     let all = places(built(circuit.BLINK))
     assert place_under(all, first_view(), W, H, 4.0, 4.0) is .None
     assert place_under(all, first_view(), W, H, W - 4.0, H - 4.0) is .None
-    assert hole_under(first_view(), W, H, 4.0, 4.0) is .None
+    assert hole_seen(first_view(), 4.0, 4.0) is .None
 }
+
+/// The hole that the window finds under a point: first the spot on the breadboard, and then the hole nearest to it.
+priv fn hole_seen(c: solid.Camera, x: f32, y: f32) -> Option<circuit.Hole> { if spot_under(c, W, H, x, y) is .Some((sx, sy)) { circuit.hole_near(sx, sy) } else { .None } }
 
 test "every hole is found where it is seen" {
     for c in [first_view(), building_view()] {
         for strip in 0..circuit.STRIPS {
             for h in circuit.holes_of(strip) {
                 let .Some((x, y, _)) = c.shows(W, H, hole_at(h)) else { assert false; return }
-                assert hole_under(c, W, H, x, y) == .Some(h)
+                assert hole_seen(c, x, y) == .Some(h)
             }
         }
     }

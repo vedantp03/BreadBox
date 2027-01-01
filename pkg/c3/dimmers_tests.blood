@@ -99,6 +99,35 @@ test "a timer that is held at zero doesn't count" {
     assert chip.hardware.pins.high_time(4, chip.hardware.now) == chip.hardware.now
 }
 
+test "a timer that is set again while it counts goes on from where it is" {
+    let chip = with_timer(0u32)?
+    dim(mut chip.hardware, 0u32, 0u32, 0u32, 128u32, 4u32)
+    // Ten times in each round, which is on for its first half.
+    for i in 1u64..=1_000u64 {
+        let _ = chip.run(i * MILLISECOND / 10u64)
+        poke(mut chip.hardware, timer_at(0u32), 0x200_0000u32 | EIGHT_BITS_1000_HZ)
+    }
+    assert close_to(chip.hardware.pins.high_time(4, chip.hardware.now), 50u64 * MILLISECOND, MILLISECOND / 4u64)
+    // A quarter into a round, it is set to count half as fast. The other quarter of being on then takes twice as long.
+    let _ = chip.run(200u64 * MILLISECOND + MILLISECOND / 4u64)
+    poke(mut chip.hardware, timer_at(0u32), 0x200_0000u32 | 2u32 * (EIGHT_BITS_1000_HZ - 8u32) | 8u32)
+    let _ = chip.run(200u64 * MILLISECOND + MILLISECOND * 7u64 / 10u64)
+    assert chip.hardware.pins.is_high(4)
+    let _ = chip.run(200u64 * MILLISECOND + MILLISECOND * 8u64 / 10u64)
+    assert !chip.hardware.pins.is_high(4)
+    // Right after the start, a quarter of a round becomes a quarter of one that is six times as long: one and a half of
+    // six milliseconds. It goes off after three of them, which is another one and a half later.
+    let early = with_timer(0u32)?
+    dim(mut early.hardware, 0u32, 0u32, 0u32, 128u32, 4u32)
+    let _ = early.run(0)
+    let _ = early.run(MILLISECOND / 4u64)
+    poke(mut early.hardware, timer_at(0u32), 0x200_0000u32 | 6u32 * (EIGHT_BITS_1000_HZ - 8u32) | 8u32)
+    let _ = early.run(MILLISECOND * 17u64 / 10u64)
+    assert early.hardware.pins.is_high(4)
+    let _ = early.run(MILLISECOND * 18u64 / 10u64)
+    assert !early.hardware.pins.is_high(4)
+}
+
 test "a dimmer's switching isn't handed out, and what the program does is" {
     let chip = with_timer(0u32)?
     dim(mut chip.hardware, 0u32, 0u32, 0u32, 128u32, 4u32)

@@ -246,6 +246,8 @@ priv fn read_register(mut h: Hardware, address: u32) -> u32 {
 priv fn write_register(mut h: Hardware, address: u32, value: u32, written: u32) {
     let whole = value | (held(h, address) ?? 0u32) & (written ^ 0xFFFF_FFFFu32)
     let offset = address & 0xFFFu32
+    let dims = address & 0xFFFF_F000u32 == 0x6001_9000u32 || address & 0xFFFF_F000u32 == 0x600C_0000u32
+    let before: Option<Setting> = if dims { .Some(setting(h.dimmers)) } else { .None }
     let done = match address & 0xFFFF_F000u32 {
         0x6000_0000 => write_serial(mut h.serial, offset, whole, h.now)
         0x6000_4000 => write_pins(mut h.pins, offset, whole, h.now)
@@ -266,7 +268,7 @@ priv fn write_register(mut h: Hardware, address: u32, value: u32, written: u32) 
         }
         _ => false
     }
-    if address & 0xFFFF_F000u32 == 0x6001_9000u32 || address & 0xFFFF_F000u32 == 0x600C_0000u32 {
+    if before is .Some(was) && was != setting(h.dimmers) {
         switch_dimmers(mut h, h.now)
         h.pins.stirred = true
     }

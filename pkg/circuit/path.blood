@@ -5,21 +5,23 @@ namespace circuit
 @derive(Copy)
 struct Step { part: u64, from: u64, to: u64 }
 
-/// The ways through a part, from strip to strip. Every button counts as held down.
-priv fn ways(p: Part) -> Vec<(u64, u64)> {
+/// The ways that current can take through a part, from strip to strip. Every button counts as held down. Nothing flows
+/// out of ground, or back into what gives 3.3 or 5 volts.
+priv fn ways(p: Part, reached: Vec<Reached>) -> Vec<(u64, u64)> {
     let legs = [h.strip() for h in p.legs()]
-    match p.kind {
+    let all: Vec<(u64, u64)> = match p.kind {
         // Only in at the longer leg.
         .Light { .. } => [(legs[0], legs[1])]
         .Button => [(legs[0], legs[1]), (legs[1], legs[0]), (legs[0], legs[2]), (legs[2], legs[0]), (legs[1], legs[3]), (legs[3], legs[1])]
         .Knob => [(legs[0], legs[1]), (legs[1], legs[0]), (legs[1], legs[2]), (legs[2], legs[1])]
         _ => [(legs[0], legs[1]), (legs[1], legs[0])]
     }
+    [(a, b) for (a, b) in all if reached[a].net == reached[b].net || !reached[a].ground && !reached[b].volts3 && !reached[b].volts5]
 }
 
 /// The parts on the shortest way between strips, from one in `from` to one in `to`, leaving out `except`. `.None` if
 /// there is no way.
-fn Layout.way_between(l: Layout, from: Vec<u64>, to: Vec<u64>, except: u64) -> Option<(u64, Vec<u64>, u64)> {
+fn Layout.way_between(l: Layout, reached: Vec<Reached>, from: Vec<u64>, to: Vec<u64>, except: u64) -> Option<(u64, Vec<u64>, u64)> {
     let came: Vec<Option<Step>> = Vec.filled(STRIPS, Option<Step>.None)
     let seen: Vec<bool> = Vec.filled(STRIPS, false)
     let queue = from.clone()
@@ -36,7 +38,7 @@ fn Layout.way_between(l: Layout, from: Vec<u64>, to: Vec<u64>, except: u64) -> O
         }
         for p in l.parts {
             if p.id == except { continue }
-            for (a, b) in ways(p) { if a == at && !seen[b] { seen[b] = true; came[b] = .Some(Step { part: p.id, from: a, to: b }); queue.push(b) } }
+            for (a, b) in ways(p, reached) { if a == at && !seen[b] { seen[b] = true; came[b] = .Some(Step { part: p.id, from: a, to: b }); queue.push(b) } }
         }
     }
     .None
@@ -52,20 +54,25 @@ priv fn pin_on(strip: u64) -> Hole {
     pin_hole(true, 0)
 }
 
-/// The way through part `id`, from a pin or from 3.3 volts to ground. A pin that is low can also be where it ends.
+/// The way through part `id`, from a pin or from 3.3 or 5 volts to ground. A pin that is low can also be where it ends.
 /// `.None` if there isn't a way yet.
 pub fn Layout.loop_through(l: Layout, id: u64) -> Option<Loop> {
     let .Some(i) = l.find(id) else { return .None }
-    l.loop_of(l.parts[i])
+    l.loop_of(l.parts[i], l.reached(), ALL_PINS)
 }
 
-fn Layout.loop_of(l: Layout, part: Part) -> Option<Loop> {
-    let from = strips_of { p => p is .Io { .. } | .Volts3 }
-    for to in [strips_of { p => p is .Ground }, strips_of { p => p is .Io { .. } }] {
+const ALL_PINS: u32 = 0x3F_FFFF
+
+/// The same for a part that may not be there. Of the pins that a program can switch, only those in `pins` count.
+fn Layout.loop_of(l: Layout, part: Part, reached: Vec<Reached>, pins: u32) -> Option<Loop> {
+    let switched = strips_of { p => p is .Io { number } && pins & bit(number) != 0u32 }
+    let from = strips_of { p => p is .Volts3 | .Volts5 }
+    for s in switched { from.push(s) }
+    for to in [strips_of { p => p is .Ground }, switched] {
         let best: Option<Loop> = .None
-        for (a, b) in ways(part) {
-            let .Some((out, before, _)) = l.way_between(from, [a], part.id) else { continue }
-            let .Some((_, after, back)) = l.way_between([b], [s for s in to if s != out], part.id) else { continue }
+        for (a, b) in ways(part, reached) {
+            let .Some((out, before, _)) = l.way_between(reached, from, [a], part.id) else { continue }
+            let .Some((_, after, back)) = l.way_between(reached, [b], [s for s in to if s != out], part.id) else { continue }
             // Not the same wire there and back.
             if (for p in before { if after.contains(p) { break true } } else { false }) { continue }
             let parts = before.clone()

@@ -87,9 +87,9 @@ pub fn Layout.told(l: Layout, p: Part) -> str {
     "$out${p.setting()}"
 }
 
-/// What kind of thing a strip leads to along wires alone.
+/// What kind of thing a strip leads to along wires alone. `net` is the same for all strips that they join.
 @derive(Eq)
-pub struct Reached { pub ground: bool = false, pub volts3: bool = false, pub volts5: bool = false, pub pins: Vec<u64> = [] }
+pub struct Reached { pub net: u64 = 0, pub ground: bool = false, pub volts3: bool = false, pub volts5: bool = false, pub pins: Vec<u64> = [] }
 
 /// What every strip reaches along wires, without going through any part.
 pub fn Layout.reached(l: Layout) -> Vec<Reached> {
@@ -105,5 +105,5 @@ pub fn Layout.reached(l: Layout) -> Vec<Reached> {
             .Reset => {}
         }
     }
-    std.Vec.from_fn(STRIPS) { s => Reached { ground: all[joined[s]].ground, volts3: all[joined[s]].volts3, volts5: all[joined[s]].volts5, pins: all[joined[s]].pins.clone() } }
+    std.Vec.from_fn(STRIPS) { s => Reached { net: joined[s], ground: all[joined[s]].ground, volts3: all[joined[s]].volts3, volts5: all[joined[s]].volts5, pins: all[joined[s]].pins.clone() } }
 }

@@ -49,7 +49,7 @@ priv fn answer_to(id: str) -> str {
         "button" => "bool on = false;\nvoid setup() { pinMode(4, OUTPUT); pinMode(5, INPUT_PULLUP); }\nvoid loop() {\n  if (digitalRead(5) == LOW) {\n    on = !on;\n    digitalWrite(4, on);\n    while (digitalRead(5) == LOW) { delay(5); }\n  }\n  delay(5);\n}"
         "traffic" => "void setup() { pinMode(4, OUTPUT); pinMode(5, OUTPUT); pinMode(6, OUTPUT); }\nvoid loop() {\n  digitalWrite(4, HIGH); delay(400);\n  digitalWrite(5, HIGH); delay(200);\n  digitalWrite(4, LOW); digitalWrite(5, LOW);\n  digitalWrite(6, HIGH); delay(400); digitalWrite(6, LOW);\n  digitalWrite(5, HIGH); delay(200); digitalWrite(5, LOW);\n}"
         "knob" => "void setup() { }\nvoid loop() { analogWrite(4, 255 - analogRead(3) / 16); delay(10); }"
-        "night" => "void setup() { }\nvoid loop() { analogWrite(4, 255 - analogRead(2) / 16); delay(10); }"
+        "night" => "void setup() { }\nvoid loop() { analogWrite(4, 255 - analogRead(3) / 16); delay(10); }"
         _ => "int notes[] = {262, 330, 392, 523};\nvoid setup() { pinMode(9, INPUT_PULLUP); }\nvoid loop() {\n  if (digitalRead(9) == LOW) {\n    for (int i = 0; i < 4; i++) { tone(6, notes[i]); delay(200); }\n    noTone(6);\n  }\n  delay(10);\n}"
     }
 }
@@ -186,6 +186,26 @@ test "the place for the next part is marked until it is there" {
             assert t.lesson().step == step + 1u64
         }
         assert t.lesson().code && t.w.b.ui.dock.marks.is_empty()
+    }
+}
+
+test "the place that is marked is this project's, whichever one was open before" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("")
+        defer t.talk.close()
+        let buzzer: Option<circuit.Kind> = .Some(.Buzzer)
+        t.does(.OpenProject { index: 0 })
+        assert t.w.b.ui.dock.wanted == .Some(.Light { color: .Red })
+        // Both begin with an empty breadboard.
+        t.does(.CloseProject)
+        t.does(.OpenProject { index: 5 })
+        t.does(.ShowStep)
+        assert t.w.b.ui.dock.wanted == buzzer && t.w.b.ui.dock.marks.len() == 2u64
+        // A click on the marks does what the step says.
+        t.does(.Take { kind: .Buzzer })
+        let m = t.w.b.ui.dock.marks[0].clone()
+        t.tap_at((m.x, m.y))
+        assert t.lesson().step == 1u64 && t.has().starts_with("buzzer")
     }
 }
 

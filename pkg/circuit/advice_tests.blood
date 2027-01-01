@@ -33,10 +33,10 @@ test "a light says what is wrong with it" {
         ("light red e26 e27\nresistor 330 c21 c26\nwire black gnd a27", "from a pin to the red light's longer leg")
         ("light red e26 e27\nwire yellow pin4 a26\nwire black gnd a27", "Put a resistor in its way")
         ("$BLINK\nwire red b26 b27", "goes around it")
-        (BLINK.replace("a7 a21", "pin5 a21"), "connected to pin 5, but the program doesn't switch that pin. It switches pin 4.")
+        (BLINK.replace("a7 a21", "pin5 a21"), "connected to pin 5, but the program hasn't made that pin an output yet. It has done that with pin 4. Write pinMode(5, OUTPUT)")
     ] { assert told(text, DRIVES_4).contains(words) }
     // Before the program has had time to begin, its pins aren't held against it.
-    assert told(BLINK, Watch {}) == "" && told(BLINK, Watch { settled: true }).contains("doesn't switch any pin yet")
+    assert told(BLINK, Watch {}) == "" && told(BLINK, Watch { settled: true }).contains("hasn't made that pin an output yet. Write pinMode(4, OUTPUT)")
 }
 
 test "a button says what is wrong with it" {
@@ -44,7 +44,7 @@ test "a button says what is wrong with it" {
         ("button e20 f22", Watch {}, "left side of the button isn't connected")
         ("button e20 f22\nwire yellow pin5 a20", Watch {}, "right side of the button isn't connected")
         ("$BUTTON\nwire white b20 b22", Watch {}, "pressing it changes nothing")
-        (BUTTON, Watch { settled: true, read: 64 }, "doesn't read that pin. It reads pin 6.")
+        (BUTTON, Watch { settled: true, read: 64 }, "hasn't made that pin an input yet. It has done that with pin 6. Write pinMode(5, INPUT_PULLUP)")
         (BUTTON, Watch { settled: true, driven: 32 }, "as an output")
         (BUTTON, Watch { settled: true, read: 32, loose: 32 }, "INPUT_PULLUP")
         (BUTTON.replace("black gnd", "red 3v3"), Watch { settled: true, read: 32, loose: 32 }, "INPUT_PULLDOWN")
@@ -75,6 +75,21 @@ test "what could hurt a real board comes first" {
     w.rewired()
     assert told(BLINK, w) == ""
     assert told("wire red 5v a20\nwire red pin4 b20", Watch {}).contains("too much for pin 4")
+}
+
+test "the current's way never goes on through ground, or into the board's supply" {
+    // Two lights that share the blue line at the back, and then the second one the wrong way around.
+    let two = "light red h20 h21\nlight green h24 h25\nresistor 330 d20 g20\nresistor 330 d24 g24\nwire black j17 back-17\nwire black back-21 j21\nwire black back-25 j25\nwire red pin4 a20\nwire green pin5 a24\n"
+    let both = Watch { settled: true, driven: 48 }
+    assert told(two, both) == "" && built(two).loop_through(2) is .Some(_)
+    let turned = two.replace("h24 h25", "h25 h24")
+    assert told(turned, both).contains("The green light is in backwards") && built(turned).loop_through(2) is .None
+    let .Some(way) = built(turned).loop_through(1) else { assert false; return }
+    assert io_at(way.out) == .Some(4u64) && io_at(way.back) is .None
+    // The same with 3.3 volts on the line: current goes from there into pins that are low.
+    let high = two.replace("wire black j17 back-17", "wire red 3v3 back-17").replace("h20 h21", "h21 h20").replace("h24 h25", "h25 h24")
+    assert told(high, both) == ""
+    assert told(high.replace("green h25 h24", "green h24 h25"), both).contains("The green light is in backwards")
 }
 
 test "the current's way goes through every part of the loop" {

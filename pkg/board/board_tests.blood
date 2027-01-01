@@ -181,6 +181,8 @@ test "wires pass over each other, and not through each other" {
         "wire yellow pin4 a21\nwire black a17 a27"
         // Three lights with one ground, and a knob among them.
         "wire black j17 back-17\nwire black back-21 j21\nwire black back-25 j25\nwire black back-29 j29\nwire red pin4 a20\nwire yellow pin5 a24\nwire green pin6 a28\nwire white pin3 j23"
+        // A light, and a sensor at pin 3 with its partner.
+        "wire yellow pin4 a21\nwire black gnd a27\nwire red 3v3 j20\nwire green pin3 j21\nwire black j17 j26"
         "wire red a19 a29\nwire blue b19 b29\nwire green a20 b28\nwire white c19 a30"
     ] {
         let ways = wire_ways(built(text), .None)

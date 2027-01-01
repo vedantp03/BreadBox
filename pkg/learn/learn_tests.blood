@@ -21,6 +21,17 @@ test "every finished circuit can be plugged in, and has nothing wrong with it" {
     assert ids.len() == 6u64
 }
 
+test "no project uses a pin that decides how the chip starts" {
+    // Espressif's datasheet calls them strapping pins: 2, 8 and 9.
+    for p in projects() {
+        let l = laid(p.model)
+        let reached = l.reached()
+        let used: Vec<u64> = []
+        for part in l.parts { if part.kind.is_wire() { for h in part.legs() { for n in reached[h.strip()].pins { used.push(n) } } } }
+        assert !used.is_empty() && !used.any { n => n == 2u64 || n == 8u64 || n == 9u64 }
+    }
+}
+
 test "without anything plugged in, nothing is done" {
     for p in projects() {
         let now = p.progress(circuit.Layout {}, Seen {})
@@ -101,7 +112,7 @@ test "a button, a knob, a sensor and a buzzer work either way round" {
     for (i, step, text) in [
         (1u64, 3u64, "light red e26 e27\nresistor 330 c21 c26\nwire yellow pin4 a21\nwire black gnd a27\nbutton e22 f24\nwire blue pin5 a24\nwire black j17 j22")
         (3u64, 3u64, "knob h21 h25\nwire black j17 j25\nwire red 3v3 j21")
-        (4u64, 3u64, "sensor h20 h21\nwire red 3v3 j21\nwire green pin2 j20")
+        (4u64, 3u64, "sensor h20 h21\nwire red 3v3 j21\nwire green pin3 j20")
         (5u64, 1u64, "buzzer e22 e25\nwire yellow pin6 a25\nwire black gnd a22")
     ] { assert projects()[i].progress(laid(text), Seen {}).done[step] }
     // But not with both wires on the same side.
@@ -132,7 +143,9 @@ test "blinking is going on and off again, more than once" {
     assert !story([(DARK, 10.0), (LIT, 500.0), (DARK, 500.0)]).did(.Blinks)
     let slow = story([(LIT, 500.0), (DARK, 500.0), (LIT, 500.0), (DARK, 500.0), (LIT, 100.0)])
     assert slow.did(.Blinks) && !slow.did(.BlinksFast)
-    assert story([(LIT, 125.0), (DARK, 125.0), (LIT, 125.0), (DARK, 125.0), (LIT, 20.0)]).did(.BlinksFast)
+    for (on, off, fast) in [(125.0f32, 125.0f32, true), (50.0f32, 200.0f32, true), (150.0f32, 150.0f32, false), (50.0f32, 280.0f32, false)] {
+        assert story([(LIT, on), (DARK, off), (LIT, on), (DARK, off), (LIT, 20.0)]).did(.BlinksFast) == fast
+    }
 }
 
 test "a light that follows a button is not one that is always on, or that each press switches" {

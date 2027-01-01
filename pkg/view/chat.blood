@@ -120,29 +120,28 @@ priv fn message(mut v: ui.View<Msg>, s: State, i: u64, b: Block) {
 priv const MADE_H: f32 = 54.0
 priv const MADE_GAP: f32 = 10.0
 
-/// The program that came with an answer: what it is called, how it is doing, and a way to run it again.
+/// The program or the circuit that came with an answer: what it is called, how it is doing, and a way to run a program
+/// again.
 priv fn program_box(mut v: ui.View<Msg>, made: Made, message: u64, runs: bool) {
     let style = v.style(ui.Style { bg: .Some(ink(C_STAGE)), radius: 10.0, border_w: 1.0, border: .Some(ink(C_LINE)) })
     let title = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, C_TEXT)
     let (about, colour) = match made.stage {
-        .Writing => ("Writing the program", C_FAINT)
+        .Writing => (if made.circuit { "Working out the wiring" } else { "Writing the program" }, C_FAINT)
         .Mending => ("Putting a mistake right", C_FAINT)
-        .Broken => ("This one can't be built", C_WARN)
+        .Broken => (if made.circuit { "This one can't be plugged in" } else { "This one can't be built" }, C_WARN)
         .CutOff => ("Stopped before it was done", C_FAINT)
-        .Wiring => ("Working out the wiring", C_FAINT)
-        .Plugged => ("Plugged in", C_GOOD)
-        .Ready => if runs { ("Running on the board", C_GOOD) } else { ("Not running any more", C_FAINT) }
+        .Ready => if made.circuit { ("Plugged in", C_GOOD) } else if runs { ("Running on the board", C_GOOD) } else { ("Not running any more", C_FAINT) }
     }
     let text = type_style(mut v, 12.0, ui.FACE_REGULAR, colour)
-    let wires = made.stage is .Wiring | .Plugged
     v.row("made", ui.Box { w: .Fill, h: .Fixed(MADE_H), pad: ui.Insets { left: 12.0, right: 10.0 }, gap: 11.0, align: .Center, style }) { mut v =>
         v.row("mark", ui.Box { w: .Fixed(20.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            if made.stage is .Writing | .Mending | .Wiring { ui.kit.spinner(mut v, "spinner", 14.0, ink(C_POINT)) } else { symbol(mut v, if wires { "point.topleft.down.to.point.bottomright.curvepath" } else { "cpu" }, if wires { 13.0 } else { 15.0 }, colour) }
+            if made.stage is .Writing | .Mending { ui.kit.spinner(mut v, "spinner", 14.0, ink(C_POINT)) } else { symbol(mut v, if made.circuit { "point.topleft.down.to.point.bottomright.curvepath" } else { "cpu" }, if made.circuit { 13.0 } else { 15.0 }, colour) }
         }
         v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-            v.text_box("title", if !made.name.is_empty() { made.name } else if wires { "New circuit" } else { "New program" }, .Fill, .Fixed(18.0), title)
+            v.text_box("title", if !made.name.is_empty() { made.name } else if made.circuit { "New circuit" } else { "New program" }, .Fill, .Fixed(18.0), title)
             v.text_box("about", about, .Fill, .Fixed(16.0), text)
         }
+        if made.circuit { return }
         if made.stage is .Ready && !runs { link_button(mut v, "again", "Run again", true, .RunMade { message }) }
         if made.stage is .Broken && !made.code.is_empty() || made.stage is .Ready && runs { link_button(mut v, "show", "See the code", true, .Open { tab: .Code }) }
     }

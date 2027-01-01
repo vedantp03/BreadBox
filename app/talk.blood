@@ -158,7 +158,10 @@ priv fn Talk.try_out(mut t: Talk, mut b: Bench, now_ns: u64) -> News needs { std
     }
     // Close to a part, the rest may be out of sight.
     t.back = !t.left && bad_program is .None && (news.circuit is .Some(_) || t.program is .Some(_))
-    let .Some(code) = t.program else { set_stage(mut b.ui, if news.circuit is .Some(_) { .Plugged } else { .Broken }); return news }
+    let .Some(code) = t.program else {
+        if news.circuit is .Some(_) { b.ui.talk[b.ui.talk.len() - 1u64].made = .Some(view.Made { circuit: true, stage: .Ready }) } else { set_stage(mut b.ui, .Broken) }
+        return news
+    }
     // What the person had is one undo away.
     b.ui.code.put(code)
     news.program = true
@@ -172,13 +175,13 @@ priv fn Talk.try_out(mut t: Talk, mut b: Bench, now_ns: u64) -> News needs { std
 priv fn set_stage(mut s: view.State, stage: view.Stage) {
     if s.talk.is_empty() { return }
     let last = s.talk.len() - 1u64
-    if s.talk[last].made is .Some(made) { s.talk[last].made = .Some(view.Made { name: made.name.clone(), code: made.code.clone(), stage }) }
+    if s.talk[last].made is .Some(made) { s.talk[last].made = .Some(view.Made { circuit: made.circuit, name: made.name.clone(), code: made.code.clone(), stage }) }
 }
 
 /// What isn't whole when the answer ends never will be.
 priv fn Talk.give_up(mut t: Talk, mut s: view.State) {
     if s.talk.is_empty() { return }
-    if s.talk[s.talk.len() - 1u64].made is .Some(made) && made.stage is .Writing | .Mending | .Wiring { set_stage(mut s, .CutOff) }
+    if s.talk[s.talk.len() - 1u64].made is .Some(made) && made.stage is .Writing | .Mending { set_stage(mut s, .CutOff) }
 }
 
 /// Puts the answer so far on screen, and the places it points at on the tour.
@@ -198,16 +201,16 @@ priv fn Talk.write_down(mut t: Talk, mut s: view.State, places: Vec<board.Place>
         }
         pieces.push(view.Piece { text: p.text.clone(), place })
     }
-    let mends = t.repairs > 0u64
+    let last = s.talk.len() - 1u64
+    let stage: view.Stage = if t.repairs > 0u64 { .Mending } else { .Writing }
     let made: Option<view.Made> = match answer.program {
-        .Whole { text } => .Some(view.Made { name: name_of(text), code: text.clone(), stage: if mends { .Mending } else { .Writing } })
-        .Started => .Some(view.Made { stage: if mends { .Mending } else { .Writing } })
-        .None => if mends { .Some(view.Made { stage: .Mending }) } else if !(answer.circuit is .None) { .Some(view.Made { stage: .Wiring }) } else { .None }
+        .Whole { text } => .Some(view.Made { name: name_of(text), code: text.clone(), stage })
+        .Started => .Some(view.Made { stage })
+        .None => if stage is .Mending { .Some(view.Made { circuit: s.talk[last].made is .Some(m) && m.circuit, stage }) } else if !(answer.circuit is .None) { .Some(view.Made { circuit: true, stage }) } else { .None }
     }
     // While something is put right, what was right already keeps its name.
     if made is .Some(m) && m.code.is_empty() && t.program is .Some(code) { made = .Some(view.Made { name: name_of(code), code: code.clone(), stage: m.stage }) }
     let said = view.Said { who: .Guide, pieces, made }
-    let last = s.talk.len() - 1u64
     if s.talk[last].who is .Guide { s.talk[last] = said } else { s.talk.push(said) }
     let whole = answer.program is .Whole { .. } || answer.circuit is .Whole { .. }
     if finished && !whole { t.give_up(mut s) }

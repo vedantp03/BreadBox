@@ -46,9 +46,6 @@ pub fn spot_under(c: solid.Camera, w: f32, h: f32, x: f32, y: f32) -> Option<(f3
     .Some((solid.x_of(at), solid.y_of(at)))
 }
 
-/// The hole nearest to it.
-pub fn hole_under(c: solid.Camera, w: f32, h: f32, x: f32, y: f32) -> Option<circuit.Hole> { if spot_under(c, w, h, x, y) is .Some((sx, sy)) { circuit.hole_near(sx, sy) } else { .None } }
-
 /// Where a hole is.
 pub fn hole_at(h: circuit.Hole) -> simd<f32, 4> {
     let (x, y) = h.middle()

@@ -14,7 +14,7 @@ struct Lesson {
     showing: bool = false
     priv so_far: u64 = 0
     priv own: Option<Desk> = .None
-    /// The step that is next, and the part that it needs, for the layout that was looked at last.
+    /// The step that is next, and the part that it needs, for the project and the layout that were looked at last.
     at: u64 = 0
     next: Option<circuit.Part> = .None
     priv looked_at: str = "?"
@@ -99,7 +99,7 @@ fn Workshop.follow_lesson(mut w: Workshop) needs { std.sys.Fs } {
         shown.showing = w.lesson.showing
     }
     // Looking for a place takes longer than a frame has, so it is only done after a change.
-    let layout = "${now.at} ${w.b.layout.text()}"
+    let layout = "${p.id} ${now.at} ${w.b.layout.text()}"
     if layout != w.lesson.looked_at {
         w.lesson.looked_at = layout
         w.lesson.next = if finished { .None } else { p.next_part(now.at, w.b.layout) }

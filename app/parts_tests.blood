@@ -106,6 +106,30 @@ test "tones with an end are played one after the other" {
     assert printed(mut chip) == "on" && goes_on(mut chip, 203, 300) == 0u64
 }
 
+test "a tone that is asked for over and over goes on as if it was asked for once" {
+    let chip = chip_among("", "void setup() { }\nvoid loop() { tone(5, 440); }")?
+    let heard = goes_on(mut chip, 50, 1050)
+    assert heard >= 438u64 && heard <= 442u64
+}
+
+test "another note on the same pin begins at once, and a note can begin again after noTone" {
+    let chip = chip_among("", "void setup() { }\nvoid loop() { unsigned now = millis(); if (now < 100) tone(5, 500); else if (now < 200) tone(5, 2000); else if (now < 300) noTone(5); else tone(5, 1000); }")?
+    for (from, until, least, most) in [(1u64, 99u64, 48u64, 50u64), (101u64, 199u64, 194u64, 198u64), (201u64, 299u64, 0u64, 0u64), (301u64, 399u64, 96u64, 99u64)] {
+        let heard = goes_on(mut chip, from, until)
+        assert heard >= least && heard <= most
+    }
+}
+
+test "a tone with an end that is asked for again lasts its whole time again" {
+    // The second one is asked for in the middle of the first, and waits for its end.
+    let chip = chip_among("", "void setup() { tone(5, 1000, 100); delay(50); tone(5, 1000, 100); }\nvoid loop() { }")?
+    assert goes_on(mut chip, 0, 99) >= 97u64
+    assert goes_on(mut chip, 102, 198) >= 94u64 && goes_on(mut chip, 203, 300) == 0u64
+    // A tone that has no end gets one.
+    let chip = chip_among("", "void setup() { tone(5, 1000); delay(50); tone(5, 1000, 100); }\nvoid loop() { }")?
+    assert goes_on(mut chip, 0, 148) >= 146u64 && goes_on(mut chip, 152, 300) == 0u64
+}
+
 test "a tone and a dimmed light don't get in each other's way" {
     let chip = chip_among("", "void setup() { analogWrite(6, 64); tone(5, 440); analogWrite(7, 192); }\nvoid loop() { }")?
     run_until(mut chip, 100)

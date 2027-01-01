@@ -238,32 +238,32 @@ priv fn night_light() -> Project {
     })
     steps.push(Step {
         title: "Connect the sensor"
-        text: "Run a wire from 3V3 to one of its legs, and one from the other leg to pin 2."
+        text: "Run a wire from 3V3 to one of its legs, and one from the other leg to pin 3."
         needs: [.First { piece: 1 }, .Second { piece: 1 }]
     })
     steps.push(Step {
         title: "Give it a partner"
-        text: "A pin measures volts, not resistance. Take a resistor, choose 10,000 ohms, and let it lead from the leg at pin 2 to GND. The two then share the 3.3 volts, and pin 2 gets more of them the brighter it is."
+        text: "A pin measures volts, not resistance. Take a resistor, choose 10,000 ohms, and let it lead from the leg at pin 3 to GND. The two then share the 3.3 volts, and pin 3 gets more of them the brighter it is."
         needs: [.Partner { piece: 1 }, .PartnerGround { piece: 1 }]
     })
     steps.push(Step {
         title: "Measure the light"
-        text: "Print `analogRead(2)` over and over, as with the knob. Press Run, click the sensor, and move its slider from dark to bright. Which number is in the middle?"
-        goal: .Some(.Measures { pin: 2 })
-        code: "// Night light\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(4, OUTPUT);\n}\n\nvoid loop() {\n  Serial.println(analogRead(2));\n  delay(100);\n}\n"
+        text: "Print `analogRead(3)` over and over, as with the knob. Press Run, click the sensor, and move its slider from dark to bright. Which number is in the middle?"
+        goal: .Some(.Measures { pin: 3 })
+        code: "// Night light\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(4, OUTPUT);\n}\n\nvoid loop() {\n  Serial.println(analogRead(3));\n  delay(100);\n}\n"
     })
     steps.push(Step {
         title: "On in the dark"
-        text: "Use `if (analogRead(2) < 2000)` to switch the light on, and `else` to switch it off. Press Run, and make it dark and then bright."
+        text: "Use `if (analogRead(3) < 2000)` to switch the light on, and `else` to switch it off. Press Run, and make it dark and then bright."
         goal: .Some(.Night)
-        code: "// Night light\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(4, OUTPUT);\n}\n\nvoid loop() {\n  int bright = analogRead(2);\n  Serial.println(bright);\n  if (bright < 2000) {\n    digitalWrite(4, HIGH);\n  } else {\n    digitalWrite(4, LOW);\n  }\n  delay(100);\n}\n"
+        code: "// Night light\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(4, OUTPUT);\n}\n\nvoid loop() {\n  int bright = analogRead(3);\n  Serial.println(bright);\n  if (bright < 2000) {\n    digitalWrite(4, HIGH);\n  } else {\n    digitalWrite(4, LOW);\n  }\n  delay(100);\n}\n"
     })
     Project {
         id: "night"
         name: "Night light"
         about: "A light that goes on by itself when it gets dark."
-        pieces: [light_on(4, .None), Piece { what: .Sensor, first: .Volts3, second: .Pin { number: 2 } }]
-        model: "light white e26 e27\nresistor 330 c21 c26\nwire yellow pin4 a21\nwire black gnd a27\nsensor h20 h21\nwire red 3v3 j20\nwire green pin2 j21\nresistor 10000 g21 g26\nwire black j17 j26\n"
+        pieces: [light_on(4, .None), Piece { what: .Sensor, first: .Volts3, second: .Pin { number: 3 } }]
+        model: "light white e26 e27\nresistor 330 c21 c26\nwire yellow pin4 a21\nwire black gnd a27\nsensor h20 h21\nwire red 3v3 j20\nwire green pin3 j21\nresistor 10000 g21 g26\nwire black j17 j26\n"
         steps
         done: "It decides for itself. Street lamps and phone screens do this, and most sensors are read in the same way."
         more: More { text: "Let it fade in: the darker it gets, the brighter the light. `analogWrite` can do that.", goal: .NightSoft }

@@ -18,24 +18,21 @@ pub struct Piece { pub text: str, pub place: str = "" }
 @derive(Copy, Eq)
 pub enum Who { Person, Guide }
 
-/// How far a program that Claude writes has got.
+/// How far a program or a circuit that Claude writes has got.
 @derive(Copy, Eq)
 pub enum Stage {
     Writing
     /// It had a mistake, and Claude is at it again.
     Mending
     Ready
-    /// It can't be built, and Claude has given up on it.
+    /// It can't be built or plugged in, and Claude has given up on it.
     Broken
-    /// The answer was stopped before the program was whole.
+    /// The answer was stopped before it was whole.
     CutOff
-    /// Only the circuit is another one: it is still being written, and it is plugged in.
-    Wiring
-    Plugged
 }
 
-/// A program that came with an answer.
-pub struct Made { pub name: str = "", pub code: str = "", pub stage: Stage = .Writing }
+/// A program that came with an answer, or only a circuit, which has neither a name nor code.
+pub struct Made { pub circuit: bool = false, pub name: str = "", pub code: str = "", pub stage: Stage = .Writing }
 
 pub struct Said { pub who: Who, pub pieces: Vec<Piece>, pub made: Option<Made> = .None }
 
