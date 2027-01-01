@@ -41,6 +41,9 @@ fn Ear.hear(mut e: Ear, volts: f32, ticks: u64) {
     if e.samples.len() > MOST_SAMPLES { e.samples.drop_front(e.samples.len() - MOST_SAMPLES) }
 }
 
+/// Hands over what was heard since the last time.
+fn Ear.take(mut e: Ear) -> Vec<f32> { std.mem.replace(mut e.samples, []) }
+
 /// How many times each second the voltage goes up and down at the moment, or 0 if it is quiet.
 fn Ear.tone(e: Ear) -> u32 {
     let longest = c3.TICKS_PER_SECOND / LOWEST_NOTE

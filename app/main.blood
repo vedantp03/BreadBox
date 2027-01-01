@@ -6,13 +6,15 @@ namespace app
 priv const FRAME_MS: i64 = 16
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks, sound.Output } {
         let args = std.os.args()
         if args.len() > 1u64 {
             std.sys.Stdio.eprintln("usage: app [FILE]")
             return 2u8
         }
-        run(if args.is_empty() { .None } else { .Some(args[0].clone()) })
+        let device = sound.Output.make()
+        defer sound.Output.free(device)
+        provide { sound.Voice.Live(device) } { run(if args.is_empty() { .None } else { .Some(args[0].clone()) }) }
     }
 }
 
@@ -29,13 +31,15 @@ struct Workshop {
     path: Option<str> = .None
     /// Whether time went by, so there may be something new to draw.
     priv frame: bool = true
+    /// Whether the speaker is on. It is switched off a little after the last sound, so time has to go on until then.
+    priv sounding: bool = false
     priv paste: bool = false
 }
 
 /// How many dots the small drawings in the tray have on each side.
 priv const PORTRAIT: u64 = 88
 
-priv fn run(path: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost } {
+priv fn run(path: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, ui.WindowHost, sound.Voice } {
     let w = Workshop { stage: Stage.new(), shelf: Shelf.new(), path: path.clone() }
     let talk = Talk {}
     w.b.ui.has_claude = guide.find_claude() is .Some(_)
@@ -50,7 +54,8 @@ priv fn run(path: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     // A finished file has no text. The example is all there is to begin with then.
     w.shelf.last = if w.b.ui.code.value.is_empty() { sketch.EXAMPLE.clone() } else { w.b.ui.code.value.clone() }
     w.catch_up()
-    while w.turn(mut talk, mut r) {}
+    let speaker = sound.Speaker.new()
+    while w.turn(mut talk, mut r) { w.sounding = speaker.play(w.b.ear.take(), w.b.ui.muted) }
     w.shelf.keep(w.b.ui.code.value)
     talk.close()
     r.close()
@@ -73,7 +78,7 @@ fn Workshop.turn(mut w: Workshop, mut talk: Talk, mut r: ui.app.Runner<ui.app.Ma
         }
     }
     w.frame = false
-    let awake = w.b.ui.run is .Running { .. } || w.stage.busy || w.b.ui.answering || talk.busy()
+    let awake = w.b.ui.run is .Running { .. } || w.stage.busy || w.b.ui.answering || talk.busy() || w.sounding
     let open = r.next(
         mut w,
         { _, mut sh =>
@@ -176,6 +181,7 @@ fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.
         .Pause => app.pause(mut w.b)
         .Resume => app.resume(mut w.b, std.perf.now_ns())
         .Restart => w.restart()
+        .Mute => w.b.ui.muted = !w.b.ui.muted
         .Grab { x, y } => {
             w.stage.grab()
             let under = w.under(x, y)

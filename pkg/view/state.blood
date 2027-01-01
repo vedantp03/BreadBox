@@ -73,6 +73,9 @@ pub struct State {
     pub problem: str = ""
     /// The drawing of the workbench, once there is one. It fills the stage.
     pub scene: Option<ui.ImageId> = .None
+    /// Whether a buzzer is plugged in, and whether the person wants to hear none of it.
+    pub has_buzzer: bool = false
+    pub muted: bool = false
     /// Whether the workbench was turned or zoomed, so there is a first view to go back to.
     pub moved: bool = false
     /// The place that is marked, and its name for pointing, or "".
@@ -101,6 +104,8 @@ pub enum Msg {
     Pause
     Resume
     Restart
+    /// Switch the sound off, or on again.
+    Mute
     /// The pointer took hold of the workbench at `(x, y)` on the stage, and has moved this far since.
     Grab { x: f32, y: f32 }
     Turn { x: f32, y: f32, dx: f32, dy: f32 }

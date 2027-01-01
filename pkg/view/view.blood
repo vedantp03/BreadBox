@@ -90,7 +90,18 @@ priv fn bottom_bar(mut v: ui.View<Msg>, s: State) {
     v.row("bottom", ui.Box { w: .Fill, h: .Fixed(BAR_H), pad: ui.Insets.xy(20.0, 0.0), gap: 12.0, align: .Center, style: bar }) { mut v =>
         v.text_box("status", status(s), .Fill, .Hug, text)
         if s.moved { quiet_button(mut v, "home", "Reset view", .Home) }
+        if s.has_buzzer { sound_button(mut v, s.muted) }
         v.text_box("clock", "${seconds(s.tenths)} s", .Fixed(90.0), .Fixed(18.0), clock)
+    }
+}
+
+/// Switches the sound of the buzzers off and on.
+priv fn sound_button(mut v: ui.View<Msg>, muted: bool) {
+    let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(ink(C_HOVER)), pressed_bg: .Some(ink(C_PRESS)), focus_for: v.scope_id().child("sound") })
+    v.row("sound", ui.Box { w: .Fixed(30.0), h: .Fixed(26.0), align: .Center, justify: .Center, style }) { mut v =>
+        v.on_click(.Mute)
+        v.describe(0, if muted { "Turn the sound on" } else { "Turn the sound off" })
+        symbol(mut v, if muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, 12.0, if muted { C_FAINT } else { C_MUTED })
     }
 }
 

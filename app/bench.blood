@@ -99,6 +99,7 @@ fn start(mut b: Bench, program: [u8], now_ns: u64) {
 /// Connects the chip to what is plugged in now.
 fn rewire(mut b: Bench) {
     b.ui.lamps = [view.Lamp { name: b.layout.parts[i].kind.name() } for i in b.layout.lights()]
+    b.ui.has_buzzer = b.has_buzzer()
     let around = circuit.Circuit.of(b.layout)
     b.watch.rewired()
     if std.mem.take(mut b.chip) is .Some(taken) {

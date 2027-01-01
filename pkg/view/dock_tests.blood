@@ -196,3 +196,17 @@ test "what is wrong with the marked part is said instead of what it is for" {
         assert w.a11y.speak(picked).contains("backwards") == said && w.a11y.speak(picked).contains("What it is for.") == !said
     }
 }
+
+test "the sound has a switch while there is a buzzer" {
+    let d = drawn_desk()
+    let w = open_scene(d)
+    let switch_ = ui.key("window").child("stage").child("front").child("bottom").child("sound")
+    assert w.rect_of(switch_) is .None
+    d.s.has_buzzer = true
+    show(mut w, d)
+    assert w.a11y.speak(switch_).contains("Turn the sound off") && click_on(mut w, mut d, switch_)
+    d.s.muted = true
+    show(mut w, d)
+    assert w.a11y.speak(switch_).contains("Turn the sound on")
+    assert d.sent == [Msg.Mute]
+}

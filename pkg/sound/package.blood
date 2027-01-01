@@ -1,0 +1,9 @@
+/// Plays what the buzzers sound like on the Mac's speakers.
+Package {
+    name: "sound"
+    caps: []
+    ffi: Ffi {
+        symbols: ["breadbox_speaker_*"]
+        macos: Link { c_sources: ["speaker.c"], frameworks: ["AudioToolbox"] }
+    }
+}

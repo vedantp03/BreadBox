@@ -1,0 +1,92 @@
+/// Makes a voltage something to listen to, and plays it. The speaker is only switched on while there is something to
+/// hear, so that a quiet program leaves the Mac's sound alone.
+namespace sound
+
+pub const SAMPLES_PER_SECOND: u64 = 48_000
+/// How long it has to be quiet before the speaker is switched off.
+priv const QUIET: u64 = SAMPLES_PER_SECOND
+/// What is softer than this can't be heard.
+priv const SILENT: f32 = 0.0005
+
+@derive(Copy)
+@repr(transparent)
+pub struct Device { priv raw: u64 }
+
+/// The part of it that is in C, and belongs to the Mac's audio thread.
+pub extern service Output {
+    fn make() -> Device = "breadbox_speaker_new";
+    fn start(d: Device) -> bool = "breadbox_speaker_start";
+    fn stop(d: Device) = "breadbox_speaker_stop";
+    fn free(d: Device) = "breadbox_speaker_free";
+    fn push(d: Device, samples: [f32]) = "breadbox_speaker_push";
+    fn pull(d: Device, mut out: [f32]) = "breadbox_speaker_pull";
+    fn idle(d: Device) -> u32 = "breadbox_speaker_idle";
+}
+
+/// Something that plays samples.
+pub service Voice {
+    /// Switches it on. False if the Mac has nothing to play sound on.
+    fn start() -> bool;
+    fn stop();
+    fn push(samples: [f32]);
+    /// For how many samples it has had nothing to play.
+    fn idle() -> u32;
+}
+
+/// The Mac's speakers, or whatever else its sound goes to.
+pub layer Voice.Live(device: Device): Voice needs { Output } {
+    fn start() -> bool { Output.start(device) }
+    fn stop() { Output.stop(device) }
+    fn push(samples: [f32]) { Output.push(device, samples) }
+    fn idle() -> u32 { Output.idle(device) }
+}
+
+/// Turns the voltage across a buzzer into sound. A voltage that stays makes none, and a buzzer softens the sharp edges.
+struct Shape {
+    priv before: f32 = 0.0
+    priv level: f32 = 0.0
+    priv soft: f32 = 0.0
+}
+
+fn Shape.of(mut f: Shape, volts: Vec<f32>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for x in volts {
+        f.level = x - f.before + 0.995 * f.level
+        f.before = x
+        f.soft += 0.5 * (f.level - f.soft)
+        // One buzzer on 3.3 volts is about as loud as a soft voice.
+        out.push(std.f32.min(std.f32.max(f.soft * 0.07, -0.4), 0.4))
+    }
+    out
+}
+
+pub struct Speaker {
+    priv on: bool = false
+    /// Whether it couldn't be switched on. It isn't tried again before it has been quiet for a while.
+    priv broken: bool = false
+    /// For how many samples there has been nothing to hear.
+    priv quiet: u64 = 0
+    priv shape: Shape = Shape {}
+}
+
+pub fn Speaker.new() -> Speaker { Speaker {} }
+
+/// Plays what came since the last call. Says whether the speaker is on, in which case it wants to be called again soon.
+pub fn Speaker.play(mut s: Speaker, volts: Vec<f32>, muted: bool) -> bool needs { Voice } {
+    let samples = s.shape.of(volts)
+    let loud = false
+    for x in samples { if !muted && std.f32.abs(x) > SILENT { loud = true; s.quiet = 0 } else { s.quiet += 1u64 } }
+    if loud && !s.on && !s.broken {
+        s.on = Voice.start()
+        s.broken = !s.on
+    }
+    if s.quiet >= QUIET { s.broken = false }
+    if !s.on { return false }
+    // The pauses between the notes are played too, or the next note would come early.
+    if !muted && s.quiet < QUIET && !samples.is_empty() { Voice.push(samples) }
+    if Voice.idle().to_u64() >= QUIET {
+        Voice.stop()
+        s.on = false
+    }
+    s.on
+}
