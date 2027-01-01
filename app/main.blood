@@ -23,6 +23,7 @@ struct Workshop {
     places: Vec<board.Place> = []
     pointer: Pointer = Pointer {}
     hands: Hands = Hands {}
+    lesson: Lesson = Lesson {}
     shelf: Shelf
     /// The file it was opened with.
     path: Option<str> = .None
@@ -39,6 +40,7 @@ priv fn run(path: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     let talk = Talk {}
     w.b.ui.has_claude = guide.find_claude() is .Some(_)
     w.b.layout = w.shelf.parts()
+    w.lesson.done = w.shelf.done()
     w.replugged()
     let r = ui.app.Runner.open<ui.app.Main, view.Msg>()
     if w.path is .Some(p) { load(mut w.b, p) } else {
@@ -47,6 +49,7 @@ priv fn run(path: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     }
     // A finished file has no text. The example is all there is to begin with then.
     w.shelf.last = if w.b.ui.code.value.is_empty() { sketch.EXAMPLE.clone() } else { w.b.ui.code.value.clone() }
+    w.catch_up()
     while w.turn(mut talk, mut r) {}
     w.shelf.keep(w.b.ui.code.value)
     talk.close()
@@ -96,7 +99,7 @@ priv fn fill_tray(mut r: ui.app.Runner<ui.app.Main, view.Msg>, mut d: view.Dock)
 }
 
 /// Shows the whole board again.
-priv fn Workshop.go_home(mut w: Workshop) {
+fn Workshop.go_home(mut w: Workshop) {
     w.stage.go_home()
     w.b.ui.moved = false
     w.pointer.clear()
@@ -115,13 +118,13 @@ priv fn Workshop.hand_moved(mut w: Workshop, dragged: bool) {
 }
 
 /// The same, by the person, so that it is there again the next time.
-priv fn Workshop.changed(mut w: Workshop) needs { std.sys.Fs } {
+fn Workshop.changed(mut w: Workshop) needs { std.sys.Fs } {
     w.replugged()
     w.shelf.keep_parts(w.b.layout)
 }
 
 /// Empties the hand, and shows the breadboard without what was in it.
-priv fn Workshop.empty_hand(mut w: Workshop) {
+fn Workshop.empty_hand(mut w: Workshop) {
     let held = w.hands.ghost is .Some(_)
     if w.hands.let_go(mut w.b.layout) || held { w.hand_moved(false) }
 }
@@ -137,7 +140,14 @@ priv fn Workshop.look_down(mut w: Workshop) {
 
 fn Workshop.mark(mut w: Workshop) {
     w.pointer.mark(w.stage, w.places, w.b.layout, mut w.b.ui)
+    w.mark_next()
     w.hands.show(w.b.layout, w.stage, mut w.b.ui.dock)
+}
+
+/// Shows everything that depends on what just happened.
+fn Workshop.catch_up(mut w: Workshop) needs { std.sys.Fs } {
+    w.follow_lesson()
+    w.mark()
 }
 
 /// Does what the person asked for, or what is due.
@@ -186,13 +196,13 @@ fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.
             // Taking the same part again puts it back.
             let back = w.hands.carries(kind)
             w.empty_hand()
-            if !back { w.hands.take(mut w.b.layout, kind); w.look_down() }
+            if !back { w.hands.take(mut w.b.layout, w.kind_to_take(kind)); w.look_down() }
         }
         .Carry { kind, x, y } => {
             if !w.hands.carries(kind) {
                 talk.leave_tour()
                 w.empty_hand()
-                w.hands.take(mut w.b.layout, kind)
+                w.hands.take(mut w.b.layout, w.kind_to_take(kind))
                 w.look_down()
             }
             if w.hands.follow(w.b.layout, w.stage, x, y) { w.stage.plug(w.b.layout, w.hands.ghost, true) }
@@ -244,11 +254,24 @@ fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.
         .Close => { talk.leave_tour(); w.pointer.clear() }
         .Type { text } => w.b.ui.question = text
         .Ask => { let asked = w.b.ui.question.clone(); talk.ask(mut w.b, w.places, asked) }
-        .AskStarter { index } => talk.ask(mut w.b, w.places, view.STARTERS[index])
+        .AskStarter { index } => talk.ask(mut w.b, w.places, view.starters(w.b.ui)[index])
         .Hush => talk.hush(mut w.b.ui, w.places)
         .Forget => { talk.forget(mut w.b.ui); w.pointer.clear() }
         .Scroll { to } => w.b.ui.scroll = to
         .Open { tab } => w.b.ui.tab = tab
+        .OpenProject { index } => { talk.leave_tour(); w.open_project(index) }
+        .CloseProject => { talk.leave_tour(); w.close_project() }
+        .NextProject => if w.lesson.open is .Some(i) { w.open_project(i + 1u64) }
+        .StartOver => w.start_over()
+        .ShowStep => {
+            w.lesson.showing = !w.lesson.showing
+            if w.lesson.showing { w.pointer.clear(); if w.stage.look_down() { w.b.ui.moved = true } }
+        }
+        .DoStep => w.do_step()
+        .Hint => if w.lesson.project() is .Some(p) {
+            w.b.ui.tab = .Chat
+            talk.ask(mut w.b, w.places, "I finished the project ${p.name}, and now I want to try this: ${p.more.text} Give me a hint, but not the whole program.")
+        }
         .Write { change } => {
             w.b.ui.code.apply_change(change)
             if w.b.ui.code.value == w.b.ui.running { w.b.ui.mistake = .None }
@@ -272,7 +295,7 @@ fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.
             w.shelf.keep(code)
         }
     }
-    w.mark()
+    w.catch_up()
 }
 
 priv fn Workshop.restart(mut w: Workshop) needs { std.sys.Fs } { if w.path is .Some(p) && w.b.is_file() { load(mut w.b, p) } else { app.restart(mut w.b, std.perf.now_ns()) } }
@@ -289,7 +312,7 @@ priv fn show(mut r: ui.app.Runner<ui.app.Main, view.Msg>, stage: Stage, mut s: v
 
 /// Reads a file and runs it. A finished one is read again each time, so a rebuilt program is picked up by pressing
 /// Restart.
-priv fn load(mut b: Bench, path: str) needs { std.sys.Fs } {
+fn load(mut b: Bench, path: str) needs { std.sys.Fs } {
     b.ui.program = std.path.file_name(path) ?? path.clone()
     let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => {
         clear(mut b)

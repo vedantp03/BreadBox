@@ -1,0 +1,85 @@
+/// How far a project has got.
+namespace learn
+
+/// Which steps are done. Wiring counts as it is now, and steps in the program only count once it is complete.
+@derive(Eq)
+pub struct Progress {
+    pub done: Vec<bool>
+    /// The last step in the program that was ever done, counted from 1. Give it back the next time: a program that is
+    /// being changed doesn't always show again what it could do before.
+    pub so_far: u64 = 0
+    /// The first step that isn't done, or how many there are once all of them are.
+    pub at: u64
+    /// Whether what there is to try has been done too.
+    pub more: bool = false
+}
+
+priv fn Project.needs(p: Project) -> Vec<Need> {
+    let all: Vec<Need> = []
+    for s in p.steps { for n in s.needs { all.push(n) } }
+    all
+}
+
+/// `so_far` is the same number from the time before, or 0.
+pub fn Project.progress(p: Project, l: circuit.Layout, seen: Seen, so_far: u64 = 0) -> Progress {
+    let all = p.needs()
+    let found = met(l, p.pieces, all, all)
+    let done: Vec<bool> = []
+    let next: u64 = 0
+    let wired = true
+    // A later step in the program can't be done without the ones before it, even if those don't show any more.
+    let code_done = so_far
+    for i in 0..p.steps.len() { if p.steps[i].goal is .Some(g) { if seen.did(g) { code_done = std.num.max(code_done, i + 1u64) } } }
+    for i in 0..p.steps.len() {
+        let s = p.steps[i]
+        if s.is_code() { done.push(wired && i < code_done); continue }
+        let ok = true
+        for _n in s.needs { ok = ok && found[next]; next += 1u64 }
+        wired = wired && ok
+        done.push(ok)
+    }
+    let at = for i in 0..done.len() { if !done[i] { break i } } else { done.len() }
+    Progress { at, more: at == done.len() && seen.did(p.more.goal), so_far: code_done, done }
+}
+
+/// What the step says, with where the next wire leads to.
+pub fn Project.text_of(p: Project, step: u64, l: circuit.Layout) -> str {
+    let s = p.steps[step]
+    if s.needs.is_empty() { return s.text.clone() }
+    s.text.replace("END", end_words(l, p.pieces, p.needs(), s.needs[0]))
+}
+
+/// The next part that the step needs, and where it could go.
+pub fn Project.next_part(p: Project, step: u64, l: circuit.Layout) -> Option<circuit.Part> {
+    let all = p.needs()
+    for need in p.steps[step].needs { if !met(l, p.pieces, all, [need])[0] { return suggest(l, p.pieces, all, need, p.model_layout()) } }
+    .None
+}
+
+/// The finished circuit.
+pub fn Project.model_layout(p: Project) -> circuit.Layout { circuit.read_layout(p.model) catch { circuit.Misread { .. } => circuit.Layout {} } }
+
+/// Does a step of the wiring for the person. Where there is no way to go on from what they have, it is the finished
+/// circuit up to this step instead. Says whether that replaced what was there.
+pub fn Project.do_step(p: Project, step: u64, mut l: circuit.Layout) -> bool {
+    let next = l.clone()
+    for _try in 0..20u64 {
+        let .Some(part) = p.next_part(step, next) else { break }
+        let _ = next.add(part.kind, part.from, part.to) catch { circuit.Refused { .. } => break }
+    }
+    if p.progress(next, Seen {}).done[step] { l = next; return false }
+    l = p.built_up_to(step)
+    true
+}
+
+/// The finished circuit with only what the steps up to this one need.
+priv fn Project.built_up_to(p: Project, step: u64) -> circuit.Layout {
+    let l = circuit.Layout {}
+    for i in 0..=step {
+        for _try in 0..20u64 {
+            let .Some(part) = p.next_part(i, l) else { break }
+            let _ = l.add(part.kind, part.from, part.to) catch { circuit.Refused { .. } => break }
+        }
+    }
+    l
+}

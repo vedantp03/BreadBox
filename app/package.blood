@@ -11,6 +11,7 @@ Package {
         Dep { name: "solid", source: .Path { path: "../pkg/solid" } }
         Dep { name: "board", source: .Path { path: "../pkg/board" } }
         Dep { name: "sketch", source: .Path { path: "../pkg/sketch" } }
+        Dep { name: "learn", source: .Path { path: "../pkg/learn" } }
         Dep { name: "guide", source: .Path { path: "../pkg/guide" }, caps: [.Env, .Fs, .Process] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }

@@ -49,17 +49,19 @@ test "an empty question can't be sent with the button" {
     assert d.sent.is_empty()
 }
 
-test "a beginner can start with the walk or a question, and with only the walk if there is no Claude" {
+test "there are questions to start with, other ones in a project, and none without Claude" {
     let d = drawn_desk()
     let w = open_scene(d)
     let start = side().child("start")
-    assert click_on(mut w, mut d, start.child("walk"))
     assert click_on(mut w, mut d, start.index(1))
-    assert d.sent == [Msg.Walk { step: 0 }, Msg.AskStarter { index: 1 }]
+    assert d.sent == [Msg.AskStarter { index: 1 }]
+    let usual = w.a11y.speak(start.index(0))
+    d.s.learn.open = .Some(Lesson { name: "Blink" })
+    show(mut w, d)
+    assert w.a11y.speak(start.index(0)) != usual && w.a11y.speak(start.index(0)).contains(starters(d.s)[0])
     d.s.has_claude = false
     show(mut w, d)
-    assert w.rect_of(start.index(1)) is .None
-    assert click_on(mut w, mut d, start.child("walk"))
+    assert w.rect_of(start.index(1)) is .None && w.rect_of(start.child("install")) is .Some(_)
 }
 
 test "a link in an answer shows its place" {
@@ -182,7 +184,7 @@ test "a new paragraph leaves a gap" {
 }
 
 test "a program that came with an answer can be opened, and run again once another one runs" {
-    let d = Desk { s: State { program: "SOS", run: .Paused, has_claude: true, has_code: true, running: "sos" } }
+    let d = Desk { s: State { program: "SOS", run: .Paused, has_claude: true, has_code: true, running: "sos", tab: .Chat } }
     d.s.talk = [person("SOS please"), Said { who: .Guide, pieces: [Piece { text: "Watch it." }], made: .Some(Made { name: "SOS", code: "sos", stage: .Writing }) }]
     let w = open_scene(d)
     let made = side().child("talk").child("messages").index(1).child("answer").child("made")
@@ -199,7 +201,7 @@ test "a program that came with an answer can be opened, and run again once anoth
 }
 
 test "a program that crashed isn't shown as running, and can be run again" {
-    let d = Desk { s: State { program: "SOS", run: .Running { percent: 100 }, has_claude: true, has_code: true, running: "sos" } }
+    let d = Desk { s: State { program: "SOS", run: .Running { percent: 100 }, has_claude: true, has_code: true, running: "sos", tab: .Chat } }
     d.s.talk = [person("SOS please"), Said { who: .Guide, pieces: [Piece { text: "Watch it." }], made: .Some(Made { name: "SOS", code: "sos", stage: .Ready }) }]
     let w = open_scene(d)
     let made = side().child("talk").child("messages").index(1).child("answer").child("made")

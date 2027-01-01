@@ -1,0 +1,103 @@
+/// Goes through the projects in the window the way a person would.
+namespace view
+
+priv fn some_projects() -> Vec<Project> { [Project { name: "Blink", about: "A light.", done: true, more: true }, Project { name: "Button", about: "A light with a button." }] }
+
+priv fn learning(open: Option<Lesson>) -> Desk {
+    let d = drawn_desk()
+    d.s.tab = .Learn
+    d.s.learn = Learn { projects: some_projects(), open: open.clone() }
+    d
+}
+
+priv fn a_step() -> Lesson { Lesson { name: "Button", done: [true, false, false], step: 1, title: "Plug in a button", text: "It sits across the groove. Write `pinMode(5, INPUT);` then." } }
+
+priv fn page() -> ui.Id { side().child("learn") }
+
+test "the window opens on the projects, and a click on one opens it" {
+    assert State {}.tab is .Learn
+    let d = learning(.None)
+    let w = open_scene(d)
+    assert click_on(mut w, mut d, page().child("walk")) && click_on(mut w, mut d, page().index(1))
+    assert d.sent == [Msg.Walk { step: 0 }, Msg.OpenProject { index: 1 }]
+    // What is a tick to the eye is a word to the ear.
+    assert w.a11y.speak(page().index(0)).contains("Done") && !w.a11y.speak(page().index(1)).contains("Done")
+}
+
+test "a step says what to do, and helps in two ways" {
+    let d = learning(.Some(a_step()))
+    let w = open_scene(d)
+    let ways = page().child("step").child("ways")
+    assert w.a11y.speak(page().child("step")).contains("Plug in a button")
+    assert click_on(mut w, mut d, ways.child("show")) && click_on(mut w, mut d, ways.child("do")) && click_on(mut w, mut d, page().child("way").child("over")) && click_on(mut w, mut d, page().child("way").child("back_box").child("back"))
+    assert d.sent == [Msg.ShowStep, Msg.DoStep, Msg.StartOver, Msg.CloseProject]
+    // Nothing to start over with before anything is done.
+    let first = a_step()
+    first.done = [false, false, false]
+    first.step = 0
+    d.s.learn.open = .Some(first)
+    show(mut w, d)
+    assert w.rect_of(page().child("way").child("over")) is .None
+}
+
+test "a step in the program leads to it, and is there above it" {
+    let code = a_step()
+    code.code = true
+    let d = learning(.Some(code))
+    d.s.has_code = true
+    d.s.code = Draft.of("int one;")
+    let w = open_scene(d)
+    assert click_on(mut w, mut d, page().child("step").child("ways").child("code"))
+    d.s.tab = .Code
+    show(mut w, d)
+    let strip = side().child("strip")
+    assert w.a11y.speak(strip).contains("Step 2: Plug in a button") && click_on(mut w, mut d, strip.child("head").child("do"))
+    assert d.sent == [Msg.Open { tab: .Code }, Msg.DoStep]
+    // The editor and its button are all still in the window.
+    let (.Some(s), .Some(e), .Some(f)) = (w.rect_of(strip), w.rect_of(side().child("editor")), w.rect_of(side().child("foot"))) else { assert false; return }
+    assert e.y >= s.y + s.h && f.y + 0.5 >= e.y + e.h && f.y + f.h <= 560.5 && e.h > 60.0
+}
+
+test "at the end there is something to try, and the next project" {
+    let l = a_step()
+    l.done = [true, true, true]
+    l.step = 3
+    l.end = .Some(End { text: "It works!", more: "Make each press switch it over.", next: "Traffic light" })
+    let d = learning(.Some(l.clone()))
+    let w = open_scene(d)
+    let end = page().child("end")
+    assert w.a11y.speak(end).contains("It works!")
+    assert click_on(mut w, mut d, end.child("more").child("ask").child("hint")) && click_on(mut w, mut d, end.child("ways").child("next"))
+    assert d.sent == [Msg.Hint, Msg.NextProject]
+    // After the last project there is only the way back.
+    l.end = .Some(End { text: "It works!", more: "Make each press switch it over.", more_done: true })
+    d.s.learn.open = .Some(l)
+    show(mut w, d)
+    assert w.rect_of(end.child("more").child("ask")) is .None && click_on(mut w, mut d, end.child("ways").child("next"))
+    assert d.sent[2] == Msg.CloseProject
+}
+
+test "what is between backticks is code, and nothing of the text is lost" {
+    let all = with_code("Write `delay(5);` and `loop`.")
+    assert [p.text.clone() for p in all] == ["Write ", "delay(5);", " and ", "loop", "."]
+    assert [!p.place.is_empty() for p in all] == [false, true, false, true, false]
+    assert with_code("Nothing here.").len() == 1u64 && with_code("").is_empty()
+}
+
+test "the workbench shows where the next part goes, and the tray which one it is" {
+    let d = drawn_desk()
+    let w = open_scene(d)
+    let marked = ui.key("window").child("stage").child("marks")
+    assert w.rect_of(marked) is .None
+    d.s.dock.wanted = .Some(.Light { color: .Red })
+    d.s.dock.marks = [Mark { x: 300.0, y: 200.0, r: 6.0, label: "longer leg" }, Mark { x: 320.0, y: 200.0, r: 6.0 }]
+    show(mut w, d)
+    let .Some(label) = w.rect_of(marked.index(0).child("pill")) else { assert false; return }
+    // Beside the hole, and not over either of the two.
+    assert label.x + label.w <= 294.0 && std.f32.abs(label.y + label.h / 2.0 - 200.0) < 1.0 && w.rect_of(marked.index(1)) is .None
+    // A mark is in nobody's way: the workbench is what gets the click.
+    tell(mut w, mut d, .Move { x: 300.0, y: 200.0 })
+    tell(mut w, mut d, .Down { x: 300.0, y: 200.0 })
+    tell(mut w, mut d, .Up { x: 300.0, y: 200.0 })
+    assert d.sent.any { m => m is .Release { .. } }
+}

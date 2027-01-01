@@ -12,7 +12,12 @@ priv const HEAD_H: f32 = 44.0
 priv const FIELD_H: f32 = 58.0
 
 /// What to start with: two things for the light to do, and two questions about what is on the workbench.
-pub const STARTERS: [str; 4] = ["Make the light blink SOS", "Make the light breathe", "How does the current get to the light?", "Why does the light need a resistor?"]
+priv const STARTERS: [str; 4] = ["Make the light blink SOS", "Make the light breathe", "How does the current get to the light?", "Why does the light need a resistor?"]
+/// The same while a project is open.
+priv const PROJECT_STARTERS: [str; 4] = ["What should I do next?", "Why isn't it working yet?", "What does each part do?", "Explain the program line by line"]
+
+/// The questions that are there to start with.
+pub fn starters(s: State) -> [str; 4] { if s.learn.open is .Some(_) { PROJECT_STARTERS } else { STARTERS } }
 
 priv fn chat_font() -> ui.Font { ui.Font.sized(13.0, ui.FACE_REGULAR) }
 
@@ -22,31 +27,30 @@ priv fn chat(mut v: ui.View<Msg>, s: State, height: f32) {
     field(mut v, s)
 }
 
-/// What is there before the first question: the walk for everyone, and questions for those who have Claude.
+/// What is there before the first question.
 priv fn start_page(mut v: ui.View<Msg>, s: State, height: f32) {
     let text = type_style(mut v, 13.0, ui.FACE_REGULAR, C_FAINT)
     let sorry = type_style(mut v, 13.0, ui.FACE_REGULAR, C_WARN)
     v.col("start", ui.Box { w: .Fill, h: .Fixed(height), pad: ui.Insets { left: CHAT_PAD, right: CHAT_PAD, top: 2.0 }, gap: 8.0 }) { mut v =>
-        bright_button(mut v, "walk", "Show me around", .Fill, 38.0, .Walk { step: 0 })
-        v.spacer("gap", .Fill, .Fixed(2.0))
         if s.has_claude {
-            v.text_box("about", "Or tell Claude what the light should do, or ask about anything here. It uses your own Claude Code account.", .Fill, .Hug, text)
-            for i in 0..STARTERS.len() { starter(mut v, i) }
+            v.text_box("about", "Tell Claude what the board should do, or ask about anything here. It uses your own Claude Code account.", .Fill, .Hug, text)
+            let all = starters(s)
+            for i in 0..all.len() { starter(mut v, i, all[i]) }
         } else {
-            v.text_box("about", "You can also click any part to read what it is, or change the program under Code and run it.", .Fill, .Hug, text)
-            v.text_box("install", "To have programs written for you and ask questions too, install Claude Code from claude.com/claude-code and sign in. Then come back here.", .Fill, .Hug, text)
+            v.text_box("about", "The projects under Learn work without this, and a click on any part says what it is.", .Fill, .Hug, text)
+            v.text_box("install", "To ask questions and have programs written for you, install Claude Code from claude.com/claude-code and sign in. Then come back here.", .Fill, .Hug, text)
         }
         if !s.trouble.is_empty() { v.text_box("trouble", s.trouble, .Fill, .Hug, sorry) }
     }
 }
 
-priv fn starter(mut v: ui.View<Msg>, i: u64) {
+priv fn starter(mut v: ui.View<Msg>, i: u64, words: str) {
     let style = v.style(ui.Style { radius: 9.0, border_w: 1.0, border: .Some(ink(C_LINE)), hover_bg: .Some(ink(C_HOVER)), pressed_bg: .Some(ink(C_PRESS)), focus_for: v.scope_id().index(i) })
     let text = type_style(mut v, 13.0, ui.FACE_REGULAR, C_TEXT)
     v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(34.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center, style }) { mut v =>
         v.on_click(.AskStarter { index: i })
-        v.describe(0, STARTERS[i])
-        v.text_box("text", STARTERS[i], .Fill, .Fixed(18.0), text)
+        v.describe(0, words)
+        v.text_box("text", words, .Fill, .Fixed(18.0), text)
     }
 }
 
@@ -187,7 +191,7 @@ priv fn field(mut v: ui.View<Msg>, s: State) {
     // The hint has the style of what is typed, so it gets its own colour here.
     let look = v.style(ui.Style { font: chat_font(), color: .Some(ink(if s.question.is_empty() { C_FAINT } else { C_TEXT })), caret_ink: .Some(ink(C_TEXT)), bg: .Some(ink(C_STAGE)), radius: 9.0, border_w: 1.0, border: .Some(ink(C_LINE)), pressed_border: .Some(ink(C_MUTED)), pad: ui.Insets.xy(11.0, 0.0) })
     v.row("field_row", ui.Box { w: .Fill, h: .Fixed(FIELD_H), pad: ui.Insets { left: 14.0, right: 14.0, bottom: 6.0 }, gap: 8.0, align: .Center }) { mut v =>
-        v.field("question", "Ask, or say what the light should do", s.question, ui.FieldSpec { h: .Fixed(34.0), style: look }) { move text => .Type { text } }
+        v.field("question", "Ask, or say what it should do", s.question, ui.FieldSpec { h: .Fixed(34.0), style: look }) { move text => .Type { text } }
         v.on_key(.Enter, ui.Mods {}, .Ask)
         send_button(mut v, s)
     }

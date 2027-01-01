@@ -9,6 +9,10 @@ pub const TRAY: [circuit.Kind; 7] = [.Light { color: .Red }, .Resistor { ohms: 3
 @derive(Copy, Eq)
 pub struct Dot { pub x: f32, pub y: f32, pub r: f32, pub main: bool = false }
 
+/// Where a leg of the next part goes, in a project.
+@derive(Eq)
+pub struct Mark { pub x: f32, pub y: f32, pub r: f32, pub label: str = "" }
+
 /// The part that is marked, and what the dock says about it.
 @derive(Eq)
 pub struct Picked { pub name: str, pub about: str, pub part: circuit.Part }
@@ -24,6 +28,9 @@ pub struct Dock {
     pub refused: bool = false
     pub picked: Option<Picked> = .None
     pub dots: Vec<Dot> = []
+    /// In a project, the part that comes next and where it goes, if the person wants to see that.
+    pub wanted: Option<circuit.Kind> = .None
+    pub marks: Vec<Mark> = []
     /// Whether there is a change to undo.
     pub undo: bool = false
     pub advice: Option<circuit.Advice> = .None
@@ -53,14 +60,34 @@ priv fn dots(mut v: ui.View<Msg>, all: Vec<Dot>) {
     }
 }
 
+/// The places for the next part, with a word beside a leg that has to be the right one.
+priv fn marks(mut v: ui.View<Msg>, all: Vec<Mark>) {
+    let through = v.style(ui.Style { blocks_input: false })
+    let pill = v.style(ui.Style { bg: .Some(ink(C_GOOD)), radius: 8.0, blocks_input: false })
+    let text = type_style(mut v, 11.0, ui.FACE_SEMIBOLD, C_STAGE)
+    v.stack("marks", ui.Box { w: .Fill, h: .Fill, style: through }) { mut v =>
+        for m in all {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(m.x - m.r - 2.0, m.y - m.r - 2.0, 2.0 * m.r + 4.0, 2.0 * m.r + 4.0), fill: ui.Color.clear(), radius: m.r + 2.0, border_w: 4.0, border_color: faded(C_STAGE, 0.35) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(m.x - m.r, m.y - m.r, 2.0 * m.r, 2.0 * m.r), fill: faded(C_GOOD, 0.25), radius: m.r, border_w: 2.5, border_color: ink(C_GOOD) })
+        }
+        for i in 0..all.len() {
+            let m = all[i]
+            if m.label.is_empty() { continue }
+            let w = v.measure_text(m.label, ui.Font.sized(11.0, ui.FACE_SEMIBOLD)).ceil() + 14.0
+            // To the left of the hole, because the other leg is on the right.
+            v.col_ix(i, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.max(m.x - m.r - 6.0 - w, 0.0), top: std.f32.max(m.y - 8.0, 0.0) }, style: through }) { mut v => v.row("pill", ui.Box { w: .Fixed(w), h: .Fixed(16.0), align: .Center, justify: .Center, style: pill }) { mut v => v.text_box("label", m.label, .Hug, .Fixed(14.0), text) } }
+        }
+    }
+}
+
 priv fn dock(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     let d = s.dock
     if d.held is .Some(_) {
         v.key(.Escape, ui.Mods {}, .PutAway)
         v.key(.Char { ch: 'r' }, ui.Mods {}, .Flip)
     } else if d.picked is .Some(_) { for key in [ui.KeyIn.Backspace, ui.KeyIn.Delete] { v.key(key, ui.Mods {}, .Remove) } }
-    // With words in the question, it is those that a person means.
-    if d.undo && s.tab is .Chat && s.question.is_empty() { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo) }
+    // Over the program or with words in the question, it is those that a person means.
+    if d.undo && (s.tab is .Learn || s.tab is .Chat && s.question.is_empty()) { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo) }
     let through = v.style(ui.Style { blocks_input: false })
     v.col("dock", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), pad: ui.Insets { bottom: BAR_H + DOCK_GAP }, gap: 8.0, align: .Center, justify: .End, style: through }) { mut v =>
         if d.held is .Some(kind) { held_panel(mut v, d, kind) } else if d.picked is .Some(p) { picked_panel(mut v, p) } else if d.advice is .Some(a) { advice_panel(mut v, a) } else if !s.moved && s.marker is .None {
@@ -98,8 +125,9 @@ priv fn tray_name(k: circuit.Kind) -> str {
 priv fn tray_part(mut v: ui.View<Msg>, d: Dock, i: u64) {
     let kind = TRAY[i]
     let here = if d.held is .Some(k) { !d.moving && k.word() == kind.word() } else { false }
-    let style = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(if here { ink(C_POINT) } else { ui.Color.clear() }), hover_border: .Some(if here { ink(C_POINT) } else { ink(C_PRESS) }), focus_for: v.scope_id().index(i) })
-    let text = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(ink(if here { C_POINT } else { C_MUTED })), text_align: .Some(.Center) })
+    let wanted = if d.wanted is .Some(k) { d.held is .None && k.word() == kind.word() } else { false }
+    let style = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(if here { ink(C_POINT) } else if wanted { ink(C_GOOD) } else { ui.Color.clear() }), hover_border: .Some(if here { ink(C_POINT) } else if wanted { ink(C_GOOD) } else { ink(C_PRESS) }), focus_for: v.scope_id().index(i) })
+    let text = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(ink(if here { C_POINT } else if wanted { C_GOOD } else { C_MUTED })), text_align: .Some(.Center) })
     v.col_ix(i, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style }) { mut v =>
         // For the keyboard and screen readers. What can be dragged gets no clicks from the mouse.
         v.on_click(.Take { kind })

@@ -1,0 +1,197 @@
+/// Builds the projects' circuits, and checks the steps against what Kirchhoff would say.
+namespace learn
+
+priv fn laid(text: str) -> circuit.Layout {
+    let wrong = ""
+    let l = circuit.read_layout(text) catch { circuit.Misread { line, why } => { wrong = "line $line: $why"; circuit.Layout {} } }
+    assert wrong == ""
+    l
+}
+
+test "every finished circuit can be plugged in, and has nothing wrong with it" {
+    let ids: Vec<str> = []
+    for p in projects() {
+        let l = laid(p.model)
+        assert l.advice(circuit.Watch {}) is .None
+        let done = p.progress(l, Seen {}).done
+        for i in 0..p.steps.len() { assert done[i] == !p.steps[i].is_code() }
+        assert !ids.contains(p.id)
+        ids.push(p.id.clone())
+    }
+    assert ids.len() == 6u64
+}
+
+test "without anything plugged in, nothing is done" {
+    for p in projects() {
+        let now = p.progress(circuit.Layout {}, Seen {})
+        assert now.at == 0u64 && !now.done.contains(true) && !now.more
+    }
+}
+
+test "each step can be done for the person, one after the other, and looks like the finished circuit" {
+    for p in projects() {
+        let l = circuit.Layout {}
+        for i in 0..p.steps.len() {
+            if p.steps[i].is_code() { continue }
+            assert !p.do_step(i, mut l)
+            let now = p.progress(l, Seen {})
+            assert now.at == i + 1u64
+        }
+        // The same parts as in the model, whatever the order.
+        let (mine, model) = ([line.clone() for line in l.text().lines()], [line.clone() for line in laid(p.model).text().lines()])
+        assert mine.len() == model.len()
+        for line in model { assert mine.contains(line) }
+    }
+}
+
+/// The current through the first light with a pin high, which is what the steps are there for.
+priv fn lit_by(l: circuit.Layout, pin: u32) -> f64 {
+    let c = circuit.Circuit.of(l)
+    let i = c.look(circuit.Drive { driven: 1u32 << pin, high: 1u32 << pin })
+    if c.known[i].amps.is_empty() { 0.0 } else { c.known[i].amps[0] }
+}
+
+test "wherever the person puts the first part, the rest can go on from there" {
+    let p = projects()[0]
+    for (text, steps) in [
+        ("light blue h22 h23", 1u64), ("light red c29 c30", 1u64), ("light green e20 e19", 1u64)
+        // With the resistor at the shorter leg, and across the groove.
+        ("light red e26 e25\nresistor 330 c20 c25", 2u64), ("light red h22 h23\nresistor 220 d23 g23", 2u64)
+        ("resistor 1000 b21 b26", 0u64), ("wire yellow pin4 a25", 0u64)
+    ] {
+        let l = laid(text)
+        assert p.progress(l, Seen {}).at == steps
+        for i in steps..4u64 { assert !p.do_step(i, mut l) }
+        // What was there is still there.
+        for line in laid(text).text().lines() { assert l.text().contains(line) }
+        assert p.progress(l, Seen {}).at == 4u64
+        let amps = lit_by(l, 4)
+        assert amps > 0.0008 && amps < 0.02
+    }
+}
+
+test "a light that is in backwards isn't connected, and doing it for the person starts over" {
+    let p = projects()[0]
+    let l = laid("light red e27 e26\nresistor 330 c21 c26\nwire yellow pin4 a21\nwire black gnd a27")
+    let now = p.progress(l, Seen {})
+    assert now.at == 2u64 && now.done == [true, true, false, false, false, false, false]
+    assert p.do_step(2, mut l)
+    assert p.progress(l, Seen {}).at == 3u64
+}
+
+test "a resistor that the current goes around doesn't count" {
+    let p = projects()[0]
+    // Pin 4 leads to the longer leg itself, and the resistor beside it leads nowhere.
+    let l = laid("light red e26 e27\nresistor 330 c21 c26\nwire yellow pin4 a26\nwire black gnd a27")
+    assert p.progress(l, Seen {}).done[1] == false
+}
+
+test "the steps can be done in any order" {
+    let p = projects()[0]
+    let lines = [line.clone() for line in p.model.lines() if !line.is_empty()]
+    let l = circuit.Layout {}
+    for i in [3u64, 1u64, 0u64, 2u64] {
+        let part = laid(lines[i]).parts[0]
+        let _ = l.add(part.kind, part.from, part.to)?
+    }
+    assert p.progress(l, Seen {}).at == 4u64
+}
+
+test "a button, a knob, a sensor and a buzzer work either way round" {
+    for (i, step, text) in [
+        (1u64, 3u64, "light red e26 e27\nresistor 330 c21 c26\nwire yellow pin4 a21\nwire black gnd a27\nbutton e22 f24\nwire blue pin5 a24\nwire black j17 j22")
+        (3u64, 3u64, "knob h21 h25\nwire black j17 j25\nwire red 3v3 j21")
+        (4u64, 3u64, "sensor h20 h21\nwire red 3v3 j21\nwire green pin2 j20")
+        (5u64, 1u64, "buzzer e22 e25\nwire yellow pin6 a25\nwire black gnd a22")
+    ] { assert projects()[i].progress(laid(text), Seen {}).done[step] }
+    // But not with both wires on the same side.
+    assert !projects()[1].progress(laid("button e22 f24\nwire blue pin5 a22\nwire black j17 j22"), Seen {}).done[3]
+}
+
+test "the text says where the next wire really leads to" {
+    let p = projects()[0]
+    assert p.text_of(2, laid("light red e26 e27\nresistor 330 c21 c26")).contains("the same column as the resistor's free end.")
+    assert p.text_of(2, laid("light red e26 e27\nresistor 330 c22 c27")).contains("the same column as the light's longer leg.")
+    assert p.text_of(3, laid("light red e26 e27\nresistor 330 c22 c27")).contains("the same column as the resistor's free end.")
+    for p in projects() { for i in 0..p.steps.len() { assert !p.text_of(i, circuit.Layout {}).contains("END") } }
+}
+
+// What the program did.
+
+priv fn story(all: [(Moment, f32)]) -> Seen {
+    let s = Seen {}
+    for (m, ms) in all { s.add(m, ms) }
+    s
+}
+
+priv const DARK: Moment = Moment {}
+priv const LIT: Moment = Moment { on: 1, level: 9 }
+
+test "blinking is going on and off again, more than once" {
+    assert !story([(LIT, 5_000.0)]).did(.Blinks) && story([(LIT, 5_000.0)]).did(.Lit)
+    assert !story([(DARK, 10.0), (LIT, 500.0), (DARK, 500.0)]).did(.Blinks)
+    let slow = story([(LIT, 500.0), (DARK, 500.0), (LIT, 500.0), (DARK, 500.0), (LIT, 100.0)])
+    assert slow.did(.Blinks) && !slow.did(.BlinksFast)
+    assert story([(LIT, 125.0), (DARK, 125.0), (LIT, 125.0), (DARK, 125.0), (LIT, 20.0)]).did(.BlinksFast)
+}
+
+test "a light that follows a button is not one that is always on, or that each press switches" {
+    let down = Moment { pressed: true }
+    let both = Moment { pressed: true, on: 1, level: 9 }
+    assert story([(DARK, 900.0), (down, 15.0), (both, 400.0), (LIT, 15.0), (DARK, 300.0)]).did(.Follows)
+    assert !story([(LIT, 900.0), (both, 400.0), (LIT, 300.0)]).did(.Follows)
+    assert !story([(DARK, 900.0), (down, 400.0), (DARK, 300.0)]).did(.Follows)
+    let switched = story([(DARK, 900.0), (down, 15.0), (both, 200.0), (LIT, 800.0), (both, 15.0), (down, 200.0), (DARK, 800.0), (down, 15.0), (both, 200.0), (LIT, 500.0)])
+    assert switched.did(.Toggles) && !switched.did(.Follows)
+    assert !story([(DARK, 900.0), (both, 400.0), (DARK, 300.0), (both, 400.0), (DARK, 300.0), (both, 400.0), (DARK, 300.0)]).did(.Toggles)
+}
+
+priv fn show(bits: u32, ms: f32) -> (Moment, f32) { (Moment { on: bits, level: 9 }, ms) }
+
+test "a traffic light shows one color at a time, in the right order" {
+    let right = story([show(1, 2000.0), show(4, 2000.0), show(2, 700.0), show(1, 300.0)])
+    assert right.did(.Traffic) && !right.did(.TrafficBoth)
+    assert !story([show(1, 2000.0), show(2, 700.0), show(4, 2000.0), show(1, 300.0)]).did(.Traffic)
+    assert !story([show(7, 9000.0)]).did(.Traffic)
+    assert story([show(1, 2000.0), show(3, 700.0), show(4, 2000.0), show(2, 700.0), show(1, 300.0)]).did(.TrafficBoth)
+}
+
+priv fn turned(knob: u32, level: u32) -> (Moment, f32) { (Moment { knob, level, on: if level > 0u32 { 1 } else { 0 } }, 200.0) }
+
+test "dimming goes with the knob" {
+    assert story([turned(5, 5), turned(10, 9), turned(5, 6), turned(0, 0)]).did(.Dims)
+    assert !story([turned(5, 9), turned(10, 9), turned(0, 9)]).did(.Dims)
+    let back = story([turned(5, 5), turned(10, 0), turned(0, 9)])
+    assert back.did(.DimsBack) && !back.did(.Dims)
+}
+
+priv fn at(sun: u32, level: u32) -> (Moment, f32) { (Moment { sun, level, on: if level > 0u32 { 1 } else { 0 } }, 300.0) }
+
+test "a night light is on in the dark only" {
+    let hard = story([at(5, 0), at(0, 9), at(4, 9), at(10, 0)])
+    assert hard.did(.Night) && !hard.did(.NightSoft)
+    assert !story([at(5, 9), at(0, 9), at(10, 9)]).did(.Night)
+    assert story([at(0, 9), at(3, 5), at(5, 2), at(10, 0)]).did(.NightSoft)
+}
+
+priv fn note(tone: u32) -> (Moment, f32) { (Moment { tone }, 300.0) }
+
+test "a tune has different notes, and can wait for BOOT" {
+    assert !story([note(262), note(0), note(262), note(0), note(262), note(0), note(262)]).did(.Melody)
+    let tune = [note(262), note(0), note(294), note(0), note(330), note(0), note(262)]
+    assert story(tune).did(.Melody) && !story(tune).did(.OnBoot)
+    let waited: Vec<(Moment, f32)> = [(DARK, 900.0), (Moment { boot: true }, 200.0)]
+    for n in tune { waited.push(n) }
+    assert story(waited).did(.OnBoot)
+    // The first note can come in the same moment, but not before it.
+    let at_once: Vec<(Moment, f32)> = [(DARK, 900.0), (Moment { boot: true, tone: 262 }, 200.0), note(294), note(330)]
+    assert story(at_once).did(.OnBoot)
+    at_once[0] = note(200)
+    assert !story(at_once).did(.OnBoot)
+}
+
+test "however long a program runs, only the newest is kept" {
+    let s = Seen {}
+    for i in 0..5_000u32 { s.add(Moment { level: i % 10u32, on: 1 }, 16.0) }
+    assert s.spans.len() <= MOST_SPANS && s.did(.Lit)
+}

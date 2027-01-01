@@ -75,7 +75,7 @@ test "a screen reader says the light is on whenever it glows" {
 /// A window with the workbench in it. No test needs to see the drawing itself.
 priv fn drawn_desk() -> Desk {
     let .Some(slot) = ui.ExternalSlot.new(1) else { return Desk { s: State {} } }
-    Desk { s: State { program: "blink.bin", run: .Paused, scene: .Some(ui.ImageId.external(slot)) } }
+    Desk { s: State { program: "blink.bin", run: .Paused, scene: .Some(ui.ImageId.external(slot)), tab: .Chat } }
 }
 
 test "dragging turns the workbench by as much as the pointer moved" {

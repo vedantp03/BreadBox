@@ -38,7 +38,7 @@ pub struct Said { pub who: Who, pub pieces: Vec<Piece>, pub made: Option<Made> =
 
 /// What the right side shows below the program's messages.
 @derive(Copy, Eq)
-pub enum Tab { Chat, Code }
+pub enum Tab { Learn, Chat, Code }
 
 /// Why the program can't be built, and on which line.
 pub struct Mistake { pub line: u64, pub why: str }
@@ -51,7 +51,8 @@ pub struct Lamp { pub name: str, pub level: f32 = 0.0 }
 pub struct State {
     /// What the program is called.
     pub program: str = ""
-    pub tab: Tab = .Chat
+    pub tab: Tab = .Learn
+    pub learn: Learn = Learn {}
     /// The program's text, and the text of the one on the chip, even once that has crashed. There is none if only a
     /// finished file is there.
     pub code: Draft = Draft {}
@@ -146,6 +147,18 @@ pub enum Msg {
     /// Stop answering.
     Hush
     Open { tab: Tab }
+    /// Begin a project or go on with it, go back to one's own circuit, or go to the project after this one.
+    OpenProject { index: u64 }
+    CloseProject
+    NextProject
+    /// Take everything off the breadboard again, and begin with the program of the start.
+    StartOver
+    /// Mark where the next part goes, or stop doing that.
+    ShowStep
+    /// Do the step for the person.
+    DoStep
+    /// Ask Claude how to go about what there is to try.
+    Hint
     /// Change the program's text.
     Write { change: Change }
     /// Put what is on the clipboard in it.

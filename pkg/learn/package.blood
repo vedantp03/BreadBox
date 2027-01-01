@@ -1,0 +1,6 @@
+/// Small projects that teach one thing each, step by step. No I/O.
+///
+/// Every step is checked by what is really connected and by what the program really does, not by how it was done.
+Package { name: "learn", caps: [], deps: [Dep { name: "circuit", source: .Path { path: "../circuit" } }]
+    test_caps: [.Fs]
+}

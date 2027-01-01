@@ -1,0 +1,220 @@
+/// What a program has really done, and whether that is what a step asks for.
+namespace learn
+
+/// What was on the breadboard for a while, as far as the projects care. `level`, `knob` and `sun` go from 0 to 10.
+@derive(Copy, Eq)
+pub struct Moment {
+    /// The lights that are on, one bit for each color, and how bright the brightest one is.
+    pub on: u32 = 0
+    pub level: u32 = 0
+    /// Whether a button on the breadboard is held down, and the board's own BOOT button.
+    pub pressed: bool = false
+    pub boot: bool = false
+    pub knob: u32 = 0
+    pub sun: u32 = 0
+    /// The note that a buzzer plays, in hertz, or 0.
+    pub tone: u32 = 0
+}
+
+@derive(Copy)
+priv struct Span { now: Moment, ms: f32 }
+
+/// Everything since the program started, shortest first forgotten.
+pub struct Seen {
+    priv spans: Vec<Span> = []
+    /// Pins it made an output, ones it reads that are held high, and ones it has measured.
+    pub driven: u32 = 0
+    pub held_up: u32 = 0
+    pub measured: u32 = 0
+}
+
+priv const MOST_SPANS: u64 = 600
+priv const DROPPED: u64 = 200
+
+/// The bit of a light's color.
+pub fn color_bit(c: circuit.Color) -> u32 {
+    match c {
+        .Red => 1
+        .Yellow => 2
+        .Green => 4
+        .Blue => 8
+        _ => 16
+    }
+}
+
+priv const RED: u32 = 1
+priv const YELLOW: u32 = 2
+priv const GREEN: u32 = 4
+
+/// Takes note of how it was for `ms`.
+pub fn Seen.add(mut s: Seen, now: Moment, ms: f32) {
+    if ms <= 0.0 { return }
+    let n = s.spans.len()
+    if n > 0u64 && s.spans[n - 1u64].now == now { s.spans[n - 1u64].ms += ms; return }
+    s.spans.push(Span { now, ms })
+    if s.spans.len() > MOST_SPANS { s.spans.drop_front(DROPPED) }
+}
+
+pub fn Seen.new() -> Seen { Seen {} }
+
+pub fn Seen.forget(mut s: Seen) { s = Seen {} }
+
+/// What a program has to do for a step.
+@derive(Copy, Eq)
+pub enum Goal {
+    /// It has made a pin an output.
+    Output { pin: u64 }
+    /// It reads a pin that is held high.
+    ReadsHeld { pin: u64 }
+    /// It measures a pin.
+    Measures { pin: u64 }
+    /// A light is on.
+    Lit
+    /// A light goes on and off by itself.
+    Blinks
+    /// The same, at least four times each second.
+    BlinksFast
+    /// The light is on exactly while the button is held down.
+    Follows
+    /// The light changes with each press, and stays that way.
+    Toggles
+    /// Red, green, yellow, and red again, one at a time.
+    Traffic
+    /// The same, but with red and yellow together before green.
+    TrafficBoth
+    /// The light gets brighter as the knob is turned to the right, or to the left.
+    Dims
+    DimsBack
+    /// The light is on in the dark, and off when it is bright.
+    Night
+    /// The light gets brighter as it gets darker, and is only a little on in between.
+    NightSoft
+    /// A buzzer makes a sound.
+    Sounds
+    /// It plays at least three different notes.
+    Melody
+    /// It is quiet until BOOT is pressed, and plays then.
+    OnBoot
+}
+
+/// Long enough to see or hear.
+priv const A_WHILE: f32 = 80.0
+
+pub fn Seen.did(s: Seen, goal: Goal) -> bool {
+    match goal {
+        .Output { pin } => s.driven >> pin.to_u32() & 1u32 == 1u32
+        .ReadsHeld { pin } => s.held_up >> pin.to_u32() & 1u32 == 1u32
+        .Measures { pin } => s.measured >> pin.to_u32() & 1u32 == 1u32
+        .Lit => s.time_of { m => m.on != 0u32 } >= A_WHILE
+        .Blinks => s.blinks(5_000.0)
+        .BlinksFast => s.blinks(130.0)
+        .Follows => s.follows()
+        .Toggles => s.toggles()
+        .Traffic => s.shows([RED, GREEN, YELLOW, RED])
+        .TrafficBoth => s.shows([RED, RED | YELLOW, GREEN, YELLOW, RED])
+        .Dims => s.dims({ m => m.knob })
+        .DimsBack => s.dims({ m => 10u32 - m.knob })
+        .Night => s.is_night_light()
+        .NightSoft => s.dims({ m => 10u32 - m.sun }) && s.time_of { m => m.sun >= 2u32 && m.sun <= 8u32 && m.level >= 1u32 && m.level <= 6u32 } >= A_WHILE && !s.only_flickers()
+        .Sounds => s.time_of { m => m.tone != 0u32 } >= A_WHILE
+        .Melody => s.plays({ _ => true })
+        .OnBoot => s.plays_on_boot()
+    }
+}
+
+priv fn Seen.time_of(s: Seen, wanted: Moment -> bool) -> f32 {
+    let sum: f32 = 0.0
+    for p in s.spans { if wanted(p.now) { sum += p.ms } }
+    sum
+}
+
+priv fn lengthen(mut all: Vec<(u32, f32)>, what: u32, ms: f32) {
+    let n = all.len()
+    if n > 0u64 && all[n - 1u64].0 == what { all[n - 1u64].1 += ms } else { all.push((what, ms)) }
+}
+
+/// What was there one after the other, and for how long, leaving out what was too short to notice.
+priv fn Seen.runs(s: Seen, of: Moment -> u32, least: f32) -> Vec<(u32, f32)> {
+    let all: Vec<(u32, f32)> = []
+    for p in s.spans { lengthen(mut all, of(p.now), p.ms) }
+    let kept: Vec<(u32, f32)> = []
+    for (what, ms) in all { if ms >= least { lengthen(mut kept, what, ms) } }
+    kept
+}
+
+/// On and off in turn, none of them longer than `most`. The first and the last one may have been cut short.
+priv fn Seen.blinks(s: Seen, most: f32) -> bool {
+    let runs = s.runs({ m => if m.on != 0u32 { 1 } else { 0 } }, 15.0)
+    if runs.len() < 5u64 { return false }
+    for i in runs.len() - 4u64..runs.len() - 1u64 { if runs[i].1 > most { return false } }
+    true
+}
+
+priv fn Seen.follows(s: Seen) -> bool {
+    let down = s.time_of { m => m.pressed }
+    let up = s.time_of { m => !m.pressed }
+    let (right_down, right_up) = (s.time_of { m => m.pressed && m.on != 0u32 }, s.time_of { m => !m.pressed && m.on == 0u32 })
+    right_down >= A_WHILE && right_up >= A_WHILE && right_down > down * 0.7 && right_up > up * 0.7
+}
+
+priv fn Seen.toggles(s: Seen) -> bool {
+    // How the light is after each press, once the button is up again.
+    let after: Vec<bool> = []
+    let waiting = false
+    for (what, _) in s.runs({ m => (if m.pressed { 2u32 } else { 0u32 }) | (if m.on != 0u32 { 1u32 } else { 0u32 }) }, 40.0) {
+        if what & 2u32 != 0u32 { waiting = true } else if waiting { after.push(what == 1u32); waiting = false }
+    }
+    let n = after.len()
+    n >= 3u64 && after[n - 1u64] != after[n - 2u64] && after[n - 2u64] != after[n - 3u64]
+}
+
+priv fn Seen.shows(s: Seen, order: [u32]) -> bool {
+    let runs = [what for (what, _) in s.runs({ m => m.on }, 100.0) if what != 0u32]
+    for from in 0..runs.len() {
+        if from + order.len() > runs.len() { break }
+        if (for i in 0..order.len() { if runs[from + i] != order[i] { break false } } else { true }) { return true }
+    }
+    false
+}
+
+priv fn Seen.dims(s: Seen, turned: Moment -> u32) -> bool {
+    let dark = s.time_of { m => turned(m) <= 2u32 && m.level <= 3u32 }
+    let bright = s.time_of { m => turned(m) >= 8u32 && m.level >= 6u32 }
+    let wrong = s.time_of { m => turned(m) <= 2u32 && m.level >= 6u32 || turned(m) >= 8u32 && m.level <= 3u32 }
+    dark >= A_WHILE && bright >= A_WHILE && wrong < (dark + bright) * 0.2
+}
+
+priv fn Seen.is_night_light(s: Seen) -> bool {
+    let dark = s.time_of { m => m.sun <= 1u32 && m.on != 0u32 }
+    let bright = s.time_of { m => m.sun >= 9u32 && m.on == 0u32 }
+    let wrong = s.time_of { m => m.sun <= 1u32 && m.on == 0u32 || m.sun >= 9u32 && m.on != 0u32 }
+    dark >= A_WHILE && bright >= A_WHILE && wrong < (dark + bright) * 0.3
+}
+
+/// Whether the light never stayed at anything between off and full. A light that switches looks half on for a moment.
+priv fn Seen.only_flickers(s: Seen) -> bool {
+    for (what, ms) in s.runs({ m => if m.level >= 1u32 && m.level <= 6u32 { 1 } else { 0 } }, 0.0) { if what == 1u32 && ms >= A_WHILE { return false } }
+    true
+}
+
+priv fn Seen.plays(s: Seen, counts: Moment -> bool) -> bool {
+    let notes = [what for (what, _) in s.runs({ m => if counts(m) { m.tone } else { 0u32 } }, 30.0) if what != 0u32]
+    let different: Vec<u32> = []
+    for n in notes { if !different.any({ d => std.num.max(d, n) - std.num.min(d, n) <= n / 40u32 }) { different.push(n) } }
+    notes.len() >= 4u64 && different.len() >= 3u64
+}
+
+priv fn Seen.plays_on_boot(s: Seen) -> bool {
+    // Quiet for a while, then BOOT, and then a tune.
+    let quiet: f32 = 0.0
+    let pressed = false
+    let notes: Vec<u32> = []
+    for p in s.spans {
+        // A quick program plays its first note in the same moment.
+        if !pressed && p.now.boot && quiet >= 300.0 { pressed = true }
+        if !pressed {
+            if p.now.tone != 0u32 { quiet = 0.0 } else if !p.now.boot { quiet += p.ms }
+        } else if p.now.tone != 0u32 && (notes.is_empty() || notes[notes.len() - 1u64] != p.now.tone) { notes.push(p.now.tone) }
+    }
+    notes.len() >= 3u64
+}

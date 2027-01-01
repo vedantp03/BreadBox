@@ -1,0 +1,270 @@
+/// What has to be plugged in for a step, and where the next part could go.
+namespace learn
+
+/// A part that a project uses.
+@derive(Copy, Eq)
+pub enum What {
+    /// Of this color, or of any.
+    Light { color: Option<circuit.Color> }
+    Button
+    Knob
+    Sensor
+    Buzzer
+}
+
+/// Somewhere on the board that a wire can lead to.
+@derive(Copy, Eq)
+pub enum Spot { Pin { number: u64 }, Ground, Volts3 }
+
+/// A part, and what its legs have to lead to.
+@derive(Copy)
+pub struct Piece {
+    pub what: What
+    /// For a light, its longer leg first. For everything else, either way round is right.
+    pub first: Spot
+    pub second: Spot
+    /// Only a knob has a third leg, in the middle.
+    pub middle: Option<Spot> = .None
+}
+
+/// One thing that is either done or not. `piece` counts from 0 in the project's list.
+@derive(Copy, Eq)
+pub enum Need {
+    /// The part is plugged in.
+    In { piece: u64 }
+    /// A resistor shares a strip with one of the light's legs.
+    Resistor { piece: u64 }
+    /// The first, second or middle leg leads where it should. For a light, that can be through its resistor.
+    First { piece: u64 }
+    Second { piece: u64 }
+    Middle { piece: u64 }
+    /// A resistor of 10,000 ohms begins at the sensor's second leg, and its other end leads to ground.
+    Partner { piece: u64 }
+    PartnerGround { piece: u64 }
+    /// The blue line at the back leads to ground.
+    Rail
+}
+
+fn What.fits(w: What, k: circuit.Kind) -> bool {
+    match w {
+        .Light { color } => if k is .Light { color: has } { color is .None || color == .Some(has) } else { false }
+        .Button => k is .Button
+        .Knob => k is .Knob
+        .Sensor => k is .Sensor
+        .Buzzer => k is .Buzzer
+    }
+}
+
+fn What.kind(w: What) -> circuit.Kind {
+    match w {
+        .Light { color } => .Light { color: color ?? .Red }
+        .Button => .Button
+        .Knob => .Knob
+        .Sensor => .Sensor
+        .Buzzer => .Buzzer
+    }
+}
+
+/// How much a light's resistor may hold back: less would be too little, and with more the light stays dark.
+priv const LEAST_OHMS: u32 = 220
+priv const MOST_OHMS: u32 = 1_000
+pub const PARTNER_OHMS: u32 = 10_000
+
+/// What is joined to what, worked out once for a layout.
+priv struct Nets { joined: Vec<u64>, reached: Vec<circuit.Reached> }
+
+priv fn nets(l: circuit.Layout) -> Nets { Nets { joined: l.joined_strips(), reached: l.reached() } }
+
+priv fn Nets.leads(n: Nets, strip: u64, to: Spot) -> bool {
+    let r = n.reached[strip]
+    match to {
+        .Pin { number } => r.pins.contains(number)
+        .Ground => r.ground
+        .Volts3 => r.volts3
+    }
+}
+
+/// Whether a strip leads to nothing on the board.
+priv fn Nets.is_open(n: Nets, strip: u64) -> bool {
+    let r = n.reached[strip]
+    r.pins.is_empty() && !r.ground && !r.volts3 && !r.volts5
+}
+
+priv fn Nets.are_joined(n: Nets, a: u64, b: u64) -> bool { n.joined[a] == n.joined[b] }
+
+/// The strips under each leg: those of the first one, those of the second one, and that of a knob's middle one.
+priv fn sides(p: circuit.Part, turned: bool) -> (Vec<u64>, Vec<u64>, Option<u64>) {
+    let legs = [h.strip() for h in p.legs()]
+    let (a, b, middle): (Vec<u64>, Vec<u64>, Option<u64>) = match p.kind {
+        // The two legs on each side of a button are one piece of metal.
+        .Button => ([legs[0], legs[2]], [legs[1], legs[3]], .None)
+        .Knob => ([legs[0]], [legs[2]], .Some(legs[1]))
+        _ => ([legs[0]], [legs[1]], .None)
+    }
+    if turned { (b, a, middle) } else { (a, b, middle) }
+}
+
+/// The ends of the resistors that could be a light's, as strips.
+priv fn resistors(l: circuit.Layout, least: u32, most: u32) -> Vec<(u64, u64)> {
+    let all: Vec<(u64, u64)> = []
+    for p in l.parts { if p.kind is .Resistor { ohms } { if ohms >= least && ohms <= most { all.push((p.from.strip(), p.to.strip())); all.push((p.to.strip(), p.from.strip())) } } }
+    all
+}
+
+/// Whether one of these strips leads there, straight or through one of the resistors in `holds`.
+priv fn Nets.reaches(n: Nets, holds: Vec<(u64, u64)>, strips: Vec<u64>, to: Spot) -> bool {
+    for s in strips {
+        if n.leads(s, to) { return true }
+        for (a, b) in holds { if n.are_joined(a, s) && n.leads(b, to) { return true } }
+    }
+    false
+}
+
+priv fn Nets.meets(n: Nets, l: circuit.Layout, piece: Piece, p: circuit.Part, turned: bool, need: Need) -> bool {
+    let (first, second, middle) = sides(p, turned)
+    let light = piece.what is .Light { .. }
+    let holds = if light { resistors(l, LEAST_OHMS, MOST_OHMS) } else { [] }
+    match need {
+        .In { .. } => true
+        // A leg that leads straight to a pin has no resistor in its way, whatever else is there.
+        .Resistor { .. } => for s in [first[0], second[0]] { if n.is_open(s) { for (a, b) in holds { if n.are_joined(a, s) && !n.are_joined(b, s) { return true } } } } else { false }
+        .First { .. } => n.reaches(holds, first, piece.first)
+        .Second { .. } => n.reaches(holds, second, piece.second)
+        .Middle { .. } => if middle is .Some(s) && piece.middle is .Some(to) { n.leads(s, to) } else { false }
+        .Partner { .. } => n.partner_ends(l, piece, second[0]).len() > 0u64
+        .PartnerGround { .. } => n.partner_ends(l, piece, second[0]).any { b => n.leads(b, .Ground) }
+        .Rail => false
+    }
+}
+
+/// The far ends of the resistors that could be the partner of a sensor with its second leg on `strip`.
+priv fn Nets.partner_ends(n: Nets, l: circuit.Layout, piece: Piece, strip: u64) -> Vec<u64> { [b for (a, b) in resistors(l, PARTNER_OHMS, PARTNER_OHMS) if (n.are_joined(a, strip) || n.leads(a, piece.second)) && !n.are_joined(b, strip)] }
+
+fn Need.piece(n: Need) -> Option<u64> {
+    match n {
+        .In { piece } | .Resistor { piece } | .First { piece } | .Second { piece } | .Middle { piece } | .Partner { piece } | .PartnerGround { piece } => .Some(piece)
+        .Rail => .None
+    }
+}
+
+/// The part that plays a piece's role, and whether it is the other way round. Of several that could, it is the one
+/// that has most of its needs met.
+priv fn cast_of(l: circuit.Layout, n: Nets, pieces: Vec<Piece>, needs: Vec<Need>, piece: u64) -> Option<(circuit.Part, bool)> {
+    let best: Option<(circuit.Part, bool)> = .None
+    let most: u64 = 0
+    for p in l.parts {
+        if !pieces[piece].what.fits(p.kind) { continue }
+        for turned in [false, true] {
+            if turned && p.kind.is_light() { continue }
+            let met: u64 = 1
+            for need in needs { if need.piece() == .Some(piece) && n.meets(l, pieces[piece], p, turned, need) { met += 1u64 } }
+            if met > most { most = met; best = .Some((p, turned)) }
+        }
+    }
+    best
+}
+
+/// Which of these needs are met. `all` is everything the project needs, to tell which part plays which role.
+pub fn met(l: circuit.Layout, pieces: Vec<Piece>, all: Vec<Need>, needs: Vec<Need>) -> Vec<bool> {
+    let n = nets(l)
+    let cast = [cast_of(l, n, pieces, all, i) for i in 0..pieces.len()]
+    [if need.piece() is .Some(i) { if cast[i] is .Some((p, turned)) { n.meets(l, pieces[i], p, turned, need) } else { false } } else { n.reached[BACK_RAIL].ground } for need in needs]
+}
+
+priv const BACK_RAIL: u64 = circuit.Hole { row: circuit.BACK_MINUS, col: 0 }.strip()
+
+// Where the next part goes.
+
+/// The strip where the way from one of a light's legs ends at the moment: behind its resistor, if that is there.
+priv fn Nets.end_of(n: Nets, l: circuit.Layout, strips: Vec<u64>, light: bool) -> (u64, bool) {
+    if light && n.is_open(strips[0]) { for (a, b) in resistors(l, LEAST_OHMS, MOST_OHMS) { if n.are_joined(a, strips[0]) && n.is_open(b) { return (b, true) } } }
+    (strips[0], false)
+}
+
+/// What a wire for this need leads to, in words, such as "the resistor's free end".
+pub fn end_words(l: circuit.Layout, pieces: Vec<Piece>, all: Vec<Need>, need: Need) -> str {
+    let .Some(i) = need.piece() else { return "" }
+    let n = nets(l)
+    let light = pieces[i].what is .Light { .. }
+    if light && cast_of(l, n, pieces, all, i) is .Some((p, turned)) {
+        let (first, second, _) = sides(p, turned)
+        if n.end_of(l, if need is .First { .. } { first } else { second }, true).1 { return "the resistor's free end" }
+    }
+    if light { if need is .First { .. } { "the light's longer leg" } else { "the light's shorter leg" } } else { "the ${pieces[i].what.kind().noun()}" }
+}
+
+/// What a new part is wanted for.
+priv struct Wish { l: circuit.Layout, pieces: Vec<Piece>, all: Vec<Need>, need: Need, met: Vec<bool> }
+
+/// Whether it fits there, does what is wanted, and breaks nothing that was done already.
+priv fn Wish.helps(w: Wish, p: circuit.Part) -> bool {
+    if w.l.refusal(p.kind, p.from, p.to, 0) is .Some(_) { return false }
+    let with_it = w.l.clone()
+    let _ = with_it.add(p.kind, p.from, p.to) catch { circuit.Refused { .. } => return false }
+    if with_it.advice(circuit.Watch {}) is .Some(a) { if a.sort is .Wrong { return false } }
+    let after = met(with_it, w.pieces, w.all, w.all)
+    for i in 0..w.all.len() { if w.met[i] && !after[i] || w.all[i] == w.need && !after[i] { return false } }
+    true
+}
+
+/// A part that would meet `need`, which is one of `all`, in a place where it fits: where `model` has it if that works, or else near there.
+/// `.None` if nothing that is added could help.
+pub fn suggest(l: circuit.Layout, pieces: Vec<Piece>, all: Vec<Need>, need: Need, model: circuit.Layout) -> Option<circuit.Part> {
+    let wish = Wish { l: l.clone(), pieces: pieces.clone(), all: all.clone(), need, met: met(l, pieces, all, all) }
+    for p in model.parts { if wish.helps(p) { return .Some(p) } }
+    let kind: circuit.Kind = match need {
+        .In { piece } => pieces[piece].what.kind()
+        .Resistor { .. } => .Resistor { ohms: 330 }
+        .Partner { .. } => .Resistor { ohms: PARTNER_OHMS }
+        _ => .Wire { color: .Yellow }
+    }
+    if !kind.is_wire() { return wish.nearest_fit(kind, model) }
+    let n = nets(l)
+    let (starts, goal): (Vec<u64>, Spot) = if need.piece() is .Some(i) {
+        let .Some((p, turned)) = cast_of(l, n, pieces, all, i) else { return .None }
+        let (first, second, middle) = sides(p, turned)
+        let light = pieces[i].what is .Light { .. }
+        match need {
+            .First { .. } => ([n.end_of(l, first, light).0], pieces[i].first)
+            .Second { .. } => ([n.end_of(l, second, light).0], pieces[i].second)
+            .PartnerGround { .. } => {
+                let ends = n.partner_ends(l, pieces[i], second[0])
+                if ends.is_empty() { return .None }
+                ([ends[0]], .Ground)
+            }
+            _ => ([middle ?? 0u64], pieces[i].middle ?? .Ground)
+        }
+    } else { ([BACK_RAIL], .Ground) }
+    wish.shortest_wire(n, starts, goal)
+}
+
+/// The place for a part that is nearest to where the model has one like it.
+priv fn Wish.nearest_fit(w: Wish, kind: circuit.Kind, model: circuit.Layout) -> Option<circuit.Part> {
+    let like = for p in model.parts { if p.kind.word() == kind.word() { break p.from } } else { circuit.Hole { row: circuit.ROW_E, col: 24 } }
+    let places: Vec<(f32, circuit.Part)> = []
+    for turned in [false, true] {
+        for row in 0..circuit.ROWS { for col in 0..circuit.COLUMNS { if kind.ends_at(circuit.Hole { row, col }, turned) is .Some((from, to)) { places.push((from.away(like), circuit.Part { id: 0, kind, from, to })) } } }
+    }
+    w.first_of(move places)
+}
+
+/// The shortest wire from one of these strips to somewhere that leads to `goal`.
+priv fn Wish.shortest_wire(w: Wish, n: Nets, starts: Vec<u64>, goal: Spot) -> Option<circuit.Part> {
+    let (from, to): (Vec<circuit.Hole>, Vec<circuit.Hole>) = ([], [])
+    for s in 0..circuit.STRIPS {
+        for h in circuit.holes_of(s) {
+            if !w.l.is_free(h) { continue }
+            if n.leads(s, goal) { from.push(h) } else if n.are_joined(s, starts[0]) { to.push(h) }
+        }
+    }
+    let wires: Vec<(f32, circuit.Part)> = []
+    for a in from { for b in to { wires.push((a.away(b), circuit.Part { id: 0, kind: .Wire { color: w.l.wire_color(a, b) }, from: a, to: b })) } }
+    w.first_of(move wires)
+}
+
+priv fn Wish.first_of(w: Wish, move all: Vec<(f32, circuit.Part)>) -> Option<circuit.Part> {
+    let rest = move all
+    rest.sort_by_key { p => (p.0 * 100.0).to_u64() }
+    for (_, p) in rest { if w.helps(p) { return .Some(p) } }
+    .None
+}

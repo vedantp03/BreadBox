@@ -1,0 +1,307 @@
+/// The projects themselves: what they teach, and in which steps.
+namespace learn
+
+/// One step. It is done once all its needs are met or, for one in the program, once the program does what it should.
+pub struct Step {
+    pub title: str
+    /// What to do, and why. `END` stands for where the next wire leads to.
+    pub text: str
+    pub needs: Vec<Need> = []
+    pub goal: Option<Goal> = .None
+    /// The whole program with this step in it.
+    pub code: str = ""
+}
+
+/// Something to try once the project is done. What it takes is left to the person.
+pub struct More { pub text: str, pub goal: Goal }
+
+pub struct Project {
+    /// What its files are called.
+    pub id: str
+    pub name: str
+    pub about: str
+    pub pieces: Vec<Piece>
+    pub steps: Vec<Step>
+    /// How the finished circuit can look.
+    pub model: str
+    /// What it says at the end, and what to try then.
+    pub done: str
+    pub more: More
+}
+
+/// The text that the editor begins with.
+pub fn Project.start(p: Project) -> str { "// ${p.name}\n\nvoid setup() {\n  // What is written here happens once, at the start.\n\n}\n\nvoid loop() {\n  // What is written here happens over and over.\n\n}\n" }
+
+pub fn Step.is_code(s: Step) -> bool { s.goal is .Some(_) }
+
+priv fn light_on(pin: u64, color: Option<circuit.Color>) -> Piece { Piece { what: .Light { color }, first: .Pin { number: pin }, second: .Ground } }
+
+/// The steps that every project with one light begins with, after the first.
+priv fn light_steps() -> Vec<Step> {
+    [
+        Step {
+            title: "Put in a light with a resistor"
+            text: "Plug in a light, and a resistor that shares a column of five holes with one of its legs."
+            needs: [.In { piece: 0 }, .Resistor { piece: 0 }]
+        }
+        Step {
+            title: "Connect it to pin 4 and to GND"
+            text: "Run a wire from pin 4 to the light's longer leg, through the resistor if that is there, and another one from its shorter leg to a pin marked GND."
+            needs: [.First { piece: 0 }, .Second { piece: 0 }]
+        }
+    ]
+}
+
+/// The projects, in the order in which they build on each other.
+pub fn projects() -> Vec<Project> { [blink(), button(), traffic(), dimmer(), night_light(), melody()] }
+
+priv fn blink() -> Project {
+    Project {
+        id: "blink"
+        name: "Blink"
+        about: "Make a light go on and off. Everyone starts with this one."
+        pieces: [light_on(4, .None)]
+        model: "light red e26 e27\nresistor 330 c21 c26\nwire yellow pin4 a21\nwire black gnd a27\n"
+        steps: [
+            Step {
+                title: "Plug in a light"
+                text: "Take the light from the tray, and click a free hole to the right of the board. It has a longer and a shorter leg. Current only goes in at the longer one."
+                needs: [.In { piece: 0 }]
+            }
+            Step {
+                title: "Add a resistor"
+                text: "A resistor holds the current back, so that the light lasts. The five holes of a column are joined inside, so put one end of it in the same column as one of the light's legs."
+                needs: [.Resistor { piece: 0 }]
+            }
+            Step {
+                title: "Connect pin 4"
+                text: "Pins are how the chip reaches the world outside. Take a wire, click the free hole next to pin 4, and then a hole in the same column as END."
+                needs: [.First { piece: 0 }]
+            }
+            Step {
+                title: "Connect ground"
+                text: "Current always needs a way back. Run a wire from a pin marked GND, which is short for ground, to a hole in the same column as END."
+                needs: [.Second { piece: 0 }]
+            }
+            Step {
+                title: "Get pin 4 ready"
+                text: "The circuit is finished, and now it needs a program. Inside `setup`, write `pinMode(4, OUTPUT);` so that the chip can switch pin 4. Then press Run."
+                goal: .Some(.Output { pin: 4 })
+                code: "// Blink\n\nvoid setup() {\n  pinMode(4, OUTPUT);\n}\n\nvoid loop() {\n  // What is written here happens over and over.\n\n}\n"
+            }
+            Step {
+                title: "Switch the light on"
+                text: "Inside `loop`, write `digitalWrite(4, HIGH);` and press Run. HIGH puts 3.3 volts on the pin, and LOW puts 0 volts on it."
+                goal: .Some(.Lit)
+                code: "// Blink\n\nvoid setup() {\n  pinMode(4, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(4, HIGH);\n}\n"
+            }
+            Step {
+                title: "Make it blink"
+                text: "Below that, write `delay(500);` to wait for 500 milliseconds, which is half a second. Then switch the pin LOW, and wait again. After the last line, `loop` starts over."
+                goal: .Some(.Blinks)
+                code: "// Blink\n\nvoid setup() {\n  pinMode(4, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(4, HIGH);\n  delay(500);\n  digitalWrite(4, LOW);\n  delay(500);\n}\n"
+            }
+        ]
+        done: "It blinks! You built a circuit and wrote the program for it. Nearly every project with a board begins like this."
+        more: More { text: "Make it blink four times each second, or faster.", goal: .BlinksFast }
+    }
+}
+
+priv fn button() -> Project {
+    let steps = light_steps()
+    steps.push(Step {
+        title: "Plug in a button"
+        text: "It sits across the groove in the middle. Inside, pressing it joins its left side to its right side."
+        needs: [.In { piece: 1 }]
+    })
+    steps.push(Step {
+        title: "Connect the button"
+        text: "Run a wire from pin 5 to one side of the button, and one from the other side to a GND pin. While it is pressed, pin 5 is joined to ground."
+        needs: [.First { piece: 1 }, .Second { piece: 1 }]
+    })
+    steps.push(Step {
+        title: "Get both pins ready"
+        text: "Inside `setup`, pin 4 is an OUTPUT again. Add `pinMode(5, INPUT_PULLUP);` for the button. That holds pin 5 HIGH until the button pulls it LOW. Then press Run."
+        goal: .Some(.ReadsHeld { pin: 5 })
+        code: "// Button\n\nvoid setup() {\n  pinMode(4, OUTPUT);\n  pinMode(5, INPUT_PULLUP);\n}\n\nvoid loop() {\n  // What is written here happens over and over.\n\n}\n"
+    })
+    steps.push(Step {
+        title: "Let the button decide"
+        text: "Inside `loop`, use `if (digitalRead(5) == LOW)` to switch the light on, and `else` to switch it off. Press Run, and then hold the button down with the mouse."
+        goal: .Some(.Follows)
+        code: "// Button\n\nvoid setup() {\n  pinMode(4, OUTPUT);\n  pinMode(5, INPUT_PULLUP);\n}\n\nvoid loop() {\n  if (digitalRead(5) == LOW) {\n    digitalWrite(4, HIGH);\n  } else {\n    digitalWrite(4, LOW);\n  }\n}\n"
+    })
+    Project {
+        id: "button"
+        name: "Button"
+        about: "A light that is on while you hold a button down."
+        pieces: [light_on(4, .None), Piece { what: .Button, first: .Pin { number: 5 }, second: .Ground }]
+        model: "light red e26 e27\nresistor 330 c21 c26\nwire yellow pin4 a21\nwire black gnd a27\nbutton e22 f24\nwire blue pin5 a22\nwire black j17 j24\n"
+        steps
+        done: "The program now knows what is happening outside. Every doorbell and every keyboard works like this."
+        more: More { text: "Make each press switch the light over: on with the first one, off with the next. You will need a variable that remembers whether it is on.", goal: .Toggles }
+    }
+}
+
+priv fn traffic() -> Project {
+    Project {
+        id: "traffic"
+        name: "Traffic light"
+        about: "Three lights that take turns, and how to share ground."
+        pieces: [light_on(4, .Some(.Red)), light_on(5, .Some(.Yellow)), light_on(6, .Some(.Green))]
+        model: "light red h20 h21\nlight yellow h24 h25\nlight green h28 h29\nresistor 330 d20 g20\nresistor 330 d24 g24\nresistor 330 d28 g28\nwire black j17 back-17\nwire black back-21 j21\nwire black back-25 j25\nwire black back-29 j29\nwire red pin4 a20\nwire yellow pin5 a24\nwire green pin6 a28\n"
+        steps: [
+            Step {
+                title: "Plug in three lights"
+                text: "A red, a yellow and a green one, next to each other. Click a light's color before you put it in. Leave two free columns between them."
+                needs: [.In { piece: 0 }, .In { piece: 1 }, .In { piece: 2 }]
+            }
+            Step {
+                title: "A resistor for each"
+                text: "Each light needs its own. Press R to turn a resistor, so that it goes across the groove and takes less room."
+                needs: [.Resistor { piece: 0 }, .Resistor { piece: 1 }, .Resistor { piece: 2 }]
+            }
+            Step {
+                title: "Share the ground"
+                text: "The long blue line at the back is one single strip. Run one wire from a GND pin to it, and then everything else can use it."
+                needs: [.Rail]
+            }
+            Step {
+                title: "Connect the shorter legs"
+                text: "Run a wire from the blue line to the shorter leg of each light."
+                needs: [.Second { piece: 0 }, .Second { piece: 1 }, .Second { piece: 2 }]
+            }
+            Step {
+                title: "A pin for each light"
+                text: "Connect pin 4 to the red light, pin 5 to the yellow one and pin 6 to the green one, each through its resistor."
+                needs: [.First { piece: 0 }, .First { piece: 1 }, .First { piece: 2 }]
+            }
+            Step {
+                title: "Let them take turns"
+                text: "Make all three pins an OUTPUT. In `loop`, switch red on, wait, and switch it off again. Then do the same with green, and with yellow for a shorter time."
+                goal: .Some(.Traffic)
+                code: "// Traffic light\n\nconst int RED = 4;\nconst int YELLOW = 5;\nconst int GREEN = 6;\n\nvoid setup() {\n  pinMode(RED, OUTPUT);\n  pinMode(YELLOW, OUTPUT);\n  pinMode(GREEN, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(RED, HIGH);\n  delay(2000);\n  digitalWrite(RED, LOW);\n\n  digitalWrite(GREEN, HIGH);\n  delay(2000);\n  digitalWrite(GREEN, LOW);\n\n  digitalWrite(YELLOW, HIGH);\n  delay(700);\n  digitalWrite(YELLOW, LOW);\n}\n"
+            }
+        ]
+        done: "Three lights, three pins and one ground. Bigger projects are mostly more of the same."
+        more: More { text: "In many countries red and yellow are on together for a moment before green. Can you add that?", goal: .TrafficBoth }
+    }
+}
+
+priv fn dimmer() -> Project {
+    let steps = light_steps()
+    steps.push(Step {
+        title: "Plug in a knob"
+        text: "It has three legs. Inside, a strip that resists the current goes from one outer leg to the other, and turning the knob slides the middle leg along it."
+        needs: [.In { piece: 1 }]
+    })
+    steps.push(Step {
+        title: "Connect its outer legs"
+        text: "One goes to GND and the other one to 3V3. Now there are 0 volts at one end of the strip and 3.3 volts at the other."
+        needs: [.First { piece: 1 }, .Second { piece: 1 }]
+    })
+    steps.push(Step {
+        title: "Connect its middle leg"
+        text: "Run a wire from it to pin 3. The further you turn the knob, the more of the 3.3 volts get there. Only pins 0 to 4 can measure that."
+        needs: [.Middle { piece: 1 }]
+    })
+    steps.push(Step {
+        title: "Measure it"
+        text: "Write `Serial.begin(115200);` in `setup`. In `loop`, write `Serial.println(analogRead(3));` and a delay. Press Run, turn the knob, and watch the numbers at the top right. They go from 0 to 4095."
+        goal: .Some(.Measures { pin: 3 })
+        code: "// Knob\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(4, OUTPUT);\n}\n\nvoid loop() {\n  Serial.println(analogRead(3));\n  delay(100);\n}\n"
+    })
+    steps.push(Step {
+        title: "Dim the light with it"
+        text: "`analogWrite(4, x)` switches pin 4 so fast that the light only looks dimmer. It takes 0 to 255, so divide what you measure by 16. Press Run, and turn the knob all the way both ways."
+        goal: .Some(.Dims)
+        code: "// Knob\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(4, OUTPUT);\n}\n\nvoid loop() {\n  int turned = analogRead(3);\n  Serial.println(turned);\n  analogWrite(4, turned / 16);\n  delay(20);\n}\n"
+    })
+    Project {
+        id: "knob"
+        name: "Knob"
+        about: "Turn a knob to dim a light, and measure a voltage."
+        pieces: [light_on(4, .None), Piece { what: .Knob, first: .Ground, second: .Volts3, middle: .Some(.Pin { number: 3 }) }]
+        model: "light red e28 e29\nresistor 330 c23 c28\nwire yellow pin4 a23\nwire black gnd a29\nknob h21 h25\nwire black j17 j21\nwire red 3v3 j25\nwire green pin3 j23\n"
+        steps
+        done: "You turned a movement into a number, and the number into light. Volume knobs and joysticks do the same."
+        more: More { text: "Make it work the other way round, so that the light is brightest with the knob turned all the way to the left.", goal: .DimsBack }
+    }
+}
+
+priv fn night_light() -> Project {
+    let steps = light_steps()
+    steps.push(Step {
+        title: "Plug in the light sensor"
+        text: "It is a resistor that changes: it lets more current through the brighter it is."
+        needs: [.In { piece: 1 }]
+    })
+    steps.push(Step {
+        title: "Connect the sensor"
+        text: "Run a wire from 3V3 to one of its legs, and one from the other leg to pin 2."
+        needs: [.First { piece: 1 }, .Second { piece: 1 }]
+    })
+    steps.push(Step {
+        title: "Give it a partner"
+        text: "A pin measures volts, not resistance. Take a resistor, choose 10,000 ohms, and let it lead from the leg at pin 2 to GND. The two then share the 3.3 volts, and pin 2 gets more of them the brighter it is."
+        needs: [.Partner { piece: 1 }, .PartnerGround { piece: 1 }]
+    })
+    steps.push(Step {
+        title: "Measure the light"
+        text: "Print `analogRead(2)` over and over, as with the knob. Press Run, click the sensor, and move its slider from dark to bright. Which number is in the middle?"
+        goal: .Some(.Measures { pin: 2 })
+        code: "// Night light\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(4, OUTPUT);\n}\n\nvoid loop() {\n  Serial.println(analogRead(2));\n  delay(100);\n}\n"
+    })
+    steps.push(Step {
+        title: "On in the dark"
+        text: "Use `if (analogRead(2) < 2000)` to switch the light on, and `else` to switch it off. Press Run, and make it dark and then bright."
+        goal: .Some(.Night)
+        code: "// Night light\n\nvoid setup() {\n  Serial.begin(115200);\n  pinMode(4, OUTPUT);\n}\n\nvoid loop() {\n  int bright = analogRead(2);\n  Serial.println(bright);\n  if (bright < 2000) {\n    digitalWrite(4, HIGH);\n  } else {\n    digitalWrite(4, LOW);\n  }\n  delay(100);\n}\n"
+    })
+    Project {
+        id: "night"
+        name: "Night light"
+        about: "A light that goes on by itself when it gets dark."
+        pieces: [light_on(4, .None), Piece { what: .Sensor, first: .Volts3, second: .Pin { number: 2 } }]
+        model: "light white e26 e27\nresistor 330 c21 c26\nwire yellow pin4 a21\nwire black gnd a27\nsensor h20 h21\nwire red 3v3 j20\nwire green pin2 j21\nresistor 10000 g21 g26\nwire black j17 j26\n"
+        steps
+        done: "It decides for itself. Street lamps and phone screens do this, and most sensors are read in the same way."
+        more: More { text: "Let it fade in: the darker it gets, the brighter the light. `analogWrite` can do that.", goal: .NightSoft }
+    }
+}
+
+priv fn melody() -> Project {
+    Project {
+        id: "melody"
+        name: "Melody"
+        about: "Play a tune on a buzzer, with a list of notes."
+        pieces: [Piece { what: .Buzzer, first: .Pin { number: 6 }, second: .Ground }]
+        model: "buzzer e22 e25\nwire yellow pin6 a22\nwire black gnd a25\n"
+        steps: [
+            Step {
+                title: "Plug in the buzzer"
+                text: "There is a thin plate inside that bends when there is a voltage across it. Switched on and off fast enough, it makes a sound."
+                needs: [.In { piece: 0 }]
+            }
+            Step {
+                title: "Connect it"
+                text: "Run a wire from pin 6 to one of its legs, and one from the other leg to GND. It lets so little current through that it needs no resistor."
+                needs: [.First { piece: 0 }, .Second { piece: 0 }]
+            }
+            Step {
+                title: "Play one note"
+                text: "Inside `setup`, write `tone(6, 262);` and press Run. That switches pin 6 on and off 262 times each second, which is the note C."
+                goal: .Some(.Sounds)
+                code: "// Melody\n\nvoid setup() {\n  tone(6, 262);\n}\n\nvoid loop() {\n  // What is written here happens over and over.\n\n}\n"
+            }
+            Step {
+                title: "Play a tune"
+                text: "Put the notes in a list above `setup`, such as `int notes[] = {262, 294, 330, 349, 392};` and use a `for` loop to play one after the other, with a delay after each."
+                goal: .Some(.Melody)
+                code: "// Melody\n\nint notes[] = {262, 262, 392, 392, 440, 440, 392, 0};\n\nvoid setup() {\n  pinMode(6, OUTPUT);\n}\n\nvoid loop() {\n  for (int i = 0; i < 8; i++) {\n    if (notes[i] > 0) {\n      tone(6, notes[i]);\n    }\n    delay(300);\n    noTone(6);\n    delay(50);\n  }\n}\n"
+            }
+        ]
+        done: "That was a list, a loop and a little physics. Alarms and toys make their sounds like this."
+        more: More { text: "Let it stay quiet until someone presses the BOOT button on the board, and play the tune then. That button is on pin 9, and reads LOW while it is pressed.", goal: .OnBoot }
+    }
+}

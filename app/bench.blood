@@ -20,6 +20,9 @@ struct Bench {
     layout: circuit.Layout = circuit.Layout {}
     /// What the program did with its pins so far.
     watch: circuit.Watch = circuit.Watch {}
+    /// What could be seen and heard of it, for the projects.
+    seen: learn.Seen = learn.Seen.new()
+    ear: Ear = Ear {}
     /// The program as it is in the chip's flash.
     priv file: Vec<u8> = []
     /// When the chip was last moved on, on the Mac's clock.
@@ -101,6 +104,8 @@ fn rewire(mut b: Bench) {
     if std.mem.take(mut b.chip) is .Some(taken) {
         let chip = move taken
         chip.hardware.around = move around
+        // A buzzer sounds like every single time its pin is switched. Lights only need the average.
+        chip.hardware.pins.every_switch = b.has_buzzer()
         shine(mut b.ui, glow_of(mut chip, mut b.watch))
         b.chip = .Some(move chip)
     } else {
@@ -137,10 +142,20 @@ fn clear(mut b: Bench) {
     b.pace = 1.0
     b.ui.run = .Stopped
     b.watch = circuit.Watch {}
+    b.seen.forget()
+    b.ear = Ear {}
     shine(mut b.ui, [])
     b.ui.tenths = 0
     b.ui.lines.clear()
     b.ui.problem = ""
+}
+
+/// Takes the program off the chip, so that the next one doesn't run beside what is left of it.
+fn Bench.forget_program(mut b: Bench) {
+    clear(mut b)
+    b.file = []
+    b.ui.running = ""
+    b.ui.has_code = false
 }
 
 fn pause(mut b: Bench) { if b.ui.run is .Running { .. } { b.ui.run = .Paused } }
@@ -175,10 +190,13 @@ priv fn move_on(mut b: Bench, mut chip: c3.Chip, ticks: u64) {
     let at = from
     let sums: Vec<f32> = Vec.filled(b.ui.lamps.len(), 0.0f32)
     let going = true
+    let sounds = b.has_buzzer()
     while going {
         // Until the program does something else with its pins, each light keeps its brightness.
         let levels = glow_of(mut chip, mut b.watch)
+        let volts = if sounds { volts_on_buzzers(mut chip) } else { 0.0f32 }
         going = chip.follow(from + ticks)
+        if sounds { b.ear.hear(volts, chip.hardware.now - at) }
         for k in 0..std.num.min(sums.len(), levels.len()) { sums[k] += levels[k] * (chip.hardware.now - at).to_f64().to_f32() }
         at = chip.hardware.now
     }
@@ -187,11 +205,47 @@ priv fn move_on(mut b: Bench, mut chip: c3.Chip, ticks: u64) {
     listen(mut b.ui, mut b.unfinished, chip.hardware.serial.take().view_of())
     // A light that blinks too fast to see looks dimmer instead. After a crash, the pins stay as they are.
     if chip.crash is .Some(_) { shine(mut b.ui, glow_of(mut chip, mut b.watch)) } else if at > from { shine(mut b.ui, [x / (at - from).to_f64().to_f32() for x in sums]) }
+    note(mut b, chip, (at - from).to_f64() * 1000.0 / c3.TICKS_PER_SECOND.to_f64())
     if chip.crash is .Some(trap) {
         b.ui.run = .Stopped
         b.ui.problem = if b.ui.running.is_empty() { crash_sentence(trap) } else { own_crash(chip) }
     }
 }
+
+priv fn Bench.has_buzzer(b: Bench) -> bool { b.layout.parts.any { p => p.kind is .Buzzer } }
+
+/// The voltage across all the buzzers together at this moment.
+priv fn volts_on_buzzers(mut chip: c3.Chip) -> f32 {
+    let i = chip.hardware.around.look(chip.hardware.pins.drive())
+    let sum: f32 = 0.0
+    for v in chip.hardware.around.known[i].buzz { sum += v }
+    sum
+}
+
+/// Takes note of how everything was for the last `ms`, for the projects.
+priv fn note(mut b: Bench, chip: c3.Chip, ms: f64) {
+    let now = learn.Moment { boot: b.layout.boot, tone: b.ear.tone() }
+    let lights = b.layout.lights()
+    for k in 0..std.num.min(lights.len(), b.ui.lamps.len()) {
+        let level = b.ui.lamps[k].level
+        if b.layout.parts[lights[k]].kind is .Light { color } { if level > 0.05 { now.on = now.on | learn.color_bit(color) } }
+        now.level = std.num.max(now.level, in_tenths(level))
+    }
+    for p in b.layout.parts {
+        match p.kind {
+            .Button => now.pressed = now.pressed || p.set > 0.5
+            .Knob => now.knob = in_tenths(p.set)
+            .Sensor => now.sun = in_tenths(p.set)
+            _ => {}
+        }
+    }
+    b.seen.add(now, ms.to_f32())
+    b.seen.driven = b.seen.driven | chip.hardware.pins.drive().driven
+    b.seen.held_up = b.seen.held_up | chip.hardware.pins.drive().up & chip.hardware.pins.inputs()
+    b.seen.measured = b.seen.measured | chip.hardware.measured
+}
+
+priv fn in_tenths(x: f32) -> u32 { (std.f32.min(std.f32.max(x, 0.0), 1.0) * 10.0 + 0.5).to_u32() }
 
 priv fn tenths(ticks: u64) -> u64 { ticks / (c3.TICKS_PER_SECOND / 10u64) }
 

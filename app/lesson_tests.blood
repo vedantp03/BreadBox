@@ -1,0 +1,234 @@
+/// Goes through the projects the way a beginner would, on the real chip: every step done for them, every program
+/// tried out with a hand on the parts, and an answer to everything there is to try at the end.
+namespace app
+
+/// Lets time go by, and lets the window catch up with it.
+priv fn Table.goes_on(mut t: Table, ms: u64) needs { std.sys.Fs } {
+    for _i in 0..ms / 50u64 {
+        let from = t.w.b.at_ns
+        advance(mut t.w.b, from + 50u64 * MS)
+        t.w.catch_up()
+    }
+}
+
+/// Sets the first part that is called `word`, as a hand would.
+priv fn Table.sets(mut t: Table, word: str, to: f32) {
+    for p in t.w.b.layout.parts.clone() { if p.kind.word() == word { let _ = t.w.b.layout.set(p.id, to); break } }
+    rewire(mut t.w.b)
+}
+
+/// Uses what is on the breadboard for long enough to see what the program does with it.
+priv fn Table.plays_with(mut t: Table, id: str) needs { std.sys.Fs } {
+    match id {
+        "blink" => t.goes_on(2_500)
+        "button" => for _i in 0..4u64 { t.goes_on(200); t.sets("button", 1.0); t.goes_on(200); t.sets("button", 0.0) }
+        "traffic" => t.goes_on(6_500)
+        "knob" => for to in [0.0f32, 0.5f32, 1.0f32] { t.sets("knob", to); t.goes_on(250) }
+        "night" => for to in [0.0f32, 0.3f32, 0.5f32, 1.0f32] { t.sets("sensor", to); t.goes_on(300) }
+        _ => {
+            t.goes_on(1_000)
+            t.w.b.layout.boot = true
+            rewire(mut t.w.b)
+            t.goes_on(200)
+            t.w.b.layout.boot = false
+            rewire(mut t.w.b)
+            t.goes_on(1_500)
+        }
+    }
+}
+
+priv fn Table.lesson(t: Table) -> view.Lesson {
+    let .Some(l) = t.w.b.ui.learn.open else { assert false; return view.Lesson { name: "" } }
+    l.clone()
+}
+
+/// What a person could write for what there is to try.
+priv fn answer_to(id: str) -> str {
+    match id {
+        "blink" => "void setup() { pinMode(4, OUTPUT); }\nvoid loop() { digitalWrite(4, HIGH); delay(100); digitalWrite(4, LOW); delay(100); }"
+        "button" => "bool on = false;\nvoid setup() { pinMode(4, OUTPUT); pinMode(5, INPUT_PULLUP); }\nvoid loop() {\n  if (digitalRead(5) == LOW) {\n    on = !on;\n    digitalWrite(4, on);\n    while (digitalRead(5) == LOW) { delay(5); }\n  }\n  delay(5);\n}"
+        "traffic" => "void setup() { pinMode(4, OUTPUT); pinMode(5, OUTPUT); pinMode(6, OUTPUT); }\nvoid loop() {\n  digitalWrite(4, HIGH); delay(400);\n  digitalWrite(5, HIGH); delay(200);\n  digitalWrite(4, LOW); digitalWrite(5, LOW);\n  digitalWrite(6, HIGH); delay(400); digitalWrite(6, LOW);\n  digitalWrite(5, HIGH); delay(200); digitalWrite(5, LOW);\n}"
+        "knob" => "void setup() { }\nvoid loop() { analogWrite(4, 255 - analogRead(3) / 16); delay(10); }"
+        "night" => "void setup() { }\nvoid loop() { analogWrite(4, 255 - analogRead(2) / 16); delay(10); }"
+        _ => "int notes[] = {262, 330, 392, 523};\nvoid setup() { pinMode(9, INPUT_PULLUP); }\nvoid loop() {\n  if (digitalRead(9) == LOW) {\n    for (int i = 0; i < 4; i++) { tone(6, notes[i]); delay(200); }\n    noTone(6);\n  }\n  delay(10);\n}"
+    }
+}
+
+/// Everything there is to one project, from an empty breadboard to what there is to try at the end.
+priv fn goes_through(i: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let t = table("light red e26 e27\n")
+    defer t.talk.close()
+    t.does(.OpenProject { index: i })
+    let p = learn.projects()[i].clone()
+    assert t.has() == "" && t.lesson().name == p.name && t.lesson().step == 0u64 && t.w.b.ui.mistake is .None
+    for k in 0..p.steps.len() {
+        assert t.lesson().step == k && t.lesson().title == p.steps[k].title && t.lesson().end is .None
+        t.does(.DoStep)
+        if p.steps[k].is_code() {
+            assert t.w.b.ui.mistake is .None && t.w.b.ui.code.value == p.steps[k].code
+            t.plays_with(p.id)
+        }
+        // A step that is done stays done.
+        assert t.lesson().done == [n <= k for n in 0..p.steps.len()]
+        assert t.w.b.ui.dock.advice is .None
+    }
+    let .Some(end) = t.lesson().end else { assert false; return }
+    assert t.w.b.ui.learn.projects[i].done && !end.more_done && !t.w.b.ui.learn.projects[i].more
+    t.w.b.ui.code.put(answer_to(p.id))
+    t.does(.Run)
+    assert t.w.b.ui.mistake is .None
+    t.plays_with(p.id)
+    let .Some(after) = t.lesson().end else { assert false; return }
+    assert after.more_done && t.w.b.ui.learn.projects[i].more && t.w.lesson.done == [p.id.clone(), "${p.id}+"]
+}
+
+test "blink can be finished, and so can what comes after it" { provide { std.sys.Host, std.tasks.PoolTasks } { goes_through(0) } }
+
+test "the button project can be finished, and so can what comes after it" { provide { std.sys.Host, std.tasks.PoolTasks } { goes_through(1) } }
+
+test "the traffic light can be finished, and so can what comes after it" { provide { std.sys.Host, std.tasks.PoolTasks } { goes_through(2) } }
+
+test "the knob project can be finished, and so can what comes after it" { provide { std.sys.Host, std.tasks.PoolTasks } { goes_through(3) } }
+
+test "the night light can be finished, and so can what comes after it" { provide { std.sys.Host, std.tasks.PoolTasks } { goes_through(4) } }
+
+test "the melody can be finished, and so can what comes after it" { provide { std.sys.Host, std.tasks.PoolTasks } { goes_through(5) } }
+
+test "a person's own circuit and program wait until the project is put away" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let t = table("light green e22 e23\n")
+        defer t.talk.close()
+        t.w.shelf = Shelf { path: .Some(dir.join("BreadBox/program.ino")?) }
+        t.does(.Take { kind: .Buzzer })
+        t.tap_at(t.over("h26"))
+        let mine = t.has()
+        t.w.b.ui.code.put("// Mine\nvoid setup() { }\nvoid loop() { }\n")
+        t.does(.Run)
+        t.does(.OpenProject { index: 0 })
+        assert t.has() == "" && t.w.b.ui.program == "Blink" && !t.w.b.ui.dock.undo
+        t.does(.DoStep)
+        t.does(.DoStep)
+        let theirs = t.has()
+        t.w.b.ui.code.put("// Blink, by me\nvoid setup() { }\nvoid loop() { }\n")
+        // From one project to the next, and not by way of the person's own.
+        t.does(.NextProject)
+        assert t.has() == "" && t.w.b.ui.program == "Button"
+        t.does(.CloseProject)
+        assert t.has() == mine && t.w.b.ui.program == "Mine" && t.w.b.ui.code.value.starts_with("// Mine") && t.w.b.ui.learn.open is .None
+        // What could be undone before can be undone now.
+        t.does(.Undo)
+        assert t.has() == "light green e22 e23\n"
+        // Both are on disk as well, each on its own.
+        let again = Shelf { path: t.w.shelf.path.clone() }
+        assert again.parts().text() == "light green e22 e23\n" && (again.program() ?? "").starts_with("// Mine")
+        let other = again.for_project("blink")
+        assert other.parts("").text() == theirs && (other.program() ?? "").starts_with("// Blink, by me")
+        t.does(.OpenProject { index: 0 })
+        assert t.has() == theirs && t.w.b.ui.program == "Blink, by me" && t.lesson().step == 2u64
+    }
+}
+
+test "what was finished is remembered, and can be started over" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let t = table("")
+        defer t.talk.close()
+        t.w.shelf = Shelf { path: .Some(dir.join("BreadBox/program.ino")?) }
+        t.does(.OpenProject { index: 0 })
+        for _i in 0..7u64 { t.does(.DoStep); t.goes_on(100) }
+        t.goes_on(2_500)
+        assert t.lesson().end is .Some(_)
+        // Another program doesn't undo it, but without the circuit it isn't there any more.
+        t.w.b.ui.code.put("void setup() { }\nvoid loop() { }\n")
+        t.does(.Run)
+        assert t.lesson().end is .Some(_)
+        t.does(.CloseProject)
+        let again = Shelf { path: t.w.shelf.path.clone() }
+        assert again.done() == ["blink"]
+        t.does(.OpenProject { index: 0 })
+        assert t.lesson().end is .Some(_) && !t.w.lesson.showing
+        t.does(.StartOver)
+        assert t.has() == "" && t.lesson().step == 0u64 && t.lesson().end is .None && again.done().is_empty()
+        assert t.w.b.ui.code.value == learn.projects()[0].start()
+        t.does(.Undo)
+        assert !t.has().is_empty()
+    }
+}
+
+test "the place for the next part is marked until it is there" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("")
+        defer t.talk.close()
+        // Without being asked in the first project, and only when asked in the others.
+        t.does(.OpenProject { index: 1 })
+        assert t.w.b.ui.dock.marks.is_empty() && t.w.b.ui.dock.wanted is .None
+        t.does(.OpenProject { index: 0 })
+        for (word, holes) in [("light", 2u64), ("resistor", 2u64), ("wire", 2u64), ("wire", 2u64)] {
+            let .Some(kind) = t.w.b.ui.dock.wanted else { assert false; return }
+            assert kind.word() == word && t.w.b.ui.dock.marks.len() == holes
+            let (from, to) = (t.w.b.ui.dock.marks[0].clone(), t.w.b.ui.dock.marks[1].clone())
+            assert from.label == (if word == "light" { "longer leg" } else { "" }) && to.label == ""
+            let step = t.lesson().step
+            // A person who does what the marks say gets to the next step.
+            t.does(.Take { kind })
+            if word == "wire" { t.tap_at((from.x, from.y)); t.tap_at((to.x, to.y)); t.does(.PutAway) } else {
+                // Wherever in the marks the click is, the legs go where they belong.
+                for (x, y) in [(to.x, to.y), ((from.x + to.x) / 2.0, (from.y + to.y) / 2.0), (from.x, from.y)] {
+                    t.does(.Hover { x, y })
+                    let .Some(ghost) = t.w.hands.ghost else { assert false; return }
+                    assert ghost.fits && t.near(ghost.part.from, from) && t.near(ghost.part.to, to)
+                }
+                t.tap_at((to.x, to.y))
+            }
+            assert t.lesson().step == step + 1u64
+        }
+        assert t.lesson().code && t.w.b.ui.dock.marks.is_empty()
+    }
+}
+
+test "while the place is marked, the tray hands out what belongs there" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("")
+        defer t.talk.close()
+        t.does(.OpenProject { index: 2 })
+        t.does(.ShowStep)
+        let any = circuit.Kind.Light { color: .Red }
+        for color in [circuit.Color.Red, circuit.Color.Yellow, circuit.Color.Green] {
+            assert t.w.b.ui.dock.wanted == .Some(.Light { color })
+            t.does(.Take { kind: any })
+            assert t.w.b.ui.dock.held == .Some(.Light { color })
+            let m = t.w.b.ui.dock.marks[0].clone()
+            t.tap_at((m.x, m.y))
+        }
+        assert t.lesson().step == 1u64
+        // Away from the marks it is a part like any other, and without them too.
+        t.does(.ShowStep)
+        t.does(.Take { kind: any })
+        assert t.w.b.ui.dock.held == .Some(any)
+    }
+}
+
+priv fn Table.near(t: Table, h: circuit.Hole, m: view.Mark) -> bool { if t.w.stage.seen(board.hole_at(h)) is .Some((x, y, _)) { std.f32.abs(x - m.x) < 1.0 && std.f32.abs(y - m.y) < 1.0 } else { false } }
+
+test "in a project only what is wrong is said, and not what is still missing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("light red e26 e27\n")
+        defer t.talk.close()
+        t.does(.Home)
+        assert t.w.b.ui.dock.advice is .Some(_)
+        t.does(.OpenProject { index: 0 })
+        t.does(.DoStep)
+        assert t.w.b.ui.dock.advice is .None
+        // Straight from 3.3 volts to ground, with nothing to hold the current back.
+        t.w.b.layout = circuit.read_layout("light red e26 e27\nwire red 3v3 a26\nwire black gnd a27\n")?
+        t.w.changed()
+        t.w.catch_up()
+        let .Some(a) = t.w.b.ui.dock.advice else { assert false; return }
+        assert a.sort is .Wrong
+        t.does(.CloseProject)
+        assert t.has() == "light red e26 e27\n" && t.w.b.ui.dock.advice is .Some(_)
+    }
+}

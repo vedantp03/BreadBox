@@ -1,0 +1,176 @@
+/// The projects: which one is open, how far it has got, and the person's own circuit while it waits.
+namespace app
+
+/// What was on the desk before a project was opened.
+priv struct Desk { code: view.Draft, layout: circuit.Layout, shelf: Shelf, path: Option<str>, past: Vec<circuit.Layout> }
+
+struct Lesson {
+    all: Vec<learn.Project> = learn.projects()
+    /// The project that is open.
+    open: Option<u64> = .None
+    /// The names of the ones that are done. With a "+", what there was to try is done too.
+    done: Vec<str> = []
+    /// Whether the place for the next part is marked.
+    showing: bool = false
+    priv so_far: u64 = 0
+    priv own: Option<Desk> = .None
+    /// The step that is next, and the part that it needs, for the layout that was looked at last.
+    at: u64 = 0
+    next: Option<circuit.Part> = .None
+    priv looked_at: str = "?"
+}
+
+fn Lesson.project(s: Lesson) -> Option<learn.Project> { if s.open is .Some(i) { .Some(s.all[i].clone()) } else { .None } }
+
+priv fn Lesson.is_done(s: Lesson, name: str) -> bool { s.done.any { d => d == name } }
+
+/// Puts the circuit and the program away, and gets out those of a project.
+fn Workshop.open_project(mut w: Workshop, i: u64) needs { std.sys.Fs } {
+    if i >= w.lesson.all.len() { return }
+    w.empty_hand()
+    w.shelf.keep(w.b.ui.code.value)
+    if w.lesson.open is .None { w.lesson.own = .Some(Desk { code: w.b.ui.code.clone(), layout: w.b.layout.clone(), shelf: std.mem.replace(mut w.shelf, Shelf {}), path: std.mem.take(mut w.path), past: w.hands.take_past() }) }
+    let p = w.lesson.all[i].clone()
+    w.shelf = if w.lesson.own is .Some(own) { own.shelf.for_project(p.id) } else { Shelf {} }
+    w.lesson.open = .Some(i)
+    w.lesson.so_far = 0
+    // In the first one, a beginner shouldn't have to look for the help.
+    w.lesson.showing = i == 0u64 && !w.lesson.is_done(p.id)
+    w.b.layout = w.shelf.parts("")
+    let code = w.shelf.program() ?? p.start()
+    w.shelf.last = code.clone()
+    w.b.ui.code = view.Draft.of(code)
+    w.hands.forget()
+    w.b.ui.tab = if w.begin() { .Learn } else { .Code }
+    w.b.ui.moved = true
+    let _ = w.stage.look_down()
+}
+
+/// Puts the project away, and the person's own circuit and program back.
+fn Workshop.close_project(mut w: Workshop) needs { std.sys.Fs } {
+    if w.lesson.open is .None { return }
+    w.empty_hand()
+    w.shelf.keep(w.b.ui.code.value)
+    w.lesson.open = .None
+    w.lesson.showing = false
+    if std.mem.take(mut w.lesson.own) is .Some(own) {
+        w.b.layout = own.layout.clone()
+        w.shelf = own.shelf.clone()
+        w.path = own.path.clone()
+        w.b.ui.code = own.code.clone()
+        w.hands.forget()
+        w.hands.give_past(own.past.clone())
+    }
+    let _ = w.begin()
+    w.go_home()
+}
+
+/// Starts what is on the desk now, as when BreadBox opens. False if there is a mistake in the program.
+priv fn Workshop.begin(mut w: Workshop) -> bool needs { std.sys.Fs } {
+    w.pointer.clear()
+    w.b.ui.mistake = .None
+    w.b.forget_program()
+    w.replugged()
+    if w.b.ui.code.value.is_empty() && w.path is .Some(p) { load(mut w.b, p); return true }
+    app.build(mut w.b, std.perf.now_ns())
+}
+
+/// Looks at how far the project is, and shows that.
+fn Workshop.follow_lesson(mut w: Workshop) needs { std.sys.Fs } {
+    w.b.ui.learn.projects = [view.Project { name: p.name.clone(), about: p.about.clone(), done: w.lesson.is_done(p.id), more: w.lesson.is_done("${p.id}+") } for p in w.lesson.all]
+    w.b.ui.learn.open = .None
+    let .Some(i) = w.lesson.open else { return }
+    let p = w.lesson.all[i].clone()
+    let now = p.progress(w.b.layout, w.b.seen, w.lesson.so_far)
+    w.lesson.so_far = now.so_far
+    // What was finished once stays finished while its circuit is there, whatever the program does now.
+    let wired = now.at >= p.steps.len() || p.steps[now.at].is_code()
+    let finished = now.at == p.steps.len() || wired && w.lesson.is_done(p.id)
+    if now.at == p.steps.len() { w.tick(p.id) }
+    if finished && w.b.seen.did(p.more.goal) { w.tick("${p.id}+") }
+    let shown = view.Lesson { name: p.name.clone(), done: now.done.clone(), step: now.at }
+    if finished {
+        shown.done = [true for _s in p.steps]
+        shown.end = .Some(view.End { text: p.done.clone(), more: p.more.text.clone(), more_done: w.lesson.is_done("${p.id}+"), next: if i + 1u64 < w.lesson.all.len() { w.lesson.all[i + 1u64].name.clone() } else { "" } })
+    } else {
+        shown.title = p.steps[now.at].title.clone()
+        shown.text = p.text_of(now.at, w.b.layout)
+        shown.code = p.steps[now.at].is_code()
+        shown.showing = w.lesson.showing
+    }
+    // Looking for a place takes longer than a frame has, so it is only done after a change.
+    let layout = "${now.at} ${w.b.layout.text()}"
+    if layout != w.lesson.looked_at {
+        w.lesson.looked_at = layout
+        w.lesson.next = if finished { .None } else { p.next_part(now.at, w.b.layout) }
+    }
+    w.lesson.at = now.at
+    w.b.ui.learn.open = .Some(shown)
+    // The steps say what is still missing. Only what is wrong is worth saying beside them.
+    if w.b.ui.dock.advice is .Some(a) { if a.sort is .Unfinished || a.sort is .Program && !wired { w.b.ui.dock.advice = .None } }
+}
+
+/// Marks the holes where the next part could go, and that part in the tray.
+fn Workshop.mark_next(mut w: Workshop) {
+    w.b.ui.dock.wanted = .None
+    w.b.ui.dock.marks.clear()
+    w.hands.aim = .None
+    if !w.lesson.showing || w.pointer.is_walking() { return }
+    let .Some(part) = w.lesson.next else { return }
+    w.b.ui.dock.wanted = .Some(part.kind)
+    w.hands.aim = .Some(part)
+    for h in part.legs() {
+        let .Some((x, y, millimetre)) = w.stage.seen(board.hole_at(h)) else { continue }
+        w.b.ui.dock.marks.push(view.Mark { x, y, r: std.f32.max(MARK * millimetre, 5.0), label: if part.kind.is_light() && h == part.from { "longer leg" } else { "" } })
+    }
+}
+
+/// What to take when the person takes a `kind` from the tray: while a place is marked, in the color or with the value
+/// that belongs there.
+fn Workshop.kind_to_take(w: Workshop, kind: circuit.Kind) -> circuit.Kind { if w.hands.aim is .Some(part) && part.kind.word() == kind.word() { part.kind } else { kind } }
+
+/// How large the ring around a hole is, in millimetres.
+priv const MARK: f32 = 1.05
+
+priv fn Workshop.tick(mut w: Workshop, name: str) needs { std.sys.Fs } {
+    if w.lesson.is_done(name) { return }
+    w.lesson.done.push(name.clone())
+    w.shelf_of_person().keep_done(w.lesson.done)
+}
+
+/// The shelf with the person's own circuit, whether or not a project is open.
+priv fn Workshop.shelf_of_person(w: Workshop) -> Shelf { if w.lesson.own is .Some(own) { own.shelf.clone() } else { w.shelf.clone() } }
+
+/// Does the next step for the person.
+fn Workshop.do_step(mut w: Workshop) needs { std.sys.Fs } {
+    let .Some(p) = w.lesson.project() else { return }
+    if w.lesson.at >= p.steps.len() { return }
+    let step = p.steps[w.lesson.at].clone()
+    w.empty_hand()
+    if step.is_code() {
+        w.b.ui.code.put(step.code)
+        w.b.ui.tab = .Code
+        let _ = app.build(mut w.b, std.perf.now_ns())
+        w.shelf.keep(step.code)
+        return
+    }
+    w.hands.remember(w.b.layout)
+    let _ = p.do_step(w.lesson.at, mut w.b.layout)
+    w.changed()
+}
+
+/// An empty breadboard and the program of the start. Both can be undone.
+fn Workshop.start_over(mut w: Workshop) needs { std.sys.Fs } {
+    let .Some(p) = w.lesson.project() else { return }
+    w.empty_hand()
+    w.hands.remember(w.b.layout)
+    w.b.layout = circuit.Layout {}
+    w.lesson.so_far = 0
+    w.lesson.done.retain({ d => d != p.id && d != "${p.id}+" })
+    w.shelf_of_person().keep_done(w.lesson.done)
+    w.pointer.clear()
+    w.changed()
+    w.b.ui.code.put(p.start())
+    let _ = app.build(mut w.b, std.perf.now_ns())
+    w.shelf.keep(p.start())
+}

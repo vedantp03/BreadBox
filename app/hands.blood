@@ -35,6 +35,9 @@ struct Hands {
     priv dragging: bool = false
     /// The part where it would go.
     ghost: Option<board.Ghost> = .None
+    /// The next part of a project, while its place is marked. The same part from the tray goes right there once it is
+    /// over the marks, whichever of them that is.
+    aim: Option<circuit.Part> = .None
     /// The hole that the pointer is over, and why the part can't go there.
     priv hole: Option<circuit.Hole> = .None
     priv why: str = ""
@@ -160,6 +163,23 @@ priv fn turned_to(p: circuit.Part, to: circuit.Hole) -> Option<circuit.Part> {
 /// Whether turning a part around makes a difference.
 priv fn has_ways(k: circuit.Kind) -> bool { k is .Light { .. } | .Resistor { .. } }
 
+/// The part at the marks, if `kind` belongs there and `hole` is one of its holes or between them. A wire needs both of
+/// its ends from the person.
+priv fn aimed(aim: Option<circuit.Part>, kind: circuit.Kind, hole: circuit.Hole) -> Option<circuit.Part> {
+    let .Some(part) = aim else { return .None }
+    if kind.is_wire() || kind.word() != part.kind.word() { return .None }
+    let (legs, first) = (part.legs(), part.from)
+    let (row, last_row, col, last_col) = (first.row, first.row, first.col, first.col)
+    for h in legs {
+        row = std.num.min(row, h.row)
+        last_row = std.num.max(last_row, h.row)
+        col = std.num.min(col, h.col)
+        last_col = std.num.max(last_col, h.col)
+    }
+    if hole.row < row || hole.row > last_row || hole.col < col || hole.col > last_col { return .None }
+    .Some(circuit.Part { id: 0, kind, ..part })
+}
+
 /// The pointer is at `(x, y)` with a part in the hand. Says whether the part is somewhere else than before.
 fn Hands.follow(mut h: Hands, l: circuit.Layout, s: Stage, x: f32, y: f32) -> bool {
     h.x = x
@@ -170,7 +190,7 @@ fn Hands.follow(mut h: Hands, l: circuit.Layout, s: Stage, x: f32, y: f32) -> bo
     if h.hole is .Some(hole) {
         let new = circuit.Part { id: 0, kind: .Button, from: hole, to: hole, set: 0.0 }
         match h.grip {
-            .New { kind, flipped } => if kind.is_wire() { if l.hole_taken(hole, 0) is .Some(why) { h.why = why } } else if kind.ends_at(hole, flipped) is .Some((from, to)) { wanted = .Some(circuit.Part { kind, from, to, set: if kind is .Button { 0.0 } else { 0.5 }, ..new }) } else { h.why = l.refusal(kind, hole, hole, 0) ?? "" }
+            .New { kind, flipped } => if !flipped && aimed(h.aim, kind, hole) is .Some(part) { wanted = .Some(part) } else if kind.is_wire() { if l.hole_taken(hole, 0) is .Some(why) { h.why = why } } else if kind.ends_at(hole, flipped) is .Some((from, to)) { wanted = .Some(circuit.Part { kind, from, to, set: if kind is .Button { 0.0 } else { 0.5 }, ..new }) } else { h.why = l.refusal(kind, hole, hole, 0) ?? "" }
             .WireFrom { hole: from } => if hole != from { wanted = .Some(circuit.Part { kind: .Wire { color: h.wire ?? l.wire_color(from, hole) }, from, ..new }) }
             .Whole { id, flipped, .. } => if l.find(id) is .Some(i) { wanted = if flipped { turned_to(l.parts[i], hole) } else { moved_to(l.parts[i], hole) } }
             .End { id, first } => if l.find(id) is .Some(i) { wanted = .Some(if first { circuit.Part { from: hole, ..l.parts[i] } } else { circuit.Part { to: hole, ..l.parts[i] } }) }
@@ -299,6 +319,11 @@ fn Hands.undo(mut h: Hands, mut l: circuit.Layout) -> bool {
 }
 
 fn Hands.forget(mut h: Hands) { h = Hands {} }
+
+/// The layouts to go back to, to keep them while another circuit is on the desk.
+fn Hands.take_past(mut h: Hands) -> Vec<circuit.Layout> { std.mem.take(mut h.past) }
+
+fn Hands.give_past(mut h: Hands, move past: Vec<circuit.Layout>) { h.past = past }
 
 // What the window shows of it.
 
