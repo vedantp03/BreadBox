@@ -12,6 +12,48 @@ priv fn blinking(light: f32) -> view.State {
     view.State { program: "Blink", run: .Running { percent: 100 }, lamps: [view.Lamp { name: "Red light", level: light }], tenths: 42, lines, code: view.Draft.of(sketch.EXAMPLE), running: sketch.EXAMPLE.clone(), has_code: true }
 }
 
+/// A project, at step `at` or finished.
+priv fn lesson(i: u64, at: u64, code: bool = false) -> view.State {
+    let all = learn.projects()
+    let p = all[i].clone()
+    let l = if at == 0u64 { circuit.Layout {} } else { parts_of(p.model) }
+    let s = blinking(0.0)
+    s.program = p.name.clone()
+    s.code = view.Draft.of(p.start())
+    s.running = p.start()
+    s.lines.clear()
+    s.moved = true
+    s.tab = if code { .Code } else { .Learn }
+    s.learn = on_the_list(i)
+    let shown = view.Lesson { name: p.name.clone(), done: [k < at for k in 0..p.steps.len()], step: at, showing: true }
+    if at < p.steps.len() {
+        shown.title = p.steps[at].title.clone()
+        shown.text = p.text_of(at, l)
+        shown.code = p.steps[at].is_code()
+    } else {
+        s.code = view.Draft.of(p.steps[at - 1u64].code)
+        s.running = p.steps[at - 1u64].code.clone()
+        shown.end = .Some(view.End { text: p.done.clone(), more: p.more.text.clone(), next: if i + 1u64 < all.len() { all[i + 1u64].name.clone() } else { "" } })
+    }
+    s.learn.open = .Some(shown)
+    s
+}
+
+/// The list of projects with the first `done` finished, and what there is to try after the very first.
+priv fn on_the_list(done: u64) -> view.Learn {
+    let all = learn.projects()
+    view.Learn { projects: [view.Project { name: all[i].name.clone(), about: all[i].about.clone(), done: i < done, more: i == 0u64 && done > 0u64 } for i in 0..all.len()] }
+}
+
+/// The longest text that any step has, which has to fit in the smallest window.
+priv fn longest_step() -> (u64, u64) {
+    let best: (u64, u64) = (0, 0)
+    let most: u64 = 0
+    let all = learn.projects()
+    for i in 0..all.len() { for k in 0..all[i].steps.len() { if all[i].steps[k].text.len() > most { most = all[i].steps[k].text.len(); best = (i, k) } } }
+    best
+}
+
 /// The program's text, as `code` and with the cursor in it.
 priv fn coding(code: str) -> view.State {
     let s = blinking(1.0)
@@ -103,6 +145,7 @@ priv fn walking(name: str, step: u64) -> Shot {
 priv fn asked(question: str, answer: str) -> view.State {
     let all = board.places(parts_of(circuit.BLINK))
     let s = blinking(1.0)
+    s.tab = .Chat
     s.talk.push(view.Said { who: .Person, pieces: [view.Piece { text: question.clone() }] })
     if !answer.is_empty() { s.talk.push(view.Said { who: .Guide, pieces: [view.Piece { text: p.text.clone(), place: if board.place_named(all, p.place) is .Some(_) { p.place.clone() } else { "" } } for p in guide.read_answer(answer, true).pieces] }) }
     s
@@ -127,7 +170,10 @@ priv fn shots() -> Vec<Shot> {
     for m in asked("And why is it so? Averyveryverylongwordthatdoesnotfitonasinglelineofthebubbleatall", PATH_ANSWER).talk { longer.talk.push(view.Said { who: m.who, pieces: [view.Piece { text: p.text.clone(), place: p.place.clone() } for p in m.pieces] }) }
     longer.question = "What happens without it?"
     let alone = blinking(1.0)
+    alone.tab = .Chat
     alone.has_claude = false
+    let start = blinking(1.0)
+    start.tab = .Chat
     let sos = made(SOS_ANSWER, "SOS signal", .Ready)
     sos.program = "SOS signal"
     sos.running = SOS.clone()
@@ -151,6 +197,14 @@ priv fn shots() -> Vec<Shot> {
     file.tab = .Code
     file.has_code = false
     file.program = "blink.bin"
+    let listed = blinking(1.0)
+    listed.learn = on_the_list(2)
+    let listed_small = blinking(1.0)
+    listed_small.learn = on_the_list(0)
+    let first_step = lesson(0, 0)
+    first_step.dock.wanted = .Some(.Light { color: .Red })
+    let size = view.stage_size(1120.0, 700.0)
+    for (name, label) in [("e26", "longer leg"), ("e27", "")] { if circuit.hole_named(name) is .Some(h) { if board.building_view().shows(size.w, size.h, board.hole_at(h)) is .Some((x, y, millimetre)) { first_step.dock.marks.push(view.Mark { x, y, r: 1.2 * millimetre, label: label.clone() }) } } }
     let holding = blinking(1.0)
     holding.moved = true
     holding.dock.held = .Some(.Light { color: .Green })
@@ -178,6 +232,14 @@ priv fn shots() -> Vec<Shot> {
         marked("picked_sensor", lit(1.0), "sensor-7", true, EVERYTHING)
         marked("picked_wire", blinking(1.0), "wire-5", true)
         marked("picked_button", lit(1.0), "button-5", true, EVERYTHING)
+        Shot { name: "learn", state: move listed }
+        Shot { name: "learn_small", state: move listed_small, w: 920.0, h: 560.0 }
+        Shot { name: "step", state: move first_step, parts: "", camera: board.building_view() }
+        Shot { name: "step_longest", state: lesson(longest_step().0, longest_step().1), parts: learn.projects()[longest_step().0].model.clone(), w: 920.0, h: 560.0 }
+        Shot { name: "step_code", state: lesson(0, 4, true), parts: learn.projects()[0].model.clone(), camera: board.building_view() }
+        Shot { name: "step_code_small", state: lesson(3, 5, true), parts: learn.projects()[3].model.clone(), w: 920.0, h: 560.0 }
+        Shot { name: "finished", state: lesson(2, 6), parts: learn.projects()[2].model.clone() }
+        Shot { name: "finished_small", state: lesson(1, 6), parts: learn.projects()[1].model.clone(), w: 920.0, h: 560.0 }
         marked("made", move sos, "light-1", false)
         marked("made_before", move older, "light-1", false)
         marked("writing", move writing, "light-1", false)
@@ -196,6 +258,7 @@ priv fn shots() -> Vec<Shot> {
         Shot { name: "waiting", state: move waiting }
         Shot { name: "failed", state: move failed }
         Shot { name: "alone", state: move alone }
+        Shot { name: "start", state: move start }
         Shot { name: "on", state: blinking(1.0) }
         Shot { name: "half", state: blinking(0.4) }
         Shot { name: "off", state: blinking(0.0) }

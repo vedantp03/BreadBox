@@ -78,7 +78,7 @@ test "once the person looks elsewhere, the rest of an answer doesn't take them a
         let gate = dir.join("gate")?
         let talk = Talk {}
         defer talk.close()
-        talk.start(script(dir, "while read -r q; do\nprintf '%s\\n' ${said("[One](chip), ")}\nwhile [ ! -e '$gate' ]; do sleep 0.01; done\nrm '$gate'\nprintf '%s\\n' ${said("[two](usb).")}\necho '{\"type\":\"result\",\"is_error\":false}'\ndone")?, w.places)?
+        talk.start(script(dir, "while read -r q; do\nprintf '%s\\n' ${said("[One](chip), ")}\nwhile [ ! -e '$gate' ]; do sleep 0.01; done\nrm '$gate'\nprintf '%s\\n' ${said("[two](usb).")}\necho '{\"type\":\"result\",\"is_error\":false}'\ndone")?)?
         let ways: Vec<Vec<view.Msg>> = [
             [.Grab { x, y: y + 200.0 }, .Turn { x: x + 30.0, y: y + 200.0, dx: 30.0, dy: 0.0 }], [.Nudge { dx: 40.0, dy: 0.0 }], [.Zoom { by: 1.2, x, y }], [.Grab { x, y }, .Release { x, y }], [.Close], [.Home], [.Walk { step: 0 }], [.Show { place: "usb" }]
         ]
@@ -160,7 +160,7 @@ test "the view goes back to the whole board to show a new program, unless the pe
         let first = spot(w, "light-1")
         let talk = Talk {}
         defer talk.close()
-        talk.start(stand_in(dir, "Look at [pin 4](pin-4).\n```cpp\n$SOS\n```")?, w.places)?
+        talk.start(stand_in(dir, "Look at [pin 4](pin-4).\n```cpp\n$SOS\n```")?)?
         for leaves in [false, true] {
             talk.ask(mut w.b, w.places, "SOS please")
             hear_out(mut talk, mut w.b, w.places)

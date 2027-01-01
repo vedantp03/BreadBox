@@ -1,5 +1,5 @@
-/// The conversation with the guide. While an answer comes in, it takes the person from one place to the next, and
-/// a program that comes with it is built and started.
+/// The conversation with the guide. While an answer comes in, it takes the person from one place to the next. A program
+/// that comes with it is built and started, and a circuit is plugged in.
 namespace app
 
 /// How long a place stays marked before the next one gets its turn.
@@ -8,7 +8,7 @@ priv const STAY_NS: u64 = 1_900_000_000
 priv const MOST_SAID: u64 = 60
 /// How much of what the program printed goes along with a question.
 priv const LINES_TOLD: u64 = 15
-/// How often Claude gets to put right a program that can't be built.
+/// How often Claude gets to put right what can't be built or plugged in.
 priv const MOST_REPAIRS: u64 = 2
 
 linear struct Talk {
@@ -17,18 +17,28 @@ linear struct Talk {
     priv answer: str = ""
     /// Answers that were stopped and haven't ended yet. What still comes of them is dropped.
     priv stopped: u64 = 0
-    /// Places the answer points at that haven't been shown yet, and how many it has pointed at in all.
+    /// Places the answer points at that haven't been shown yet, and all that it has pointed at.
     priv tour: Vec<str> = []
-    priv pointed: u64 = 0
+    priv pointed: Vec<str> = []
     /// Whether the person looked at something else since the question. The rest of the answer leaves the view alone.
     priv left: bool = false
     /// Whether the tour ends at the whole board, because a new program runs there.
     priv back: bool = false
-    /// What was said before a program had to be put right. The new words go below it.
+    /// What was said before something had to be put right, and what of it was right. The new words go below it.
     priv earlier: Vec<view.Piece> = []
+    priv circuit: Option<str> = .None
+    priv program: Option<str> = .None
     priv repairs: u64 = 0
     /// When the place that is marked now has been marked for long enough.
     priv next_ns: u64 = 0
+}
+
+/// What an answer put on the workbench.
+struct News {
+    /// Whether another program runs now.
+    program: bool = false
+    /// The circuit that is to be plugged in.
+    circuit: Option<circuit.Layout> = .None
 }
 
 /// Whether it has to be looked after, even if nothing else happens.
@@ -47,7 +57,7 @@ fn Talk.ask(mut t: Talk, mut b: Bench, places: Vec<board.Place>, asked: str) nee
             return
         }
         b.ui.has_claude = true
-        t.start(path, places) catch { guide.NotStarted { why } => { b.ui.trouble = why; return } }
+        t.start(path) catch { guide.NotStarted { why } => { b.ui.trouble = why; return } }
     }
     let scene = report(b)
     t.with_claude({ mut c => c.ask(guide.question(words, scene)) })
@@ -57,6 +67,8 @@ fn Talk.ask(mut t: Talk, mut b: Bench, places: Vec<board.Place>, asked: str) nee
     if b.ui.talk.len() >= MOST_SAID { b.ui.talk.drop_front(2u64) }
     t.repairs = 0
     t.earlier.clear()
+    t.circuit = .None
+    t.program = .None
     t.begin_answer()
     t.tour.clear()
     t.left = false
@@ -66,20 +78,23 @@ fn Talk.ask(mut t: Talk, mut b: Bench, places: Vec<board.Place>, asked: str) nee
 
 priv fn Talk.begin_answer(mut t: Talk) {
     t.answer = ""
-    t.pointed = 0
+    t.pointed.clear()
 }
 
 priv fn Talk.is_running(t: Talk) -> bool { if t.claude is .Some(c) { !c.has_ended() } else { false } }
 
-fn Talk.start(mut t: Talk, path: str, places: Vec<board.Place>) needs { std.sys.Env, std.sys.Process } fails { guide.NotStarted } {
-    let spots = [guide.Spot { id: p.id.clone(), name: p.name.clone(), about: p.about.clone() } for p in places]
-    t.set_claude(.Some(guide.Claude.start(path, guide.rules(spots))?))
+/// The parts come and go, so only the places that are always there are told at the start.
+fn Talk.start(mut t: Talk, path: str) needs { std.sys.Env, std.sys.Process } fails { guide.NotStarted } {
+    let spots = [guide.Spot { id: p.id.clone(), name: p.name.clone(), about: p.about.clone() } for p in board.places(circuit.Layout {})]
+    let examples = [guide.Example { name: p.name.clone(), parts: p.model.clone() } for p in learn.projects()]
+    t.set_claude(.Some(guide.Claude.start(path, guide.rules(spots, examples))?))
     t.stopped = 0
 }
 
-/// Takes in what Claude has said since the last call. Says whether it put another program on the bench.
-fn Talk.listen(mut t: Talk, mut b: Bench, places: Vec<board.Place>, now_ns: u64) -> bool needs { std.sys.Process } {
-    let new_program = false
+/// Takes in what Claude has said since the last call. A new program is on the bench already, but plugging in a new
+/// circuit is left to the caller.
+fn Talk.listen(mut t: Talk, mut b: Bench, places: Vec<board.Place>, now_ns: u64) -> News needs { std.sys.Process } {
+    let news = News {}
     let events: Vec<guide.Event> = []
     t.with_claude({ mut c => events = c.listen() })
     for e in events {
@@ -90,52 +105,68 @@ fn Talk.listen(mut t: Talk, mut b: Bench, places: Vec<board.Place>, now_ns: u64)
             continue
         }
         match e {
-            .Said { text } => { t.answer = "${t.answer}$text"; let _ = t.write_down(mut b.ui, places, false) }
+            .Said { text } => { t.answer = "${t.answer}$text"; t.write_down(mut b.ui, places, false) }
             .Finished => {
-                let made = t.write_down(mut b.ui, places, true)
+                t.write_down(mut b.ui, places, true)
                 b.ui.answering = false
                 if t.answer.trim().is_empty() {
                     t.give_up(mut b.ui)
                     b.ui.trouble = "Claude didn't answer this time. Asking again usually helps."
                 }
-                if made is .Some(code) { new_program = t.try_out(mut b, code, now_ns) || new_program }
+                let tried = t.try_out(mut b, now_ns)
+                news.program = news.program || tried.program
+                if tried.circuit is .Some(l) { news.circuit = .Some(l.clone()) }
             }
             .Failed { why } => {
                 // If it stops while nobody is waiting, the next question starts it again.
-                if b.ui.answering { let _ = t.write_down(mut b.ui, places, true); b.ui.trouble = why.clone() }
+                if b.ui.answering { t.write_down(mut b.ui, places, true); b.ui.trouble = why.clone() }
                 t.give_up(mut b.ui)
                 b.ui.answering = false
                 t.stopped = 0
             }
         }
     }
-    new_program
+    news
 }
 
-/// Runs a program Claude wrote. If it can't be built, Claude hears why and gets to write it again.
-priv fn Talk.try_out(mut t: Talk, mut b: Bench, code: str, now_ns: u64) -> bool needs { std.sys.Process } {
-    let bad: Option<sketch.Mistake> = .None
-    let _file: Vec<u8> = sketch.build(code) catch { m => { bad = .Some(m); [] } }
-    if bad is .Some(m) && t.repairs < MOST_REPAIRS && t.is_running() {
+/// Runs the program Claude wrote, and reads the circuit. If one of them can't be used, Claude hears why and gets to write
+/// it again. The other one waits for it.
+priv fn Talk.try_out(mut t: Talk, mut b: Bench, now_ns: u64) -> News needs { std.sys.Process } {
+    let answer = guide.read_answer(t.answer.trim(), true)
+    if answer.circuit is .Whole { text } { t.circuit = .Some(text.clone()) }
+    if answer.program is .Whole { text } { t.program = .Some(text.clone()) }
+    if t.circuit is .None && t.program is .None { return News {} }
+    let news = News {}
+    let (bad_circuit, bad_program): (Option<guide.Flaw>, Option<guide.Flaw>) = (.None, .None)
+    if t.circuit is .Some(text) { news.circuit = .Some(circuit.read_layout(text) catch { circuit.Misread { line, why } => { bad_circuit = .Some(guide.Flaw { line, why }); circuit.Layout {} } }) }
+    if t.program is .Some(code) { let _file: Vec<u8> = sketch.build(code) catch { sketch.Mistake { line, why } => { bad_program = .Some(guide.Flaw { line, why }); [] } } }
+    if (bad_circuit is .Some(_) || bad_program is .Some(_)) && t.repairs < MOST_REPAIRS && t.is_running() {
         t.repairs += 1u64
-        t.with_claude({ mut c => c.ask(guide.repair(m.line, m.why)) })
+        if bad_circuit is .Some(_) { t.circuit = .None }
+        if bad_program is .Some(_) { t.program = .None }
+        t.with_claude({ mut c => c.ask(guide.repair(bad_circuit, bad_program)) })
         let last = b.ui.talk.len() - 1u64
         t.earlier = b.ui.talk[last].pieces.clone()
         t.begin_answer()
         set_stage(mut b.ui, .Mending)
         b.ui.answering = true
-        return false
+        return News {}
     }
+    if bad_circuit is .Some(f) {
+        news.circuit = .None
+        b.ui.trouble = "Claude's circuit can't be plugged in. Line ${f.line}: ${f.why}"
+    }
+    // Close to a part, the rest may be out of sight.
+    t.back = !t.left && bad_program is .None && (news.circuit is .Some(_) || t.program is .Some(_))
+    let .Some(code) = t.program else { set_stage(mut b.ui, if news.circuit is .Some(_) { .Plugged } else { .Broken }); return news }
     // What the person had is one undo away.
     b.ui.code.put(code)
-    let ok = app.build(mut b, now_ns)
-    set_stage(mut b.ui, if ok { .Ready } else { .Broken })
-    // Close to a part, the light may be out of sight.
-    t.back = ok && !t.left
+    news.program = true
+    set_stage(mut b.ui, if app.build(mut b, now_ns) { .Ready } else { .Broken })
     // The editor may have tidied it, and the window tells by the text whether it is still running.
     let last = b.ui.talk.len() - 1u64
     if b.ui.talk[last].made is .Some(made) { b.ui.talk[last].made = .Some(view.Made { name: made.name.clone(), code: b.ui.code.value.clone(), stage: made.stage }) }
-    true
+    news
 }
 
 priv fn set_stage(mut s: view.State, stage: view.Stage) {
@@ -144,36 +175,42 @@ priv fn set_stage(mut s: view.State, stage: view.Stage) {
     if s.talk[last].made is .Some(made) { s.talk[last].made = .Some(view.Made { name: made.name.clone(), code: made.code.clone(), stage }) }
 }
 
-/// A program that isn't whole when the answer ends never will be.
+/// What isn't whole when the answer ends never will be.
 priv fn Talk.give_up(mut t: Talk, mut s: view.State) {
     if s.talk.is_empty() { return }
-    if s.talk[s.talk.len() - 1u64].made is .Some(made) && made.stage is .Writing | .Mending { set_stage(mut s, .CutOff) }
+    if s.talk[s.talk.len() - 1u64].made is .Some(made) && made.stage is .Writing | .Mending | .Wiring { set_stage(mut s, .CutOff) }
 }
 
-/// Puts the answer so far on screen, and the places it points at on the tour. Gives back the program in it, once
-/// the answer is finished.
-priv fn Talk.write_down(mut t: Talk, mut s: view.State, places: Vec<board.Place>, finished: bool) -> Option<str> {
-    if t.answer.trim().is_empty() || s.talk.is_empty() { return .None }
+/// Puts the answer so far on screen, and the places it points at on the tour.
+priv fn Talk.write_down(mut t: Talk, mut s: view.State, places: Vec<board.Place>, finished: bool) {
+    if t.answer.trim().is_empty() || s.talk.is_empty() { return }
     let pieces = t.earlier.clone()
     let answer = guide.read_answer(t.answer.trim(), finished)
     if !pieces.is_empty() && !answer.pieces.is_empty() { pieces.push(view.Piece { text: "\n\n" }) }
-    let links: u64 = 0
+    // With a new circuit, it points at what will be there.
+    let coming: Vec<board.Place> = if answer.circuit is .Whole { text } { board.places(circuit.read_layout(text) catch { circuit.Misread { .. } => circuit.Layout {} }) } else { [] }
     for p in answer.pieces {
         // A place that doesn't exist is only words.
-        let place = if board.place_named(places, p.place) is .Some(_) { p.place.clone() } else { "" }
-        if !place.is_empty() {
-            links += 1u64
-            if links > t.pointed { if !t.left { t.tour.push(place.clone()) }; t.pointed = links }
+        let place = if board.place_named(if coming.is_empty() { places } else { coming }, p.place) is .Some(_) { p.place.clone() } else { "" }
+        if !place.is_empty() && !t.pointed.contains(place) {
+            if !t.left { t.tour.push(place.clone()) }
+            t.pointed.push(place.clone())
         }
         pieces.push(view.Piece { text: p.text.clone(), place })
     }
-    let code: Option<str> = match answer.program { .Whole { code } => .Some(code.clone()), _ => .None }
-    let stage: view.Stage = if t.repairs > 0u64 { .Mending } else { .Writing }
-    let made: Option<view.Made> = if code is .Some(c) { .Some(view.Made { name: name_of(c), code: c.clone(), stage }) } else if answer.program is .Started || t.repairs > 0u64 { .Some(view.Made { stage }) } else { .None }
+    let mends = t.repairs > 0u64
+    let made: Option<view.Made> = match answer.program {
+        .Whole { text } => .Some(view.Made { name: name_of(text), code: text.clone(), stage: if mends { .Mending } else { .Writing } })
+        .Started => .Some(view.Made { stage: if mends { .Mending } else { .Writing } })
+        .None => if mends { .Some(view.Made { stage: .Mending }) } else if !(answer.circuit is .None) { .Some(view.Made { stage: .Wiring }) } else { .None }
+    }
+    // While something is put right, what was right already keeps its name.
+    if made is .Some(m) && m.code.is_empty() && t.program is .Some(code) { made = .Some(view.Made { name: name_of(code), code: code.clone(), stage: m.stage }) }
     let said = view.Said { who: .Guide, pieces, made }
     let last = s.talk.len() - 1u64
     if s.talk[last].who is .Guide { s.talk[last] = said } else { s.talk.push(said) }
-    if finished { if code is .None { t.give_up(mut s) }; code } else { .None }
+    let whole = answer.program is .Whole { .. } || answer.circuit is .Whole { .. }
+    if finished && !whole { t.give_up(mut s) }
 }
 
 /// The next place to go to, once the last one has been marked for long enough.
@@ -204,7 +241,7 @@ fn Talk.hush(mut t: Talk, mut s: view.State, places: Vec<board.Place>) needs { s
     if !s.answering { return }
     t.with_claude({ mut c => c.interrupt() })
     t.stopped += 1u64
-    let _ = t.write_down(mut s, places, true)
+    t.write_down(mut s, places, true)
     t.give_up(mut s)
     t.leave_tour()
     s.answering = false
@@ -258,7 +295,24 @@ priv fn report(b: Bench) -> guide.Scene {
     let printed = std.bytes.Bytes.new()
     for i in b.ui.lines.len().saturating_sub(LINES_TOLD)..b.ui.lines.len() { printed.push_str("${seconds(b.ui.lines[i].at)} s: ${b.ui.lines[i].text}\n") }
     let editing = if !b.ui.has_code || b.ui.code.value == b.ui.running { "" } else if b.ui.mistake is .Some(m) { " The text below isn't that program. The person is changing it, and it can't be built. Line ${m.line}: ${m.why}" } else { " The text below isn't quite that program. The person is changing it and hasn't pressed Run yet." }
-    guide.Scene { state: "The program ${b.ui.program} $doing It has run for ${seconds(b.ui.tenths)} seconds.$pins$lights$editing", printed: std.text.from_utf8_lossy(printed.view_of()), program: if b.ui.has_code { b.ui.code.value.clone() } else { "" } }
+    let wiring = std.bytes.Bytes.new()
+    for p in b.layout.parts { wiring.push_str("- ${board.part_id(p)}: ${b.layout.told(p)}\n") }
+    guide.Scene {
+        parts: b.layout.text()
+        wiring: std.text.from_utf8_lossy(wiring.view_of())
+        state: "The program ${b.ui.program} $doing It has run for ${seconds(b.ui.tenths)} seconds.$pins$lights${remark(b)}${lesson_told(b)}$editing"
+        printed: std.text.from_utf8_lossy(printed.view_of()), program: if b.ui.has_code { b.ui.code.value.clone() } else { "" } }
+}
+
+/// What BreadBox itself has to say about the wiring.
+priv fn remark(b: Bench) -> str { if b.layout.advice(b.watch) is .Some(a) { " BreadBox has noticed this: ${a.why}" } else { "" } }
+
+/// Where the person is in a project.
+priv fn lesson_told(b: Bench) -> str {
+    let .Some(l) = b.ui.learn.open else { return "" }
+    let text = l.text.replace("`", "")
+    if l.end is .Some(e) { return " The person has finished the guided project ${l.name}. What they can try now: ${e.more.replace("`", "")}" }
+    " The person is at step ${l.step + 1u64} of ${l.done.len()} in the guided project ${l.name}. It is called ${l.title}, and it says: $text"
 }
 
 priv fn seconds(tenths: u64) -> str { "${tenths / 10u64}.${tenths % 10u64}" }

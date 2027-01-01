@@ -56,18 +56,18 @@ priv const SOS: str = "// SOS\nvoid setup() { }\nvoid loop() { int a[3]; }"
 test "a program is taken out of the answer, and the words around it stay" {
     let whole = "Watch [the light](light).\n\n```cpp\n$SOS\n```\n\nIt repeats."
     let answer = read_answer(whole, true)
-    assert answer.program == .Whole { code: SOS }
+    assert answer.program == .Whole { text: SOS }
     assert answer.pieces == [piece("Watch "), piece("the light", "light"), piece(".\n\nIt repeats.")]
     // Nothing of it ever shows as words while it is being written.
     for n in 0..whole.len() {
         for p in read_answer(whole[..n], false).pieces { assert !p.text.contains("`") && !p.text.contains("void") && !p.text.contains("cpp") }
     }
-    assert read_answer("Here:\n```\n$SOS\n```", true) == Answer { pieces: [piece("Here:")], program: .Whole { code: SOS } }
+    assert read_answer("Here:\n```\n$SOS\n```", true) == Answer { pieces: [piece("Here:")], program: .Whole { text: SOS } }
 }
 
 test "letters outside English don't get in the way of a program" {
     let code = "// Caf\u{e9} \u{2615}\nvoid setup() { }\nvoid loop() { }"
-    assert read_answer("D\u{e9}j\u{e0} vu \u{2615}\n```cpp\n$code\n```\n\u{2615}", true) == Answer { pieces: [piece("D\u{e9}j\u{e0} vu \u{2615}\n\n\u{2615}")], program: .Whole { code } }
+    assert read_answer("D\u{e9}j\u{e0} vu \u{2615}\n```cpp\n$code\n```\n\u{2615}", true) == Answer { pieces: [piece("D\u{e9}j\u{e0} vu \u{2615}\n\n\u{2615}")], program: .Whole { text: code } }
 }
 
 test "a program that was cut off is never whole" {
@@ -88,6 +88,36 @@ test "neither a program nor what it prints can pretend to be the person" {
 }
 
 test "the guide is told about every place" {
-    let r = rules([Spot { id: "light", name: "Light (LED)", about: "It glows." }, Spot { id: "usb", name: "USB socket", about: "Power." }])
-    assert r.contains("- light: Light (LED). It glows.\n") && r.contains("- usb: USB socket. Power.\n")
+    let r = rules([Spot { id: "light", name: "Light (LED)", about: "It glows." }, Spot { id: "usb", name: "USB socket", about: "Power." }], [Example { name: "Blink", parts: "light red e26 e27\n" }])
+    assert r.contains("- light: Light (LED). It glows.\n") && r.contains("- usb: USB socket. Power.\n") && r.contains("Blink:\nlight red e26 e27\n")
+}
+
+test "a circuit is taken out of the answer, with a program or without one" {
+    let parts = "light red e26 e27\nwire yellow pin4 a26"
+    let both = "It is on [pin 4](pin-4).\n```parts\n$parts\n```\n```cpp\n$SOS\n```"
+    let answer = read_answer(both, true)
+    assert answer.circuit == .Whole { text: parts.clone() } && answer.program == .Whole { text: SOS }
+    assert answer.pieces == [piece("It is on "), piece("pin 4", "pin-4"), piece(".")]
+    assert read_answer("Done.\n```parts\n$parts\n```", true) == Answer { pieces: [piece("Done.")], circuit: .Whole { text: parts.clone() } }
+    // Nothing of either shows while it is being written, and a part of a circuit is never taken for all of it.
+    for n in 0..both.len() {
+        let half = read_answer(both[..n], false)
+        for p in half.pieces { assert !p.text.contains("`") && !p.text.contains("wire") && !p.text.contains("void") }
+        if half.circuit is .Whole { text } { assert text == parts }
+    }
+    assert read_answer("Done.\n```parts\nlight red", true).circuit == .Started
+}
+
+test "a question comes with what is plugged in" {
+    let q = question("Why?", Scene { state: "It is running.", parts: "light red e26 e27\n", wiring: "- light-1: Red light.\n" })
+    assert q.contains("light red e26 e27\n") && q.contains("- light-1: Red light.\n") && !q.contains("Nothing is plugged in")
+    assert question("Why?", Scene { state: "It is running." }).contains("Nothing is plugged in")
+}
+
+test "what was wrong is said for the circuit, the program, or both" {
+    let (a, b) = (Flaw { line: 2, why: "There is no hole called z9." }, Flaw { line: 7, why: "There is no function called blink." })
+    let (wires, code, both) = (repair(.Some(a.clone()), .None), repair(.None, .Some(b.clone())), repair(.Some(a), .Some(b)))
+    assert wires.contains("Line 2: There is no hole called z9.") && !wires.contains("program")
+    assert code.contains("Line 7: There is no function called blink.") && !code.contains("circuit")
+    assert both.contains("Line 2") && both.contains("Line 7")
 }

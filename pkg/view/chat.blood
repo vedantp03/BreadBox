@@ -11,8 +11,8 @@ priv const MESSAGE_GAP: f32 = 14.0
 priv const HEAD_H: f32 = 44.0
 priv const FIELD_H: f32 = 58.0
 
-/// What to start with: two things for the light to do, and two questions about what is on the workbench.
-priv const STARTERS: [str; 4] = ["Make the light blink SOS", "Make the light breathe", "How does the current get to the light?", "Why does the light need a resistor?"]
+/// What to start with: two things to do with the light, and two questions about what is on the workbench.
+priv const STARTERS: [str; 4] = ["Make the light blink SOS", "Add a button that turns the light on", "How does the current get to the light?", "Why does the light need a resistor?"]
 /// The same while a project is open.
 priv const PROJECT_STARTERS: [str; 4] = ["What should I do next?", "Why isn't it working yet?", "What does each part do?", "Explain the program line by line"]
 
@@ -129,19 +129,22 @@ priv fn program_box(mut v: ui.View<Msg>, made: Made, message: u64, runs: bool) {
         .Mending => ("Putting a mistake right", C_FAINT)
         .Broken => ("This one can't be built", C_WARN)
         .CutOff => ("Stopped before it was done", C_FAINT)
+        .Wiring => ("Working out the wiring", C_FAINT)
+        .Plugged => ("Plugged in", C_GOOD)
         .Ready => if runs { ("Running on the board", C_GOOD) } else { ("Not running any more", C_FAINT) }
     }
     let text = type_style(mut v, 12.0, ui.FACE_REGULAR, colour)
+    let wires = made.stage is .Wiring | .Plugged
     v.row("made", ui.Box { w: .Fill, h: .Fixed(MADE_H), pad: ui.Insets { left: 12.0, right: 10.0 }, gap: 11.0, align: .Center, style }) { mut v =>
         v.row("mark", ui.Box { w: .Fixed(20.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            if made.stage is .Writing | .Mending { ui.kit.spinner(mut v, "spinner", 14.0, ink(C_POINT)) } else { symbol(mut v, "cpu", 15.0, colour) }
+            if made.stage is .Writing | .Mending | .Wiring { ui.kit.spinner(mut v, "spinner", 14.0, ink(C_POINT)) } else { symbol(mut v, if wires { "point.topleft.down.to.point.bottomright.curvepath" } else { "cpu" }, if wires { 13.0 } else { 15.0 }, colour) }
         }
         v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-            v.text_box("title", if made.name.is_empty() { "New program" } else { made.name }, .Fill, .Fixed(18.0), title)
+            v.text_box("title", if !made.name.is_empty() { made.name } else if wires { "New circuit" } else { "New program" }, .Fill, .Fixed(18.0), title)
             v.text_box("about", about, .Fill, .Fixed(16.0), text)
         }
         if made.stage is .Ready && !runs { link_button(mut v, "again", "Run again", true, .RunMade { message }) }
-        if made.stage is .Broken || made.stage is .Ready && runs { link_button(mut v, "show", "See the code", true, .Open { tab: .Code }) }
+        if made.stage is .Broken && !made.code.is_empty() || made.stage is .Ready && runs { link_button(mut v, "show", "See the code", true, .Open { tab: .Code }) }
     }
 }
 

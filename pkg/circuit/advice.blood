@@ -51,7 +51,7 @@ pub struct Advice { pub part: Option<u64> = .None, pub why: str, pub sort: Sort 
 
 priv fn listed(pins: u32) -> Vec<str> { ["pin $i" for i in 0..IO_PINS if pins & bit(i) != 0u32] }
 
-priv fn upper(text: str) -> str {
+fn upper(text: str) -> str {
     let first = std.text.ascii_upper_str(text[0..1].clone())
     "$first${text[1..]}"
 }

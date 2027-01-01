@@ -123,6 +123,16 @@ fn Workshop.changed(mut w: Workshop) needs { std.sys.Fs } {
     w.shelf.keep_parts(w.b.layout)
 }
 
+/// Another circuit in place of the one that is there, which is one undo away.
+priv fn Workshop.plug_in(mut w: Workshop, l: circuit.Layout) needs { std.sys.Fs } {
+    w.empty_hand()
+    if l == w.b.layout { return }
+    w.hands.remember(w.b.layout)
+    w.b.layout = l.clone()
+    w.pointer.clear()
+    w.changed()
+}
+
 /// Empties the hand, and shows the breadboard without what was in it.
 fn Workshop.empty_hand(mut w: Workshop) {
     let held = w.hands.ghost is .Some(_)
@@ -156,7 +166,9 @@ fn Workshop.on(mut w: Workshop, mut talk: Talk, move msg: view.Msg) needs { std.
         .Tick => {
             let now = std.perf.now_ns()
             app.advance(mut w.b, now)
-            if talk.listen(mut w.b, w.places, now) { w.shelf.keep(w.b.ui.code.value) }
+            let news = talk.listen(mut w.b, w.places, now)
+            if news.program { w.shelf.keep(w.b.ui.code.value) }
+            if news.circuit is .Some(l) { w.plug_in(l) }
             if talk.next_stop(now) is .Some(id) { if w.pointer.go(mut w.stage, w.places, id, false) { w.b.ui.moved = true } }
             if talk.goes_back(now) { w.go_home() }
             w.frame = true
