@@ -2,8 +2,9 @@
 /// window says what is wrong.
 namespace app
 
-/// A bench with these parts on it that has run `code` for `ms`.
-priv fn tried(parts: str, code: str, ms: u64 = 1_000) -> Bench {
+/// A bench with these parts on it that has run `code` for `ms`. The advice counts on what the program did with its pins
+/// after half a second. A program that does the same in every round of a short loop has nothing new to show after that.
+priv fn tried(parts: str, code: str, ms: u64 = 600) -> Bench {
     let wrong = ""
     let b = Bench { layout: circuit.read_layout(parts) catch { circuit.Misread { line, why } => { wrong = "line $line: $why"; circuit.Layout {} } } }
     assert wrong == ""
@@ -16,12 +17,13 @@ priv fn tried(parts: str, code: str, ms: u64 = 1_000) -> Bench {
 
 priv fn said_about(b: Bench) -> str { if b.ui.dock.advice is .Some(a) { a.why.clone() } else { "" } }
 
+@timeout(ms: 80000)
 test "in the traffic light, the one that is in backwards is found" {
     let p = learn.projects()[2].clone()
     let code = p.steps[p.steps.len() - 1u64].code.clone()
-    assert said_about(tried(p.model, code)) == ""
+    assert said_about(tried(p.model, code, 1_000)) == ""
     for (right, turned, color) in [("red h20 h21", "red h21 h20", "red"), ("yellow h24 h25", "yellow h25 h24", "yellow"), ("green h28 h29", "green h29 h28", "green")] {
-        let b = tried(p.model.replace(right, turned), code)
+        let b = tried(p.model.replace(right, turned), code, 1_000)
         assert said_about(b) == "The $color light is in backwards. Current only goes in at its longer leg, so turn it around."
     }
 }
@@ -44,6 +46,7 @@ test "a knob that is only half wired says which leg is missing" {
 
 priv const BUTTON: str = "button e20 f22\nwire yellow pin5 a20\nwire black gnd a22\n"
 
+@timeout(ms: 80000)
 test "a program that forgot pinMode is told the line to write, and no other one is" {
     let reads = "void loop() { Serial.println(digitalRead(5)); delay(20); }"
     let forgot = said_about(tried(BUTTON, "void setup() { Serial.begin(115200); }\n$reads"))
@@ -60,6 +63,7 @@ test "a program that forgot pinMode is told the line to write, and no other one 
     assert lit.ui.lamps[0].level == 1.0f32 && said_about(lit) == ""
 }
 
+@timeout(ms: 80000)
 test "too much current from the board is put down to what really lets it through" {
     let quiet = "void setup() { }\nvoid loop() { }"
     assert said_about(tried("wire red 3v3 a20\nwire black gnd b20", quiet)).starts_with("3.3 volts are joined straight to ground.")
@@ -81,25 +85,11 @@ test "too much current from the board is put down to what really lets it through
     assert said_about(held).contains("holds back too little") && said_about(held).contains("button")
 }
 
-test "four blinks a second are fast enough, and three are not, however they fall into the frames" {
-    for (on, off, fast) in [(125u64, 125u64, true), (50u64, 200u64, true), (200u64, 50u64, true), (100u64, 100u64, true), (150u64, 150u64, false), (50u64, 280u64, false), (500u64, 500u64, false)] {
-        for wait in [0u64, 5u64, 11u64] {
-            let b = wired_bench()
-            b.ui.code = view.Draft.of("void setup() { pinMode(4, OUTPUT); delay($wait); }\nvoid loop() { digitalWrite(4, HIGH); delay($on); digitalWrite(4, LOW); delay($off); }")
-            assert app.build(mut b, 0)
-            let done = false
-            // The window looks after every frame.
-            for i in 0..200u64 { play(mut b, i * 16u64, (i + 1u64) * 16u64); done = done || b.seen.did(.BlinksFast) }
-            assert done == fast
-        }
-    }
-}
-
-/// Whether the extra task of Blink is ever done within `ms`, looked at after every frame. The frames take `lengths` in
-/// turn, in milliseconds.
-priv fn blinks_fast(on: u64, off: u64, lengths: [u64], ms: u64) -> bool {
+/// Whether the extra task of Blink is ever done within `ms`, looked at after every frame. The program waits for `wait`
+/// before it begins, and the frames take `lengths` in turn, all in milliseconds.
+priv fn blinks_fast(on: u64, off: u64, wait: u64, lengths: [u64], ms: u64) -> bool {
     let b = wired_bench()
-    b.ui.code = view.Draft.of("void setup() { pinMode(4, OUTPUT); }\nvoid loop() { digitalWrite(4, HIGH); delay($on); digitalWrite(4, LOW); delay($off); }")
+    b.ui.code = view.Draft.of("void setup() { pinMode(4, OUTPUT); delay($wait); }\nvoid loop() { digitalWrite(4, HIGH); delay($on); digitalWrite(4, LOW); delay($off); }")
     assert app.build(mut b, 0)
     let (at, i) = (0u64, 0u64)
     while at < ms {
@@ -111,14 +101,47 @@ priv fn blinks_fast(on: u64, off: u64, lengths: [u64], ms: u64) -> bool {
     false
 }
 
-test "frames that come late now and then change nothing about how fast a blink is" {
-    let ways: Vec<Vec<u64>> = [[16], [17], [16, 17, 17], [16, 17, 16, 16, 33, 17, 16], [17, 17, 17, 33]]
-    for lengths in ways {
-        assert blinks_fast(125, 125, lengths, 4_000) && blinks_fast(50, 200, lengths, 4_000)
-        // Three times a second.
-        assert !blinks_fast(167, 167, lengths, 12_000)
-    }
+/// How long the program waits before it begins, so that the same blink falls into the frames in other ways.
+priv const WAITS: [u64; 3] = [0, 5, 11]
+
+@timeout(ms: 120000)
+test "four blinks a second are fast enough, however they fall into the frames" {
+    for (on, off) in [(125u64, 125u64), (50u64, 200u64), (200u64, 50u64), (100u64, 100u64)] { for wait in WAITS { assert blinks_fast(on, off, wait, [16], 3_200) } }
 }
+
+// What isn't fast enough has to be looked at until the end, so each of these has a test of its own. They run side by side.
+
+priv fn never_fast(on: u64, off: u64) { for wait in WAITS { assert !blinks_fast(on, off, wait, [16], 3_200) } }
+
+@timeout(ms: 180000)
+test "a blink of 300 ms isn't fast enough, however it falls into the frames" { never_fast(150, 150) }
+
+@timeout(ms: 180000)
+test "a short blink every 330 ms isn't fast enough, however it falls into the frames" { never_fast(50, 280) }
+
+@timeout(ms: 180000)
+test "one blink a second isn't fast enough, however it falls into the frames" { never_fast(500, 500) }
+
+/// Four blinks a second are fast enough, and three are not, with frames that take `lengths` in turn.
+priv fn four_but_not_three(lengths: [u64]) {
+    assert blinks_fast(125, 125, 0, lengths, 4_000) && blinks_fast(50, 200, 0, lengths, 4_000)
+    assert !blinks_fast(167, 167, 0, lengths, 12_000)
+}
+
+@timeout(ms: 240000)
+test "how fast a blink is can be told from frames of 16 ms" { four_but_not_three([16]) }
+
+@timeout(ms: 240000)
+test "how fast a blink is can be told from frames of 17 ms" { four_but_not_three([17]) }
+
+@timeout(ms: 240000)
+test "how fast a blink is can be told from frames of 16 and 17 ms" { four_but_not_three([16, 17, 17]) }
+
+@timeout(ms: 240000)
+test "a frame that comes late now and then changes nothing about how fast a blink is" { four_but_not_three([16, 17, 16, 16, 33, 17, 16]) }
+
+@timeout(ms: 240000)
+test "every fourth frame can come late without changing how fast a blink is" { four_but_not_three([17, 17, 17, 33]) }
 
 test "a button can play a note for as long as it is held, and the melody's first note can be in loop" {
     let parts = "button e26 f28\nwire blue pin5 a26\nwire black j17 j28\nbuzzer e21 e24\nwire yellow pin6 a21\nwire black gnd a24"
@@ -152,27 +175,30 @@ priv fn light_on_pin(pin: u64) -> str {
 
 priv fn last_line(b: Bench) -> str { if b.ui.lines.is_empty() { "" } else { b.ui.lines[b.ui.lines.len() - 1u64].text.clone() } }
 
+@timeout(ms: 200000)
 test "every pin of the board that a program can switch lights a light and turns it off again" {
     let pins = [number for (pin, _, _) in circuit.board_pins() if pin is .Io { number }]
     // Espressif's table of the board's two rows has GPIO0 to GPIO10 and GPIO18 to GPIO21.
     assert pins.len() == 15u64
     for pin in [0u64, 1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, 9u64, 10u64, 18u64, 19u64, 20u64, 21u64] {
         assert pins.contains(pin)
-        let b = tried(light_on_pin(pin), "void setup() { pinMode($pin, OUTPUT); }\nvoid loop() { digitalWrite($pin, HIGH); delay(800); digitalWrite($pin, LOW); delay(800); }", 700)
+        // On for long enough that the advice counts on what the program did with its pins, then off, then on again.
+        let b = tried(light_on_pin(pin), "void setup() { pinMode($pin, OUTPUT); }\nvoid loop() { digitalWrite($pin, HIGH); delay(600); digitalWrite($pin, LOW); delay(100); }", 550)
         assert b.ui.lamps[0].level > 0.9 && b.watch.driven == 1u32 << pin.to_u32()
         assert said_about(b) == ""
-        play(mut b, 700, 1_500)
+        play(mut b, 550, 650)
         assert b.ui.lamps[0].level == 0.0 && said_about(b) == ""
-        play(mut b, 1_500, 2_300)
+        play(mut b, 650, 750)
         assert b.ui.lamps[0].level > 0.9 && said_about(b) == ""
     }
 }
 
+@timeout(ms: 100000)
 test "a button on a pin of the USB port is read both ways" {
     for pin in USB_PINS {
         for (far, hold, up) in [("gnd", "INPUT_PULLUP", "1"), ("3v3", "INPUT_PULLDOWN", "0")] {
             let down = if up == "1" { "0" } else { "1" }
-            let b = tried("button e20 f22\nwire yellow pin$pin a20\nwire black $far a22", "void setup() { Serial.begin(115200); pinMode($pin, $hold); }\nvoid loop() { Serial.println(digitalRead($pin)); delay(20); }")
+            let b = tried("button e20 f22\nwire yellow pin$pin a20\nwire black $far a22", "void setup() { Serial.begin(115200); pinMode($pin, $hold); }\nvoid loop() { Serial.println(digitalRead($pin)); delay(20); }", 1_000)
             assert said_about(b) == "" && b.ui.lines.len() > 40u64 && b.ui.lines.all { l => l.text == up }
             let at: u64 = 1_000
             for (set, want) in [(1.0f32, down), (0.0f32, up.clone())] {
@@ -186,6 +212,7 @@ test "a button on a pin of the USB port is read both ways" {
     }
 }
 
+@timeout(ms: 80000)
 test "a pin of the USB port dims a light without pinMode" {
     for pin in USB_PINS {
         // A light that is on for 64 of 256 steps gets a quarter of the light, and one for 128 of them gets half.

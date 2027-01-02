@@ -2,9 +2,11 @@
 /// tried out with a hand on the parts, and an answer to everything there is to try at the end.
 namespace app
 
-/// Lets time go by, and lets the window catch up with it.
-priv fn Table.goes_on(mut t: Table, ms: u64) needs { std.sys.Fs } {
+/// Lets time go by, and lets the window catch up with it. With `until_more`, only until what there is to try is done,
+/// because that stays done.
+priv fn Table.goes_on(mut t: Table, ms: u64, until_more: bool = false) needs { std.sys.Fs } {
     for _i in 0..ms / 50u64 {
+        if until_more && t.w.lesson.open is .Some(i) && t.w.b.ui.learn.projects[i].more { return }
         let from = t.w.b.at_ns
         advance(mut t.w.b, from + 50u64 * MS)
         t.w.catch_up()
@@ -17,12 +19,12 @@ priv fn Table.sets(mut t: Table, word: str, to: f32) {
     rewire(mut t.w.b)
 }
 
-/// Uses what is on the breadboard for long enough to see what the program does with it.
-priv fn Table.plays_with(mut t: Table, id: str) needs { std.sys.Fs } {
+/// Uses what is on the breadboard for long enough to see what the program does with it. `until_more` is as in `goes_on`.
+priv fn Table.plays_with(mut t: Table, id: str, until_more: bool = false) needs { std.sys.Fs } {
     match id {
-        "blink" => t.goes_on(2_500)
+        "blink" => t.goes_on(2_500, until_more)
         "button" => for _i in 0..4u64 { t.goes_on(200); t.sets("button", 1.0); t.goes_on(200); t.sets("button", 0.0) }
-        "traffic" => t.goes_on(6_500)
+        "traffic" => t.goes_on(6_500, until_more)
         "knob" => for to in [0.0f32, 0.5f32, 1.0f32] { t.sets("knob", to); t.goes_on(250) }
         "night" => for to in [0.0f32, 0.3f32, 0.5f32, 1.0f32] { t.sets("sensor", to); t.goes_on(300) }
         _ => {
@@ -32,7 +34,7 @@ priv fn Table.plays_with(mut t: Table, id: str) needs { std.sys.Fs } {
             t.goes_on(200)
             t.w.b.layout.boot = false
             rewire(mut t.w.b)
-            t.goes_on(1_500)
+            t.goes_on(1_500, until_more)
         }
     }
 }
@@ -77,21 +79,26 @@ priv fn goes_through(i: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, s
     t.w.b.ui.code.put(answer_to(p.id))
     t.does(.Run)
     assert t.w.b.ui.mistake is .None
-    t.plays_with(p.id)
+    t.plays_with(p.id, true)
     let .Some(after) = t.lesson().end else { assert false; return }
     assert after.more_done && t.w.b.ui.learn.projects[i].more && t.w.lesson.done == [p.id.clone(), "${p.id}+"]
 }
 
+@timeout(ms: 150000)
 test "blink can be finished, and so can what comes after it" { provide { std.sys.Host, std.tasks.PoolTasks } { goes_through(0) } }
 
+@timeout(ms: 100000)
 test "the button project can be finished, and so can what comes after it" { provide { std.sys.Host, std.tasks.PoolTasks } { goes_through(1) } }
 
+@timeout(ms: 150000)
 test "the traffic light can be finished, and so can what comes after it" { provide { std.sys.Host, std.tasks.PoolTasks } { goes_through(2) } }
 
 test "the knob project can be finished, and so can what comes after it" { provide { std.sys.Host, std.tasks.PoolTasks } { goes_through(3) } }
 
+@timeout(ms: 80000)
 test "the night light can be finished, and so can what comes after it" { provide { std.sys.Host, std.tasks.PoolTasks } { goes_through(4) } }
 
+@timeout(ms: 150000)
 test "the melody can be finished, and so can what comes after it" { provide { std.sys.Host, std.tasks.PoolTasks } { goes_through(5) } }
 
 /// Opens project `i` with its finished circuit, in which `swaps` are made, and runs `code` with a hand on the parts.
@@ -118,35 +125,51 @@ priv fn last_code(i: u64) -> str {
     p.steps[p.steps.len() - 1u64].code.clone()
 }
 
-test "a project can be finished with every resistor that its steps accept" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        // Blue and white need more volts than the others. The last ones have a resistor at each leg of the light.
-        let all: Vec<(u64, str, Vec<(str, str)>)> = [
-            (3u64, "knob", [("resistor 330", "resistor 1000")])
-            (3u64, "knob", [("resistor 330", "resistor 1000"), ("light red", "light green")])
-            (3u64, "knob", [("resistor 330", "resistor 1000"), ("light red", "light blue")])
-            (3u64, "knob", [("resistor 330", "resistor 220")])
-            (3u64, "knob", [("resistor 330", "resistor 1000"), ("wire black gnd a29", "resistor 1000 b29 b25\nwire black gnd a25")])
-            (4u64, "night", [("resistor 330", "resistor 1000"), ("light white", "light red")])
-            (4u64, "night", [("resistor 330", "resistor 1000"), ("light white", "light blue")])
-            (4u64, "night", [("resistor 330", "resistor 1000"), ("wire black gnd a27", "resistor 1000 b27 b23\nwire black gnd a23")])
-        ]
-        for (i, id, swaps) in all {
-            let t = table("")
-            defer t.talk.close()
-            t.tries(i, swaps, last_code(i))
-            let .Some(end) = t.lesson().end else { assert false; return }
-            // Switching it on and off isn't fading, and neither is the one way the other.
-            assert !end.more_done
-            t.w.b.ui.code.put(answer_to(id))
-            t.does(.Run)
-            t.plays_with(id)
-            let .Some(after) = t.lesson().end else { assert false; return }
-            assert after.more_done
-        }
+/// Finishes project `i` and what there is to try after it, once with each of these changes to its circuit.
+priv fn finishes_with(i: u64, all: Vec<Vec<(str, str)>>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let id = learn.projects()[i].id.clone()
+    for swaps in all {
+        let t = table("")
+        defer t.talk.close()
+        t.tries(i, swaps, last_code(i))
+        let .Some(end) = t.lesson().end else { assert false; return }
+        // Switching it on and off isn't fading, and neither is the one way the other.
+        assert !end.more_done
+        t.w.b.ui.code.put(answer_to(id))
+        t.does(.Run)
+        t.plays_with(id)
+        let .Some(after) = t.lesson().end else { assert false; return }
+        assert after.more_done
     }
 }
 
+// Blue and white need more volts than the others. The last ones have a resistor at each leg of the light.
+
+@timeout(ms: 160000)
+test "the knob project can be finished with every resistor that its steps accept" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        finishes_with(3, [
+            [("resistor 330", "resistor 1000")]
+            [("resistor 330", "resistor 1000"), ("light red", "light green")]
+            [("resistor 330", "resistor 1000"), ("light red", "light blue")]
+            [("resistor 330", "resistor 220")]
+            [("resistor 330", "resistor 1000"), ("wire black gnd a29", "resistor 1000 b29 b25\nwire black gnd a25")]
+        ])
+    }
+}
+
+@timeout(ms: 150000)
+test "the night light can be finished with every resistor that its steps accept" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        finishes_with(4, [
+            [("resistor 330", "resistor 1000"), ("light white", "light red")]
+            [("resistor 330", "resistor 1000"), ("light white", "light blue")]
+            [("resistor 330", "resistor 1000"), ("wire black gnd a27", "resistor 1000 b27 b23\nwire black gnd a23")]
+        ])
+    }
+}
+
+@timeout(ms: 80000)
 test "with a large resistor too, a light that doesn't follow the knob doesn't count" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         for code in [
@@ -173,6 +196,7 @@ priv fn Table.wires(mut t: Table, text: str) needs { std.sys.Fs } {
     t.w.catch_up()
 }
 
+@timeout(ms: 80000)
 test "what an unfinished circuit does by itself doesn't count as the program's work" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         // The light is on without any program, and then it is wired as the steps say.
@@ -197,6 +221,7 @@ test "what an unfinished circuit does by itself doesn't count as the program's w
     }
 }
 
+@timeout(ms: 120000)
 test "what there is to try doesn't count under an unfinished circuit either" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = table("")
@@ -216,27 +241,33 @@ test "what there is to try doesn't count under an unfinished circuit either" {
     }
 }
 
-test "the program can be there before the circuit is" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        for i in 0..learn.projects().len() {
-            let t = table("")
-            defer t.talk.close()
-            let p = learn.projects()[i].clone()
-            t.does(.OpenProject { index: i })
-            t.w.b.ui.code.put(last_code(i))
-            t.does(.Run)
-            for s in p.steps {
-                if s.is_code() { continue }
-                t.goes_on(200)
-                assert !t.lesson().code
-                t.does(.DoStep)
-            }
-            t.plays_with(p.id)
-            assert t.lesson().end is .Some(_) && t.w.lesson.done == [p.id.clone()]
+/// Runs the finished program of these projects before there is anything on the breadboard, and then builds the circuit.
+priv fn program_first(from: u64, to: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    for i in from..to {
+        let t = table("")
+        defer t.talk.close()
+        let p = learn.projects()[i].clone()
+        t.does(.OpenProject { index: i })
+        t.w.b.ui.code.put(last_code(i))
+        t.does(.Run)
+        for s in p.steps {
+            if s.is_code() { continue }
+            t.goes_on(200)
+            assert !t.lesson().code
+            t.does(.DoStep)
         }
+        t.plays_with(p.id)
+        assert t.lesson().end is .Some(_) && t.w.lesson.done == [p.id.clone()]
     }
 }
 
+@timeout(ms: 240000)
+test "the program can be there before the circuit is, in the first three projects" { provide { std.sys.Host, std.tasks.PoolTasks } { program_first(0, 3) } }
+
+@timeout(ms: 150000)
+test "the program can be there before the circuit is, in the other projects" { provide { std.sys.Host, std.tasks.PoolTasks } { program_first(3, learn.projects().len()) } }
+
+@timeout(ms: 80000)
 test "a step that was done is still done when a wire was out for a moment" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = table("")
@@ -293,6 +324,7 @@ test "a person's own circuit and program wait until the project is put away" {
     }
 }
 
+@timeout(ms: 80000)
 test "what was finished is remembered, and can be started over" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.test.TempDir.new()?
