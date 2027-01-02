@@ -28,6 +28,15 @@ fn Layout.map(l: Layout) -> Map {
     m
 }
 
+/// The same without the ways through some of the parts.
+fn Map.without(m: Map, parts: Vec<u64>) -> Map { Map { reached: m.reached.clone(), steps: [s for s in m.steps if !parts.contains(s.part)], pins: m.pins.clone() } }
+
+/// The same without the ways past some pins. Where a pin is only there to look, the parts beside it are there for the pin.
+fn Map.around(m: Map, pins: u32) -> Map {
+    let looks = [r.pins.any({ n => pins & bit(n) != 0u32 }) for r in m.reached]
+    Map { reached: m.reached.clone(), steps: [s for s in m.steps if !looks[s.from] && !looks[s.to]], pins: m.pins.clone() }
+}
+
 fn Map.strips_of(m: Map, wanted: Pin -> bool) -> Vec<u64> { [strip for (pin, strip) in m.pins if wanted(pin)] }
 
 /// The strips of those pins that a program can switch and that are in `pins`.

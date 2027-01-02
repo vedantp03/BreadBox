@@ -81,7 +81,7 @@ test "a sensor says which of its connections is missing, whichever way round it 
         ("${partner}wire black gnd a20\nwire red 3v3 a26", "isn't connected to a pin yet")
         // A pin, but nothing leads to 3.3 volts.
         ("sensor e20 e21\nresistor 10000 c20 c25\nwire yellow pin3 a21\nwire black gnd a25", "10,000 ohms from pin 3 to 3V3")
-        ("${partner}wire red a20 a29\nwire yellow pin3 a21\nwire black gnd a26", "One leg of the light sensor leads to pin 3. The other one has to go to 3V3 or GND.")
+        ("${partner}wire red a20 a29\nwire yellow pin3 a21\nwire black gnd a26", "One leg of the light sensor leads to pin 3. The other one has to go to 3V3.")
     ] {
         assert told(text, measures).contains(words)
         assert told(text.replace("sensor e20 e21", "sensor e21 e20"), measures).contains(words)
@@ -118,6 +118,56 @@ test "a button says which side of it leads nowhere, whichever way round it is" {
     }
 }
 
+/// Ground and 3.3 volts on the two long lines at the back.
+priv const LINES: str = "wire black j17 back-17\nwire red 3v3 back+17\n"
+
+test "a part on a long line that feeds others as well is told the same as on its own" {
+    let w = Watch { settled: true, driven: 16, read: 32, loose: 32, measured: 8 }
+    let button = "button e20 f22\nwire yellow pin5 a20\nwire white j22 "
+    let sensor = "sensor e20 e21\nwire yellow pin3 a21\nwire white a20 "
+    let knob = "knob c20 c24\nwire green pin3 a22\nwire white a20 "
+    for (text, words) in [
+        ("${button}back+22", "Write pinMode(5, INPUT_PULLDOWN)")
+        ("${button}back-22", "Write pinMode(5, INPUT_PULLUP)")
+        ("${sensor}back-20", "10,000 ohms from pin 3 to 3V3")
+        ("${sensor}back+20", "10,000 ohms from pin 3 to GND")
+        ("${sensor}back-20\nresistor 10000 c21 c26\nwire white a26 back-26", "leads to GND, but it has to lead to 3V3")
+        ("${sensor}back+20\nresistor 10000 c21 c26\nwire white a26 back+26", "leads to 3V3, but it has to lead to GND")
+        ("${knob}back-20\nwire white a24 gnd", "One outer leg of the knob has to go to GND and the other one to 3V3")
+        ("${knob}back-20\nwire white a24 back-23", "Two of the knob's legs are joined")
+        ("${knob}back+20\nwire white a24 3v3", "One outer leg of the knob has to go to GND and the other one to 3V3")
+        ("${knob}back+20\nwire white a24 back+23", "Two of the knob's legs are joined")
+    ] {
+        for other in [
+            ""
+            // A light that pin 4 switches, from either line, and one that is always on.
+            "wire red pin4 a29\nresistor 330 c29 g29\nlight red h29 h30\nwire white j30 back-28"
+            "wire red pin4 a29\nresistor 330 c29 g29\nlight red h30 h29\nwire white j30 back+28"
+            "wire red back+29 a29\nresistor 330 c29 g29\nlight red h29 h30\nwire white j30 back-28"
+            // A knob between the two lines.
+            "knob h26 h30\nwire white j26 back-27\nwire white j30 back+28\nwire white pin1 j28"
+        ] { assert told("$LINES$text\n$other", w).contains(words) }
+    }
+}
+
+test "a button that changes nothing says where it has to lead" {
+    let (up, down) = (Watch { settled: true, read: 32, up: 32 }, Watch { settled: true, read: 32, down: 32 })
+    let high = BUTTON.replace("black gnd", "red 3v3")
+    assert told(BUTTON, up) == "" && told(high, down) == ""
+    assert told(BUTTON, down) == "Pin 5 is low whether the button is down or not. Write pinMode(5, INPUT_PULLUP) in the program."
+    assert told(high, up) == "Pin 5 is high whether the button is down or not. Write pinMode(5, INPUT_PULLDOWN) in the program."
+    // A resistor on the breadboard instead of the one in the chip.
+    let reads = Watch { settled: true, read: 32 }
+    assert told("${BUTTON}resistor 10000 b20 b25\nwire black j17 a25", reads) == "Pin 5 is low whether the button is down or not. Connect the button's other side to 3V3 instead."
+    assert told("${high}resistor 10000 b20 b25\nwire red 3v3 a25", reads) == "Pin 5 is high whether the button is down or not. Connect the button's other side to GND instead."
+    assert told("button e20 f22\nwire yellow pin5 a20\nwire white a22 a29", up) == "One side of the button leads to pin 5. The other one has to go to GND."
+}
+
+test "a pin that only gives current can't measure a light sensor" {
+    let text = "sensor e20 e21\nresistor 10000 c21 c26\nwire red pin1 a20\nwire black gnd a26"
+    for way in [text.clone(), text.replace("e20 e21", "e21 e20")] { assert told(way, Watch { settled: true, driven: 2, measured: 8 }) == "Pin 1 is an output in this program. Connect the light sensor's other leg to a pin that can measure it, from 0 to 4." }
+}
+
 test "a light and a button on a line without ground say so" {
     // The only way from pin 4 would be back into pin 5, and that one only looks.
     let text = "light red h20 h21\nresistor 330 d20 g20\nwire black back-21 j21\nwire red pin4 a20\nbutton e26 f28\nwire blue pin5 a26\nwire black back-28 j28\n"
@@ -138,7 +188,7 @@ test "a light sensor between two pins is the same either way round" {
             // The pin is high, and so as good as 3.3 volts. If it isn't an output, nothing comes from there.
             assert told(text, Watch { settled: true, driven: high, measured: 8 }) == ""
             assert told(text, Watch { settled: true, driven: high }).contains("It would need analogRead(3)")
-            assert told(text, Watch { settled: true, measured: 8 }) == "One leg of the light sensor leads to pin 3. The other one has to go to 3V3 or GND."
+            assert told(text, Watch { settled: true, measured: 8 }) == "One leg of the light sensor leads to pin 3. The other one has to go to 3V3."
         }
         assert told("sensor $legs\nwire red pin5 a20\nwire yellow pin6 a21", Watch { settled: true }) == "Pin 5 can't measure a voltage. Only pins 0 to 4 can."
     }

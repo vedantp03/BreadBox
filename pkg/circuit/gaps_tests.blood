@@ -52,29 +52,69 @@ priv fn working() -> Vec<Working> {
     all
 }
 
-/// What comes of a circuit in every position of its moving parts, and for everything that the program could do with the
-/// pins it drives: what each pin reads, or measures in volts, and whether each light and each buzzer is on.
-priv fn outcome(l: Layout, w: Working, mut watch: Watch) -> Vec<f64> {
-    let out: Vec<f64> = []
+/// What one value in an outcome is.
+@derive(Copy, Eq)
+priv enum Seen { Level, Volts, Light, Sound }
+
+/// What comes of a circuit: a row for each position of its moving parts and each thing that the program could do with
+/// the pins it drives. A pin that nothing holds reads -1.
+priv struct Outcome { rows: Vec<Vec<f64>> = [], what: Vec<Seen> = [], moving: u64 = 0, watch: Watch = Watch { settled: true } }
+
+priv fn outcome(l: Layout, w: Working) -> Outcome {
+    let out = Outcome {}
     let moving = [p.id for p in l.parts if p.kind is .Button | .Knob | .Sensor]
+    out.moving = moving.len()
     for way in 0..1u64 << moving.len().to_u32() {
         let set = l.clone()
         for i in 0..moving.len() { let _ = set.set(moving[i], (way >> i.to_u32() & 1u64).to_f32()) }
         let c = Circuit.of(set)
-        for high in 0..128u32 {
+        for high in 0..256u32 {
             if high & w.driven != high { continue }
             let d = Drive { driven: w.driven, high, up: w.up, down: w.down }
             let i = c.look(d)
-            watch.see(c.known[i], w.read, w.measured)
+            out.watch.see(c.known[i], w.read, w.measured)
+            let (row, what): (Vec<f64>, Vec<Seen>) = ([], [])
             for pin in 0..IO_PINS {
-                if w.read & bit(pin) != 0u32 { out.push(if c.known[i].loose & bit(pin) != 0u32 { -1.0 } else if c.known[i].levels & bit(pin) != 0u32 { 1.0 } else { 0.0 }) }
-                if w.measured & bit(pin) != 0u32 { out.push(if c.millivolts(d, pin) is .Some(mv) { mv.to_f64() / 1000.0 } else { -1.0 }) }
+                if w.read & bit(pin) != 0u32 { what.push(.Level); row.push(if c.known[i].loose & bit(pin) != 0u32 { -1.0 } else if c.known[i].levels & bit(pin) != 0u32 { 1.0 } else { 0.0 }) }
+                if w.measured & bit(pin) != 0u32 { what.push(.Volts); row.push(if c.millivolts(d, pin) is .Some(mv) { mv.to_f64() / 1000.0 } else { -1.0 }) }
             }
-            for x in c.known[i].glow { out.push(if x > 0.02f32 { 1.0 } else { 0.0 }) }
-            for v in c.known[i].buzz { out.push(if std.f32.abs(v) > 1.0f32 { 1.0 } else { 0.0 }) }
+            for x in c.known[i].glow { what.push(.Light); row.push(x.to_f64()) }
+            for v in c.known[i].buzz { what.push(.Sound); row.push(std.f32.abs(v).to_f64()) }
+            out.what = what
+            out.rows.push(row)
         }
     }
     out
+}
+
+priv fn differ(a: Vec<f64>, b: Vec<f64>) -> bool {
+    if a.len() != b.len() { return true }
+    for i in 0..a.len() { if std.f64.abs(a[i] - b[i]) > 0.1 { return true } }
+    false
+}
+
+/// Whether the program does exactly the same in both.
+priv fn Outcome.is_like(o: Outcome, other: Outcome) -> bool {
+    if o.rows.len() != other.rows.len() { return false }
+    for i in 0..o.rows.len() { if differ(o.rows[i], other.rows[i]) { return false } }
+    true
+}
+
+/// Whether everything in it is good for something: each light can be on and each buzzer can sound, each pin that is
+/// read can be high and low, each one that is measured goes up and down by a volt or more, and each part that a hand can
+/// move makes a difference.
+priv fn Outcome.is_useful(o: Outcome) -> bool {
+    for k in 0..o.what.len() {
+        let (least, most) = (100.0f64, -100.0f64)
+        for row in o.rows { least = std.f64.min(least, row[k]); most = std.f64.max(most, row[k]) }
+        if !(match o.what[k] { .Level => least == 0.0 && most == 1.0, .Volts => least >= 0.0 && most - least > 1.0, .Light => most > 0.02, .Sound => most > 1.0 }) { return false }
+    }
+    for k in 0..o.moving {
+        // The rows of one position are next to each other.
+        let with = (1u64 << k.to_u32()) * (o.rows.len() >> o.moving.to_u32())
+        if !(for i in 0..o.rows.len() { if i / with % 2u64 == 0u64 && differ(o.rows[i], o.rows[i + with]) { break true } } else { false }) { return false }
+    }
+    true
 }
 
 /// The parts and pins that `cut` was there for: all that can be got to from its ends without it, up to ground and the
@@ -108,15 +148,66 @@ priv fn is_about(a: Advice, parts: Vec<u64>, pins: Vec<u64>) -> bool {
     pins.any { n => a.why.contains("in $n ") || a.why.contains("in $n.") || a.why.contains("in $n,") }
 }
 
-/// A hole in a column, or on a rail, that nothing else uses.
-priv fn nowhere(l: Layout, rail: bool) -> Option<Hole> {
-    for s in 0..STRIPS {
-        let holes = holes_of(s)
-        if holes[0].is_rail() != rail || holes[0].is_under_board() || !l.on_strip(s, 0).is_empty() && !rail { continue }
-        if rail && (l.parts.any { p => p.legs().any({ h => h.strip() == s }) }) { continue }
-        for h in holes { if l.is_free(h) && (rail || h.col > FIRST_PIN + 1u64) { return .Some(h) } }
+/// A hole of a strip, and one of the strip that a pin of the board is in.
+priv fn on(strip: u64) -> Hole { holes_of(strip)[0] }
+
+priv fn at_pin(wanted: Pin) -> Hole {
+    for (pin, front, i) in board_pins() { if pin == wanted { return pin_hole(front, i) } }
+    assert false
+    on(0)
+}
+
+priv fn supply(name: str) -> Hole { at_pin(if name == "GND" { .Ground } else { .Volts3 }) }
+
+/// Plugs in a part wherever it should go. Only the strips matter to the electricity, so it may be in the way of others.
+priv fn Layout.put(mut l: Layout, kind: Kind, from: Hole, to: Hole) {
+    l.parts.push(Part { id: l.next, kind, from, to })
+    l.next += 1u64
+}
+
+priv const ANY_WIRE: Kind = .Wire { color: .White }
+
+priv fn Layout.is_unused(l: Layout, strip: u64) -> bool { l.on_strip(strip, 0).is_empty() && !on(strip).is_under_board() && on(strip).col > FIRST_PIN + 1u64 }
+
+/// The same circuit with all its wires to ground and to 3.3 volts on two long rails, which feed other things as well:
+/// a light that is always on, one that pin 7 switches, and a knob that pin 0 measures.
+priv fn sharing(w: Working) -> (Layout, Working) {
+    let l = built(w.text)
+    let (low, high) = (Hole { row: BACK_MINUS, col: 0 }, Hole { row: BACK_PLUS, col: 0 })
+    for i in 0..l.parts.len() {
+        if !l.parts[i].kind.is_wire() { continue }
+        for (pin, front, k) in board_pins() {
+            let hole = beside_pin(front, k)
+            if !(pin is .Ground | .Volts3) { continue }
+            if l.parts[i].from == hole { l.parts[i].from = if pin is .Ground { low } else { high } }
+            if l.parts[i].to == hole { l.parts[i].to = if pin is .Ground { low } else { high } }
+        }
     }
-    .None
+    l.put(ANY_WIRE, supply("GND"), low)
+    l.put(ANY_WIRE, supply("3V3"), high)
+    let knob: Option<Hole> = .None
+    for row in [ROW_A, ROW_J] { for col in FIRST_PIN + 2u64..COLUMNS - 4u64 { if [col, col + 2u64, col + 4u64].all({ c => l.is_unused(Hole { row, col: c }.strip()) }) { knob = .Some(Hole { row, col }) } } }
+    let .Some(left) = knob else { assert false; return (l, w.clone()) }
+    l.put(.Knob, left, Hole { row: left.row, col: left.col + 4u64 })
+    l.put(ANY_WIRE, left, low)
+    l.put(ANY_WIRE, at_pin(.Io { number: 0 }), Hole { row: left.row, col: left.col + 2u64 })
+    l.put(ANY_WIRE, Hole { row: left.row, col: left.col + 4u64 }, high)
+    for from in [high, at_pin(.Io { number: 7 })] {
+        let free = nowhere(l, false)
+        l.put(.Resistor { ohms: 330 }, from, free)
+        l.put(.Light { color: .Green }, free, low)
+    }
+    (l, Working { text: "", driven: w.driven | 128u32, measured: w.measured | 1u32, ..w.clone() })
+}
+
+/// A hole in a column, or on a rail, that nothing else uses.
+priv fn nowhere(l: Layout, rail: bool) -> Hole {
+    for s in 0..STRIPS {
+        if on(s).is_rail() != rail { continue }
+        if rail && !l.parts.any({ p => p.legs().any({ h => h.strip() == s }) }) || !rail && l.is_unused(s) { return on(s) }
+    }
+    assert false
+    on(0)
 }
 
 /// The circuit without one of its wires or resistors, and with each end of a wire moved to where nothing is.
@@ -127,45 +218,247 @@ priv fn taken_apart(l: Layout, p: Part) -> Vec<Layout> {
     all.push(without.clone())
     if !p.kind.is_wire() { return all }
     for rail in [false, true] {
-        let .Some(h) = nowhere(l, rail) else { assert false; return all }
+        let h = nowhere(l, rail)
         for (from, to) in [(h, p.to), (p.from, h)] {
             let moved = without.clone()
-            let _ = moved.add(p.kind, from, to) catch { Refused { .. } => { assert false; 0u64 } }
+            moved.put(p.kind, from, to)
             all.push(moved)
         }
     }
     all
 }
 
-/// What is wrong with the advice about `l`, if its program does the same as in the circuit that gave `right`.
-priv fn gap(l: Layout, w: Working, right: Vec<f64>, parts: Vec<u64>, pins: Vec<u64>) -> str {
-    let watch = Watch { settled: true }
-    let now = outcome(l, w, mut watch)
-    let works = now.len() == right.len() && (for i in 0..now.len() { if std.f64.abs(now[i] - right[i]) > 0.1 { break false } } else { true })
-    let about = "${std.text.replace(l.text(), "\n", "; ")}"
-    if l.advice(watch) is .Some(a) {
-        if works { return "$about works, but: ${a.why}\n" }
-        return if is_about(a, parts, pins) { "" } else { "$about: about something else: ${a.why}\n" }
+/// Other mistakes: a light the wrong way around, and a wire that leads from a part to ground instead of 3.3 volts, or the
+/// other way round.
+priv fn mixed_up(l: Layout, p: Part) -> Option<Layout> {
+    let other = l.clone()
+    let .Some(i) = l.find(p.id) else { return .None }
+    if p.kind.is_light() { other.parts[i].from = p.to; other.parts[i].to = p.from; return .Some(other) }
+    if !p.kind.is_wire() { return .None }
+    let reached = l.reached()
+    for (far, near) in [(p.from, p.to), (p.to, p.from)] {
+        if near.is_rail() || !(far.is_rail() || far.col <= FIRST_PIN) || !(reached[far.strip()].ground || reached[far.strip()].volts3) { continue }
+        let to = supply(if reached[far.strip()].ground { "3V3" } else { "GND" })
+        if far == p.from { other.parts[i].from = to } else { other.parts[i].to = to }
+        return .Some(other)
     }
-    if works { "" } else { "$about doesn't work, and nothing is said\n" }
+    .None
 }
 
-fn gaps() -> str {
-    let out = ""
-    for w in working() {
-        let l = built(w.text)
-        let watch = Watch { settled: true }
-        let right = outcome(l, w, mut watch)
-        out = "$out${gap(l, w, right, [], [])}"
+// Doing what the advice says.
+
+/// Lets a strip lead to `goal`. Wires that lead it somewhere else on the board come off first.
+priv fn led(l: Layout, strip: u64, goal: Hole) -> Layout {
+    let now = l.clone()
+    let here = l.reached()[strip]
+    if here.ground || here.volts3 || here.volts5 || !here.pins.is_empty() {
+        now.parts.retain({ p => !p.kind.is_wire() })
+        // The two legs on each side of a button are one piece of metal.
+        let metal = now.joined_strips()
+        now = l.clone()
+        now.parts.retain({ p => !(p.kind.is_wire() && (metal[p.from.strip()] == metal[strip] || metal[p.to.strip()] == metal[strip])) })
+    }
+    now.put(ANY_WIRE, on(strip), goal)
+    now
+}
+
+priv fn number_after(text: str, words: str) -> u64 {
+    let at = std.text.find(text, words) catch { std.NotFound => { assert false; 0u64 } }
+    let digits = text[at + words.len()..].clone()
+    let n: u64 = 0
+    for i in 0..digits.len() { let c = digits.byte(i); if c < '0' || c > '9' { break }; n = n * 10u64 + (c - '0').to_u64() }
+    n
+}
+
+/// The supplies that a sentence ends with, such as "3V3 or GND".
+priv fn supplies_in(text: str, words: str) -> Vec<Hole> {
+    let at = std.text.find(text, words) catch { std.NotFound => { assert false; 0u64 } }
+    let rest = text[at + words.len()..].clone()
+    let end = std.text.find(rest, ".") catch { std.NotFound => rest.len() }
+    [supply(name) for name in ["3V3", "GND"] if rest[..end].contains(name)]
+}
+
+/// The program with the line that the advice asks for.
+priv fn with_line(w: Working, why: str) -> Option<Working> {
+    let now = w.clone()
+    if why.contains("Write tone(") { now.driven = w.driven | bit(number_after(why, "Write tone(")); return .Some(now) }
+    if why.contains("doesn't measure that pin") { now.measured = w.measured | bit(number_after(why, "is on pin ")); return .Some(now) }
+    if !why.contains("Write pinMode(") { return .None }
+    let b = bit(number_after(why, "Write pinMode("))
+    now.driven = w.driven & (b ^ ALL_PINS)
+    now.up = w.up & (b ^ ALL_PINS)
+    now.down = w.down & (b ^ ALL_PINS)
+    if why.contains(", OUTPUT)") { now.driven = now.driven | b } else { now.read = w.read | b }
+    if why.contains(", INPUT_PULLUP)") { now.up = now.up | b }
+    if why.contains(", INPUT_PULLDOWN)") { now.down = now.down | b }
+    .Some(now)
+}
+
+/// Every strip from which there is a way to this one, up to the board's pins.
+priv fn leading_to(l: Layout, strip: u64, except: u64) -> Vec<u64> {
+    let reached = l.reached()
+    let all: Vec<u64> = [strip]
+    let next: u64 = 0
+    while next < all.len() {
+        let at = all[next]
+        next += 1u64
         for p in l.parts {
-            if !p.kind.is_loose() { continue }
-            let (parts, pins) = cut_off(l, p)
-            for broken in taken_apart(l, p) { out = "$out${gap(broken, w, right, parts, pins)}" }
+            if p.id == except || p.kind.is_light() { continue }
+            let legs = [h.strip() for h in p.legs()]
+            if !legs.any({ s => reached[s].net == reached[at].net }) { continue }
+            for s in legs { if !all.contains(s) && !reached[s].ground && !reached[s].volts3 && reached[s].pins.is_empty() { all.push(s) } }
         }
+    }
+    all
+}
+
+priv fn place_of_leg(r: Reached) -> str { if r.ground { "GND" } else if r.volts3 { "3V3" } else { "" } }
+
+/// Whether a pin is at a strip, or behind a resistor there.
+priv fn sees(l: Layout, strip: u64, pin: u64) -> bool {
+    let reached = l.reached()
+    if reached[strip].pins.contains(pin) { return true }
+    if !place_of_leg(reached[strip]).is_empty() { return false }
+    for p in l.parts {
+        if !(p.kind is .Resistor { .. }) { continue }
+        for (near, far) in [(p.from.strip(), p.to.strip()), (p.to.strip(), p.from.strip())] { if reached[near].net == reached[strip].net && reached[far].pins.contains(pin) { return true } }
+    }
+    false
+}
+
+/// What a person could do after this advice, and whether every one of these has to help. Where it doesn't say exactly
+/// what to do, one has to.
+priv fn followed(l: Layout, w: Working, a: Advice) -> (bool, Vec<(Layout, Working)>) {
+    let why = a.why
+    if with_line(w, why) is .Some(now) { return (true, [(l.clone(), now)]) }
+    if why.contains("Take away the wire that joins them") {
+        let some: Vec<(Layout, Working)> = []
+        for p in l.parts { if p.kind.is_wire() { let less = l.clone(); less.remove(p.id); some.push((less, w.clone())) } }
+        return (false, some)
+    }
+    let .Some(id) = a.part else { return (true, []) }
+    let .Some(i) = l.find(id) else { return (true, []) }
+    let p = l.parts[i]
+    let reached = l.reached()
+    let legs = [h.strip() for h in p.legs()]
+    let now = l.clone()
+    // Where a program of this kind would look for a part.
+    let pins = [at_pin(.Io { number: n }) for n in 0..IO_PINS if (w.driven | w.read | w.measured) & bit(n) != 0u32 || n == 3u64]
+    if why.contains("is in backwards") { now.parts[i].from = p.to; now.parts[i].to = p.from; return (true, [(now, w.clone())]) }
+    if why.contains("Put a resistor in its way") {
+        let free = nowhere(l, false)
+        now.parts[i].from = free
+        now.put(.Resistor { ohms: 330 }, p.from, free)
+        return (true, [(now, w.clone())])
+    }
+    if why.contains("Put a resistor of 10,000 ohms from pin ") {
+        now.put(.Resistor { ohms: 10_000 }, at_pin(.Io { number: number_after(why, "from pin ") }), supplies_in(why, " ohms from pin ")[0])
+        return (true, [(now, w.clone())])
+    }
+    if why.contains("ther end of the resistor at pin ") {
+        let n = number_after(why, "resistor at pin ")
+        let goal = supplies_in(why, if why.contains("has to lead to ") { "has to lead to " } else { "resistor at pin " })[0]
+        if reached[p.from.strip()].pins.contains(n) { now.parts[i].to = goal } else { now.parts[i].from = goal }
+        return (true, [(now, w.clone())])
+    }
+    if why.contains("back to ground yet") {
+        let ends: Vec<u64> = if p.kind.is_light() { [legs[1]] } else { [s for s in legs if reached[s].pins.is_empty()] }
+        return (true, [(led(l, s, supply("GND")), w.clone()) for s in ends])
+    }
+    if why.contains("One outer leg of the knob has to go to GND") {
+        // The one that is right already stays.
+        let (left, right) = (place_of_leg(reached[legs[0]]), place_of_leg(reached[legs[2]]))
+        let moves: (u64, str) = if left == "GND" { (legs[2], "3V3") } else if left == "3V3" { (legs[2], "GND") } else if right == "GND" { (legs[0], "3V3") } else { (legs[0], "GND") }
+        return (true, [(led(l, moves.0, supply(moves.1)), w.clone())])
+    }
+    if why.contains("The other one has to go to ") || why.contains("Connect the button's other side to ") {
+        let n = number_after(why, if why.starts_with("Pin ") { "Pin " } else { "pin " })
+        let first = sees(l, legs[0], n)
+        let goals = supplies_in(why, if why.contains("The other one") { "The other one has to go to " } else { "Connect the button's other side to " })
+        return (true, [(led(l, if first { legs[1] } else { legs[0] }, goal), w.clone()) for goal in goals])
+    }
+    if why.contains("other leg to a pin that can measure it") {
+        let first = sees(l, legs[0], number_after(why, "Pin "))
+        return (true, [(led(l, if first { legs[1] } else { legs[0] }, at_pin(.Io { number: 3 })), w.clone())])
+    }
+    let places: Vec<Hole> = [supply("3V3"), supply("GND")]
+    for h in pins { places.push(h) }
+    if why.contains("There is no way from a pin to ") {
+        let some: Vec<(Layout, Working)> = []
+        for s in leading_to(l, legs[0], id) { for h in places { some.push((led(l, s, h), w.clone())) } }
+        return (false, some)
+    }
+    if why.contains("isn't connected to a pin yet") {
+        let sides: Vec<u64> = if p.kind is .Knob { [legs[1]] } else { [legs[0], legs[1]] }
+        let some: Vec<(Layout, Working)> = []
+        for s in sides { for h in pins { let more = l.clone(); more.put(ANY_WIRE, on(s), h); some.push((more, w.clone())) } }
+        return (false, some)
+    }
+    if why.contains("isn't connected to anything yet") {
+        let some: Vec<(Layout, Working)> = []
+        for h in p.legs() { if l.on_strip(h.strip(), id).is_empty() { for to in places { some.push((led(l, h.strip(), to), w.clone())) } } }
+        return (false, some)
+    }
+    if why.contains("Two of the knob's legs are joined") {
+        let some: Vec<(Layout, Working)> = []
+        for s in legs { for to in places { some.push((led(l, s, to), w.clone())) } }
+        return (false, some)
+    }
+    (true, [])
+}
+
+/// Takes this many pieces of advice at most before everything has to work.
+priv const MOST_STEPS: u64 = 9
+
+/// Does what it says until nothing more is said, and then everything has to work. Otherwise it tells where that ended.
+priv fn dead_end(l: Layout, w: Working, steps: u64 = MOST_STEPS) -> str {
+    let now = outcome(l, w)
+    let .Some(a) = l.advice(now.watch) else { return if now.is_useful() { "" } else { " ...and nothing more is said about ${in_line(l)}" } }
+    if steps == 0u64 { return " ...and so on: ${a.why}" }
+    let (every, ways) = followed(l, w, a)
+    let last = " ...and that can't be done"
+    for (next, program) in ways {
+        last = dead_end(next, program, steps - 1u64)
+        if every != last.is_empty() { break }
+    }
+    if last.is_empty() { "" } else { " [${a.why}]$last" }
+}
+
+priv fn in_line(l: Layout) -> str { std.text.replace(l.text(), "\n", "; ") }
+
+/// What is wrong with the advice about a broken circuit.
+priv fn gap(l: Layout, w: Working, right: Outcome, parts: Vec<u64>, pins: Vec<u64>) -> str {
+    let now = outcome(l, w)
+    let works = now.is_like(right)
+    let .Some(a) = l.advice(now.watch) else { return if works { "" } else { "${in_line(l)} doesn't work, and nothing is said\n" } }
+    if works { return "${in_line(l)} works, but: ${a.why}\n" }
+    if !is_about(a, parts, pins) { return "${in_line(l)}: about something else: ${a.why}\n" }
+    led_astray(l, w)
+}
+
+priv fn led_astray(l: Layout, w: Working) -> str {
+    let end = dead_end(l, w)
+    if end.is_empty() { "" } else { "${in_line(l)}:$end\n" }
+}
+
+fn gaps(l: Layout, w: Working) -> str {
+    let right = outcome(l, w)
+    let out = if l.advice(right.watch) is .Some(a) { "${in_line(l)} works, but: ${a.why}\n" } else if right.is_useful() { "" } else { "${in_line(l)} was no good to begin with\n" }
+    // The program is still empty.
+    out = "$out${led_astray(l, Working { text: "" })}"
+    for p in l.parts {
+        if mixed_up(l, p) is .Some(other) { if !outcome(other, w).is_like(right) { out = "$out${led_astray(other, w)}" } }
+        if !p.kind.is_loose() { continue }
+        let (parts, pins) = cut_off(l, p)
+        for broken in taken_apart(l, p) { out = "$out${gap(broken, w, right, parts, pins)}" }
     }
     out
 }
 
-test "wherever a wire or a resistor is missing or leads nowhere, and the circuit stops working, the reason is said" {
-    assert gaps() == ""
+test "wherever a circuit stops working the reason is said, and doing what it says makes it work again" {
+    for w in working() { assert gaps(built(w.text), w) == "" }
+}
+
+test "the same goes for circuits that share their rails with other lights and a knob" {
+    for w in working() { let (l, more) = sharing(w); assert gaps(l, more) == "" }
 }
