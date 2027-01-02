@@ -350,3 +350,29 @@ pub fn Circuit.millivolts(mut c: Circuit, d: Drive, pin: u64) -> Option<u32> {
     let volts = if c.pins[pin] != NOWHERE { c.known[i].volts[c.pins[pin]] } else if from_inside(d, pin) is .Some((v, _)) { v } else { 0.0 }
     .Some((std.f64.max(volts, 0.0) * 1000.0).round().to_u32())
 }
+
+/// The most volts that a pin can take, from the datasheet's table of absolute maximum ratings.
+priv const PIN_VOLTS: u32 = 3_600
+/// Every one of these doubles the work. Any more of them stay as they let the most through.
+priv const MOST_MOVED: u64 = 5
+
+/// A pin that could get more volts than it can take, in some position of the buttons, the knobs and the light sensors.
+/// Only the 5V pin gives that many.
+fn Layout.pin_in_danger(l: Layout, m: Map) -> Option<u64> {
+    let from = m.strips_of({ p => p is .Volts5 })
+    if !m.steps.any({ s => from.contains(s.from) }) { return .None }
+    let set = l.clone()
+    let moved: Vec<u64> = []
+    for i in 0..l.parts.len() {
+        let p = l.parts[i]
+        if !(p.kind is .Button | .Knob | .Sensor) { continue }
+        set.parts[i].set = 1.0
+        if moved.len() < MOST_MOVED && m.way_between(from, [h.strip() for h in p.legs()], 0) is .Some(_) { moved.push(i) }
+    }
+    for way in 0..1u64 << moved.len().to_u32() {
+        for i in 0..moved.len() { set.parts[moved[i]].set = if way >> i.to_u32() & 1u64 == 0u64 { 1.0 } else { 0.0 } }
+        let c = Circuit.of(set)
+        for pin in 0..IO_PINS { if c.millivolts(Drive {}, pin) is .Some(mv) && mv > PIN_VOLTS { return .Some(pin) } }
+    }
+    .None
+}

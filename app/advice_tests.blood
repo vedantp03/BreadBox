@@ -75,7 +75,7 @@ test "too much current from the board is put down to what really lets it through
     assert said_about(tried("light red e26 e27\nresistor 330 c21 c26\nwire red 5v a21\nwire black gnd a27", quiet)) == ""
     // A button joins them only while it is down.
     let held = tried("button e20 f22\nwire red 3v3 a20\nwire black gnd a22", quiet)
-    assert said_about(held) == ""
+    assert said_about(held) == "The button isn't connected to a pin yet."
     let _ = held.layout.set(1, 1.0)
     rewire(mut held)
     assert said_about(held).contains("holds back too little") && said_about(held).contains("button")

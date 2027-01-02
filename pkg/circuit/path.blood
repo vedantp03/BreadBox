@@ -19,9 +19,23 @@ priv fn ways(p: Part, reached: Vec<Reached>) -> Vec<(u64, u64)> {
     [(a, b) for (a, b) in all if reached[a].net == reached[b].net || !reached[a].ground && !reached[b].volts3 && !reached[b].volts5]
 }
 
+/// Every way through a part of a layout, and where the board's pins are, worked out once.
+struct Map { reached: Vec<Reached>, steps: Vec<Step>, pins: Vec<(Pin, u64)> }
+
+fn Layout.map(l: Layout) -> Map {
+    let m = Map { reached: l.reached(), steps: [], pins: [(pin, pin_hole(front, i).strip()) for (pin, front, i) in board_pins()] }
+    for p in l.parts { for (from, to) in ways(p, m.reached) { m.steps.push(Step { part: p.id, from, to }) } }
+    m
+}
+
+fn Map.strips_of(m: Map, wanted: Pin -> bool) -> Vec<u64> { [strip for (pin, strip) in m.pins if wanted(pin)] }
+
+/// The strips of those pins that a program can switch and that are in `pins`.
+fn Map.switched(m: Map, pins: u32) -> Vec<u64> { m.strips_of({ p => p is .Io { number } && pins & bit(number) != 0u32 }) }
+
 /// The parts on the shortest way between strips, from one in `from` to one in `to`, leaving out `except`. `.None` if
 /// there is no way.
-fn Layout.way_between(l: Layout, reached: Vec<Reached>, from: Vec<u64>, to: Vec<u64>, except: u64) -> Option<(u64, Vec<u64>, u64)> {
+fn Map.way_between(m: Map, from: Vec<u64>, to: Vec<u64>, except: u64) -> Option<(u64, Vec<u64>, u64)> {
     let came: Vec<Option<Step>> = Vec.filled(STRIPS, Option<Step>.None)
     let seen: Vec<bool> = Vec.filled(STRIPS, false)
     let queue = from.clone()
@@ -36,18 +50,13 @@ fn Layout.way_between(l: Layout, reached: Vec<Reached>, from: Vec<u64>, to: Vec<
             while came[back] is .Some(step) { parts.insert(0, step.part) ?? {}; back = step.from }
             return .Some((back, parts, at))
         }
-        for p in l.parts {
-            if p.id == except { continue }
-            for (a, b) in ways(p, reached) { if a == at && !seen[b] { seen[b] = true; came[b] = .Some(Step { part: p.id, from: a, to: b }); queue.push(b) } }
-        }
+        for s in m.steps { if s.from == at && s.part != except && !seen[s.to] { seen[s.to] = true; came[s.to] = .Some(s); queue.push(s.to) } }
     }
     .None
 }
 
 /// A round trip of the current: where it leaves the board, the parts it goes through, and where it comes back.
 pub struct Loop { pub out: Hole, pub parts: Vec<u64>, pub back: Hole }
-
-priv fn strips_of(wanted: Pin -> bool) -> Vec<u64> { [pin_hole(front, i).strip() for (pin, front, i) in board_pins() if wanted(pin)] }
 
 priv fn pin_on(strip: u64) -> Hole {
     for (_, front, i) in board_pins() { if pin_hole(front, i).strip() == strip { return pin_hole(front, i) } }
@@ -58,21 +67,21 @@ priv fn pin_on(strip: u64) -> Hole {
 /// `.None` if there isn't a way yet.
 pub fn Layout.loop_through(l: Layout, id: u64) -> Option<Loop> {
     let .Some(i) = l.find(id) else { return .None }
-    l.loop_of(l.parts[i], l.reached(), ALL_PINS)
+    l.map().loop_of(l.parts[i], ALL_PINS, ALL_PINS)
 }
 
 const ALL_PINS: u32 = 0x3F_FFFF
 
-/// The same for a part that may not be there. Of the pins that a program can switch, only those in `pins` count.
-fn Layout.loop_of(l: Layout, part: Part, reached: Vec<Reached>, pins: u32) -> Option<Loop> {
-    let switched = strips_of { p => p is .Io { number } && pins & bit(number) != 0u32 }
-    let from = strips_of { p => p is .Volts3 | .Volts5 }
-    for s in switched { from.push(s) }
-    for to in [strips_of { p => p is .Ground }, switched] {
+/// The same for a part that may not be there. Of the pins that a program can switch, it can only begin at those in
+/// `outs`, and only end at those in `backs`.
+fn Map.loop_of(m: Map, part: Part, outs: u32, backs: u32) -> Option<Loop> {
+    let from = m.strips_of({ p => p is .Volts3 | .Volts5 })
+    for s in m.switched(outs) { from.push(s) }
+    for to in [m.strips_of({ p => p is .Ground }), m.switched(backs)] {
         let best: Option<Loop> = .None
-        for (a, b) in ways(part, reached) {
-            let .Some((out, before, _)) = l.way_between(reached, from, [a], part.id) else { continue }
-            let .Some((_, after, back)) = l.way_between(reached, [b], [s for s in to if s != out], part.id) else { continue }
+        for (a, b) in ways(part, m.reached) {
+            let .Some((out, before, _)) = m.way_between(from, [a], part.id) else { continue }
+            let .Some((_, after, back)) = m.way_between([b], [s for s in to if s != out], part.id) else { continue }
             // Not the same wire there and back.
             if (for p in before { if after.contains(p) { break true } } else { false }) { continue }
             let parts = before.clone()
