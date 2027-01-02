@@ -76,6 +76,7 @@ pub fn Layout.advice(l: Layout, w: Watch) -> Option<Advice> {
         if a.sort is .Wrong { return .Some(a) }
         if unfinished is .None { unfinished = .Some(a) }
     }
+    for r in reached { if !r.pins.is_empty() && (r.ground || r.volts3) { return .Some(Advice { why: "Pin ${r.pins[0]} is joined straight to ${if r.ground { "ground" } else { "3.3 volts" }}, with nothing in between. That is a short circuit as soon as the program switches the pin ${if r.ground { "on" } else { "off" }}. Take away the wire that joins them." }) } }
     if w.pin_amps > PIN_MOST { return .Some(Advice { why: "Pin ${w.pin} gives more current than it can take. Something with too little resistance is connected to it." }) }
     unfinished
 }

@@ -99,7 +99,7 @@ priv fn write_dimmers(mut d: Dimmers, offset: u32, value: u32, now: u64) -> bool
 }
 
 /// All that decides what the dimmers put out. Most programs write the same again and again.
-@derive(Copy, Eq)
+@derive(Eq)
 priv struct Setting { dimmers: [Dimmer; 6], rounds: [Round; 4], timers: [u32; 4], clocks_on: u32, resets_on: u32 }
 
 priv fn setting(d: Dimmers) -> Setting { Setting { dimmers: d.dimmers, rounds: d.rounds, timers: d.timers, clocks_on: d.clocks_on, resets_on: d.resets_on } }

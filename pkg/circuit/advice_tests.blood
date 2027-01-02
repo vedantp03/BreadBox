@@ -75,6 +75,11 @@ test "what could hurt a real board comes first" {
     w.rewired()
     assert told(BLINK, w) == ""
     assert told("wire red 5v a20\nwire red pin4 b20", Watch {}).contains("too much for pin 4")
+    // A pin with nothing between it and ground, or 3.3 volts, whatever else is there. A resistor or a button in between is fine.
+    for (lines, where) in [("wire black pin4 front-20\nwire black gnd front-22", "ground"), ("wire red pin4 3v3", "3.3 volts"), ("$BLINK\nwire black gnd b21", "ground")] {
+        assert told(lines, DRIVES_4).contains("Pin 4 is joined straight to $where") && told(lines, Watch {}).contains("short circuit")
+    }
+    assert !told("resistor 10000 c21 c26\nwire yellow pin4 a21\nwire black gnd a26", DRIVES_4).contains("straight to") && !told(BUTTON, DRIVES_4).contains("straight to")
 }
 
 test "the current's way never goes on through ground, or into the board's supply" {
