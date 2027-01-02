@@ -112,34 +112,71 @@ priv fn Layout.about_load(l: Layout, p: Part, m: Map, w: Watch) -> Option<Advice
     let noun = p.kind.noun()
     if m.joins(p.from, p.to) { return part_advice(p, "Both legs of the $noun are joined to each other, so the current goes around it.", .Wrong) }
     for h in [p.from, p.to] { if l.is_bare(p, h) { return part_advice(p, "${upper(if p.kind.is_light() { p.leg_name(h) } else { "one leg of the $noun" })} isn't connected to anything yet. It shares the other holes in its column of five.", .Unfinished) } }
-    if l.works(p, w) {
-        let outputs = if w.settled { w.driven } else { ALL_PINS }
-        let holding = [q.id for q in l.parts if q.kind is .Resistor { .. } | .Knob | .Sensor | .Buzzer]
-        if !p.kind.is_light() || m.without(holding).loop_of(p, outputs, outputs) is .None { return .None }
-        return part_advice(p, "Nothing holds back the current through the $noun, and on a real board that wears it out. Put a resistor in its way, such as 330 ohms.", .Wrong)
-    }
-    if w.settled && l.pin_to_switch(p, m, w) is .Some(n) {
-        let line = if p.kind.is_light() { "pinMode($n, OUTPUT)" } else { "tone($n, 262)" }
+    let light = p.kind.is_light()
+    let job = l.job(p, w)
+    let missing: Option<u64> = if w.settled && !job.flows() { l.pin_to_switch(p, m, w) } else { .None }
+    if job.flows() || missing is .Some(_) {
+        let outputs = (if w.settled { w.driven } else { ALL_PINS }) | if missing is .Some(n) { bit(n) } else { 0u32 }
+        if light && l.is_bare_loop(p, m, outputs) { return part_advice(p, "Nothing holds back the current through the $noun, and on a real board that wears it out. Put a resistor in its way, such as 330 ohms.", .Wrong) }
+        let .Some(n) = missing else { return .None }
+        let line = if light { "pinMode($n, OUTPUT)" } else { "tone($n, 262)" }
         return part_advice(p, "The $noun is connected to pin $n, but the program hasn't made that pin an output yet.${done_with(w.driven)} Write $line in setup.", sort_of(w.driven))
     }
-    let light = p.kind.is_light()
+    if job is .Steady {
+        let from = if m.loop_of(p, 0, 0) is .Some(way) { place_of(m.reached[way.out.strip()]) } else { "" }
+        return part_advice(p, "A buzzer only makes a sound while a pin switches it on and off quickly. Connect it to a pin${if from == "" { "" } else { " instead of $from" }}, and use tone() in the program.", .Wrong)
+    }
     let (fed, leaves) = m.ends_of(p, w.not_only_read(), 0)
-    if light && l.is_backwards(p, m, w.at_most(), leaves) { return part_advice(p, "The $noun is in backwards. Current only goes in at its longer leg, so turn it around.", .Wrong) }
-    if !leaves { return if l.goes_on(p, m) { .None } else { part_advice(p, "There is no way from the $noun back to ground yet. Connect ${if light { "its shorter leg" } else { "one of its legs" }} to a GND pin.", .Unfinished) } }
+    if light && l.is_backwards(p, m, w.at_most(), leaves) {
+        let more = if l.is_bare_loop(p.turned(), m, w.at_most().driven) { ALSO_RESIST } else { "" }
+        return part_advice(p, "The $noun is in backwards. Current only goes in at its longer leg, so turn it around.$more", .Wrong)
+    }
+    if !leaves { return if l.goes_on(p, m) { .None } else { part_advice(p, "There is no way from the $noun back to ground yet. ${l.to_ground(p, m, w)}", .Unfinished) } }
     if fed { return part_advice(p, "Too little gets through the $noun for it to do anything. Something in the same way takes too much, such as a resistor with very many ohms, or another light.", .Unfinished) }
     part_advice(p, "There is no way from a pin to ${if light { "the $noun's longer leg" } else { "the $noun" }} yet.", .Unfinished)
 }
 
-/// Whether a light would work the other way around, and that is what is wrong with it. While it has no way to ground, a
+priv const ALSO_RESIST: str = " It also needs a resistor in its way, such as 330 ohms."
+
+/// The map without the ways through what holds back the current for a light.
+priv fn Layout.bare(l: Layout, m: Map) -> Map { m.without([q.id for q in l.parts if q.kind is .Resistor { .. } | .Knob | .Sensor | .Buzzer]) }
+
+/// Whether current gets through a light with nothing on its way that holds it back.
+priv fn Layout.is_bare_loop(l: Layout, p: Part, m: Map, outputs: u32) -> bool { l.bare(m).loop_of(p, outputs, outputs) is .Some(_) }
+
+priv fn Part.turned(p: Part) -> Part { Part { from: p.to, to: p.from, ..p } }
+
+/// How a light or a buzzer gets its way to ground. What is on a pin has to leave it for that, as a pin must not be joined
+/// to ground. Only that leg, as others may be there for a reason.
+priv fn Layout.to_ground(l: Layout, p: Part, m: Map, w: Watch) -> str {
+    let (back, front) = (m.reached[p.to.strip()].clone(), m.reached[p.from.strip()].clone())
+    if !p.kind.is_light() {
+        if back.pins.is_empty() != front.pins.is_empty() { return "Connect the leg that isn't on pin ${if back.pins.is_empty() { front.pins[0] } else { back.pins[0] }} to a GND pin." }
+        return if back.pins.is_empty() { "Connect one of its legs to a GND pin." } else { "One of its legs is on pin ${back.pins[0]}. Take it off there and connect it to a GND pin." }
+    }
+    // If a resistor is all that is behind the light, it has to stay in the way.
+    let (what, end) = ("its shorter leg", back.clone())
+    let behind = [q for q in l.parts if q.id != p.id && !q.kind.is_wire() && q.legs().any({ h => m.reached[h.strip()].net == back.net })]
+    if back.pins.is_empty() && behind.len() == 1u64 && behind[0].kind is .Resistor { .. } {
+        let q = behind[0]
+        let far = m.reached[(if m.reached[q.from.strip()].net == back.net { q.to } else { q.from }).strip()]
+        if far.net != back.net && !far.volts3 && !far.volts5 { what = "the other end of its resistor"; end = far.clone() }
+    }
+    let fed = l.bare(m).way_between(m.sources(w.at_most().driven), [p.from.strip()], p.id) is .Some(_)
+    let more = if fed && end.net == back.net { ALSO_RESIST } else { "" }
+    if end.pins.is_empty() { "Connect $what to a GND pin.$more" } else { "${upper(what)} is on pin ${end.pins[0]}. Take it off there and connect it to a GND pin.$more" }
+}
+
+/// Whether a light would shine the other way around, and that is what is wrong with it. While it has no way to ground, a
 /// little may come back to it through other parts. So connecting it to ground must not be enough then, or else there is
 /// a way with nothing but wires and resistors in it.
 priv fn Layout.is_backwards(l: Layout, p: Part, m: Map, w: Watch, leaves: bool) -> bool {
-    if l.works(p, w) { return false }
-    let turned = Part { from: p.to, to: p.from, ..p }
+    if l.job(p, w).flows() { return false }
+    let turned = p.turned()
     let alone = Layout { parts: [q for q in l.parts if q.kind.is_loose()], boot: l.boot }
     let grounded = l.clone()
     grounded.parts.push(Part { id: 0, kind: .Wire { color: .Black }, from: p.to, to: pin_on(m.strips_of({ q => q is .Ground })[0]) })
-    alone.works(turned, w) || (leaves || !grounded.works(p, w)) && l.works(turned, w)
+    alone.job(turned, w).flows() || (leaves || !grounded.job(p, w).flows()) && l.job(turned, w).flows()
 }
 
 /// Whether the current's way goes on through another light or buzzer. The way to ground is missing behind that one, then.
@@ -156,7 +193,8 @@ priv fn Layout.pin_to_switch(l: Layout, p: Part, m: Map, w: Watch) -> Option<u64
     if p.kind.is_light() && m.way_between(m.switched(w.driven), [p.from.strip()], p.id) is .Some(_) { return .None }
     let beside: u32 = 0
     for h in p.legs() { for n in l.pins_at(m, h.strip(), p.id) { beside = beside | bit(n) } }
-    for among in [w.not_only_read(), beside] { for n in 0..IO_PINS { if among & (w.driven ^ ALL_PINS) & bit(n) != 0u32 && l.works(p, Watch { settled: true, driven: w.driven | bit(n) }) { return .Some(n) } } }
+    let (_, near) = l.beside(p)
+    for among in [w.not_only_read(), beside] { for n in 0..IO_PINS { if among & near & (w.driven ^ ALL_PINS) & bit(n) != 0u32 && l.job(p, Watch { settled: true, driven: w.driven | bit(n) }).flows() { return .Some(n) } } }
     .None
 }
 

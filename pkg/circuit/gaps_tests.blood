@@ -76,19 +76,23 @@ priv enum Seen { Level, Volts, Light, Sound }
 
 /// What comes of a circuit: a row for each position of its moving parts and each thing that the program could do with
 /// the pins it drives. A pin that nothing holds reads -1. A row hurts if a pin gives more than the 40 thousandths of an
-/// ampere that it can, or the board more than a USB socket's half an ampere.
-priv struct Outcome { rows: Vec<Vec<f64>> = [], what: Vec<Seen> = [], moving: u64 = 0, hurts: Vec<bool> = [], watch: Watch = Watch { settled: true } }
+/// ampere that it can, the board more than a USB socket's half an ampere, or if a pin gets more than 3.6 volts. `held` are
+/// the buttons that are down in a row.
+priv struct Outcome { rows: Vec<Vec<f64>> = [], what: Vec<Seen> = [], moving: u64 = 0, hurts: Vec<bool> = [], held: Vec<Vec<u64>> = [], watch: Watch = Watch { settled: true } }
 
 priv fn outcome(l: Layout, w: Working) -> Outcome {
     let out = Outcome {}
     let moving = [p.id for p in l.parts if p.kind is .Button | .Knob | .Sensor]
     out.moving = moving.len()
+    let reached = l.reached()
+    let volts5 = l.parts.any({ p => p.legs().any({ h => reached[h.strip()].volts5 }) })
     for way in 0..1u64 << moving.len().to_u32() {
         let set = l.clone()
         for i in 0..moving.len() { let _ = set.set(moving[i], (way >> i.to_u32() & 1u64).to_f32()) }
+        let held = [p.id for p in set.parts if p.kind is .Button && p.set > 0.5]
         let c = Circuit.of(set)
-        for high in 0..256u32 {
-            if high & w.driven != high { continue }
+        let high: u32 = 0
+        loop {
             let d = Drive { driven: w.driven, high, up: w.up, down: w.down }
             let i = c.look(d)
             out.watch.see(c.known[i], w.read, w.measured)
@@ -101,7 +105,12 @@ priv fn outcome(l: Layout, w: Working) -> Outcome {
             for v in c.known[i].buzz { what.push(.Sound); row.push(std.f32.abs(v).to_f64()) }
             out.what = what
             out.rows.push(row)
-            out.hurts.push(c.known[i].pin_amps > 0.040 || c.known[i].supply_amps > 0.5)
+            let burnt = volts5 && (for pin in 0..IO_PINS { if c.millivolts(d, pin) is .Some(mv) && mv > 3_600u32 { break true } } else { false })
+            out.hurts.push(c.known[i].pin_amps > 0.040 || c.known[i].supply_amps > 0.5 || burnt)
+            out.held.push(held.clone())
+            // The next way to have some of these pins high.
+            high = (high | w.driven ^ ALL_PINS) + 1u32 & w.driven
+            if high == 0u32 { break }
         }
     }
     out
@@ -370,7 +379,21 @@ priv fn followed(l: Layout, w: Working, a: Advice) -> (bool, Vec<(Layout, Workin
     let now = l.clone()
     // Where a program of this kind would look for a part.
     let pins = [at_pin(.Io { number: n }) for n in 0..IO_PINS if (w.driven | w.read | w.measured) & bit(n) != 0u32 || n == 3u64]
-    if why.contains("is in backwards") { now.parts[i].from = p.to; now.parts[i].to = p.from; return (true, [(now, w.clone())]) }
+    if why.contains("is in backwards") {
+        now.parts[i].from = p.to
+        now.parts[i].to = p.from
+        if why.contains("also needs a resistor") {
+            let free = nowhere(l, false)
+            now.parts[i].from = free
+            now.put(.Resistor { ohms: 330 }, p.to, free)
+        }
+        return (true, [(now, w.clone())])
+    }
+    if why.contains("Connect it to a pin instead of ") {
+        let some: Vec<(Layout, Working)> = []
+        for s in legs { for from in leading_to(l, s, id) { if reached[from].volts3 || reached[from].volts5 { some.push((led(l, from, at_pin(.Io { number: 6 })), w.clone())) } } }
+        return (false, some)
+    }
     if why.contains("Put a resistor in its way") {
         let free = nowhere(l, false)
         now.parts[i].from = free
@@ -389,7 +412,32 @@ priv fn followed(l: Layout, w: Working, a: Advice) -> (bool, Vec<(Layout, Workin
     }
     if why.contains("back to ground yet") {
         let ends: Vec<u64> = if p.kind.is_light() { [legs[1]] } else { [s for s in legs if reached[s].pins.is_empty()] }
-        return (p.kind is .Light { .. }, [(led(l, s, supply("GND")), w.clone()) for s in ends])
+        if ends.is_empty() { ends = [s for s in legs if reached[s].pins.contains(number_after(why, "is on pin "))] }
+        if why.contains("ther end of its resistor") {
+            ends = []
+            for q in l.parts {
+                if !(q.kind is .Resistor { .. }) { continue }
+                for (near, far) in [(q.from.strip(), q.to.strip()), (q.to.strip(), q.from.strip())] { if reached[near].net == reached[legs[1]].net && !reached[far].volts3 { ends = [far] } }
+            }
+        }
+        if why.contains("also needs a resistor") {
+            let free = nowhere(l, false)
+            now.parts[i].from = free
+            now.put(.Resistor { ohms: 330 }, p.from, free)
+        }
+        if why.contains("Take it off there") {
+            // Only what the sentence is about moves, to a column of its own.
+            let free = nowhere(now, false)
+            for k in 0..now.parts.len() {
+                let q = now.parts[k]
+                let moves = if why.contains("end of its resistor") { q.kind is .Resistor { .. } && l.find(q.id) is .Some(_) } else { q.id == id }
+                if !moves { continue }
+                if reached[q.to.strip()].net == reached[ends[0]].net { now.parts[k].to = free } else if reached[q.from.strip()].net == reached[ends[0]].net { now.parts[k].from = free }
+            }
+            now.put(ANY_WIRE, free, supply("GND"))
+            return (true, [(now, w.clone())])
+        }
+        return (p.kind is .Light { .. }, [(led(now, s, supply("GND")), w.clone()) for s in ends])
     }
     if why.contains("One outer leg of the knob has to go to GND") {
         // The one that is right already stays.
@@ -455,11 +503,15 @@ priv fn dead_end(l: Layout, w: Working, mut looks: u64, steps: u64) -> str {
     let (every, ways) = followed(l, w, a)
     let last = " ...and that can't be done"
     for (next, program) in ways {
+        if every && !now.is_harmful(a) && outcome(next, program).is_harmful(a) { return " [${a.why}] ...and that could hurt a real board" }
         last = dead_end(next, program, mut looks, steps - 1u64)
         if every != last.is_empty() { break }
     }
     if last.is_empty() { "" } else { " [${a.why}]$last" }
 }
+
+/// Whether something gets hurt while nobody presses a button, or only the one that `a` is about.
+priv fn Outcome.is_harmful(o: Outcome, a: Advice) -> bool { [i for i in 0..o.hurts.len()].any({ i => o.hurts[i] && o.held[i].all({ id => a.part == .Some(id) }) }) }
 
 priv fn in_line(l: Layout) -> str { std.text.replace(l.text(), "\n", "; ") }
 
@@ -499,6 +551,13 @@ fn gaps(l: Layout, w: Working) -> str {
     out
 }
 
+/// The pins of the board that a program can switch.
+priv fn all_io() -> Vec<u64> {
+    let all: Vec<u64> = []
+    for (pin, _, _) in board_pins() { if pin is .Io { number } { all.push(number) } }
+    all
+}
+
 /// The next number of a row that looks like chance and is the same every time, below `n`.
 priv fn chance(mut seed: u64, n: u64) -> u64 {
     // Lehmer's way, with Park and Miller's numbers.
@@ -512,7 +571,7 @@ priv fn shared(row: u64, col: u64) -> Hole { Hole { row, col: 18u64 + col } }
 /// Two to five parts that share columns, with wires from some of these to the board, and a program that does something
 /// with every pin that is used.
 priv fn by_chance(mut seed: u64) -> (Layout, Working) {
-    let (l, w) = (Layout {}, Working { text: "" })
+    let (l, w, io) = (Layout {}, Working { text: "" }, all_io())
     for _part in 0..2u64 + chance(mut seed, 4) {
         let col = chance(mut seed, 4) * 2u64
         match chance(mut seed, 8) {
@@ -528,7 +587,8 @@ priv fn by_chance(mut seed: u64) -> (Layout, Working) {
             0u64 | 1u64 => .Some(supply("GND"))
             2u64 => .Some(supply("3V3"))
             3u64 | 4u64 | 5u64 => {
-                let n = chance(mut seed, 8)
+                // As often one of those that can measure, and one of the two that give the most.
+                let n = match chance(mut seed, 4) { 0u64 | 1u64 => chance(mut seed, 5), 2u64 => 18u64 + chance(mut seed, 2), _ => io[chance(mut seed, io.len())] }
                 let b = bit(n)
                 if (w.driven | w.read | w.measured) & b == 0u32 {
                     match chance(mut seed, 5) {
@@ -574,6 +634,37 @@ priv fn Outcome.at_work(o: Outcome, l: Layout) -> Vec<u64> {
         } else { false }) { all.push(moving[m]) }
     }
     all
+}
+
+/// The most that a light shines, or that a buzzer gets, even while something gets hurt.
+priv fn Outcome.most(o: Outcome, l: Layout, id: u64) -> f64 {
+    let loads = [p.id for p in l.parts if p.kind is .Light { .. }]
+    for p in l.parts { if p.kind is .Buzzer { loads.push(p.id) } }
+    let first = [k for k in 0..o.what.len() if o.what[k] is .Light | .Sound]
+    let most = 0.0f64
+    for x in 0..loads.len() { if loads[x] == id { for row in o.rows { most = std.f64.max(most, row[first[x]]) } } }
+    most
+}
+
+test "advice about any circuit is true, and following it never hurts the board" {
+    let (seed, followed_up, little) = (1_867u64, 0u64, 0u64)
+    for _circuit in 0..400u64 {
+        let (l, w) = by_chance(mut seed)
+        let o = outcome(l, w)
+        let .Some(a) = l.advice(o.watch) else { continue }
+        let about = "${in_line(l)} [driven ${w.driven} up ${w.up} down ${w.down} read ${w.read} measured ${w.measured}]: ${a.why}"
+        if a.part is .Some(id) && a.why.contains("Too little gets through") {
+            little += 1u64
+            assert o.most(l, id) < (if a.why.contains("buzzer") { 1.2 } else { 0.1 }) || about == ""
+        }
+        if o.is_harmful(a) { continue }
+        let (every, ways) = followed(l, w, a)
+        if !every { continue }
+        // A knob that is turned all the way is no more than a wire. What a button does then is said once it happens.
+        if a.why.contains("button") && l.parts.any({ p => p.kind is .Knob }) { continue }
+        for (next, program) in ways { followed_up += 1u64; assert !outcome(next, program).is_harmful(a) || about == "" }
+    }
+    assert followed_up > 100u64 && little > 2u64
 }
 
 test "nothing is said about a part that works, whatever it is connected to" {

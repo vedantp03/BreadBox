@@ -36,6 +36,13 @@ fn Map.strips_of(m: Map, wanted: Pin -> bool) -> Vec<u64> { [strip for (pin, str
 /// The strips of those pins that a program can switch and that are in `pins`.
 fn Map.switched(m: Map, pins: u32) -> Vec<u64> { m.strips_of({ p => p is .Io { number } && pins & bit(number) != 0u32 }) }
 
+/// The strips that current can come from: those of 3.3 and 5 volts, and of the pins in `outs`.
+fn Map.sources(m: Map, outs: u32) -> Vec<u64> {
+    let all = m.strips_of({ q => q is .Volts3 | .Volts5 })
+    for s in m.switched(outs) { all.push(s) }
+    all
+}
+
 /// The parts on the shortest way between strips, from one in `from` to one in `to`, leaving out `except`. `.None` if
 /// there is no way.
 fn Map.way_between(m: Map, from: Vec<u64>, to: Vec<u64>, except: u64) -> Option<(u64, Vec<u64>, u64)> {
@@ -64,8 +71,7 @@ fn Map.leads_to(m: Map, strip: u64, to: Vec<u64>, except: u64) -> bool { !m.reac
 /// Whether current can get to a light or a buzzer from 3.3 or 5 volts or a pin in `outs`, and whether it can go on from
 /// there to ground or a pin in `backs`.
 fn Map.ends_of(m: Map, p: Part, outs: u32, backs: u32) -> (bool, bool) {
-    let (from, to) = (m.strips_of({ q => q is .Volts3 | .Volts5 }), m.strips_of({ q => q is .Ground }))
-    for s in m.switched(outs) { from.push(s) }
+    let (from, to) = (m.sources(outs), m.strips_of({ q => q is .Ground }))
     for s in m.switched(backs) { to.push(s) }
     let (ins, ends): (Vec<Hole>, Vec<Hole>) = if p.kind.is_light() { ([p.from], [p.to]) } else { (p.legs(), p.legs()) }
     (ins.any({ h => !m.reached[h.strip()].ground && m.way_between(from, [h.strip()], p.id) is .Some(_) }), ends.any({ h => m.leads_to(h.strip(), to, p.id) }))
@@ -110,8 +116,7 @@ const ALL_PINS: u32 = 0x3F_FFFF
 /// The same for a part that may not be there. Of the pins that a program can switch, it can only begin at those in
 /// `outs`, and only end at those in `backs`.
 fn Map.loop_of(m: Map, part: Part, outs: u32, backs: u32) -> Option<Loop> {
-    let from = m.strips_of({ p => p is .Volts3 | .Volts5 })
-    for s in m.switched(outs) { from.push(s) }
+    let from = m.sources(outs)
     for to in [m.strips_of({ p => p is .Ground }), m.switched(backs)] {
         let best: Option<Loop> = .None
         for (a, b) in ways(part, m.reached) {

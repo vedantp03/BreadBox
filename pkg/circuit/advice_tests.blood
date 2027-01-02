@@ -195,6 +195,58 @@ test "a light says which pin should switch it, and which way around it goes" {
     assert told(two, Watch { settled: true }) == "" && told(two.replace("5v", "3v3"), Watch { settled: true }).contains("Too little gets through the red light")
 }
 
+test "a light that gets too much isn't told that it gets too little" {
+    // By the datasheet, pins 18 and 19 give more than the other ones: more than 40 thousandths of an ampere through a light
+    // on its own.
+    let bare = "light red e26 e27\nwire yellow pin18 a26\nwire black gnd a27"
+    let resist = "Nothing holds back the current through the red light, and on a real board that wears it out. Put a resistor in its way, such as 330 ohms."
+    for pin in [18u64, 19u64, 10u64] {
+        let on = Watch { settled: true, driven: 1u32 << pin.to_u32() }
+        let text = bare.replace("pin18", "pin$pin")
+        // As long as the program drives another pin, that one still needs its resistor first.
+        for w in [Watch {}, on, DRIVES_4] { assert told(text, w) == resist }
+        // Only turning it around would already let too much through.
+        for w in [Watch {}, on, DRIVES_4] { assert told(text.replace("e26 e27", "e27 e26"), w) == "The red light is in backwards. Current only goes in at its longer leg, so turn it around. It also needs a resistor in its way, such as 330 ohms." }
+    }
+    assert told(BLINK.replace("e26 e27", "e27 e26"), DRIVES_4) == "The red light is in backwards. Current only goes in at its longer leg, so turn it around."
+    let on_10 = Watch { settled: true, driven: 1024 }
+    let three = "wire yellow pin10 a20\nwire white b20 b24\nwire white c24 c28\nlight red e20 e21\nlight red e24 e25\nlight red e28 e29\nwire black a21 front-21\nwire black a25 front-25\nwire black a29 front-29\nwire black gnd front-17"
+    assert told(three, on_10) == resist
+    // The one with a resistor isn't to blame for the one without.
+    let two = "wire yellow pin18 a20\nresistor 330 c20 c25\nlight green e25 e26\nlight red e20 e21\nwire black gnd a21\nwire black a26 b21"
+    assert told(two, Watch { settled: true, driven: 1u32 << 18u32 }) == resist
+}
+
+test "a knob that can dim a light without a resistor is enough" {
+    for pin in [18u64, 10u64] { for color in ["red", "blue"] { for legs in ["c20 c24\nwire yellow pin$pin a20", "c20 c24\nwire yellow pin$pin a24"] {
+        assert told("knob $legs\nwire white a22 a27\nlight $color e27 e28\nwire black gnd a28", Watch { settled: true, driven: 1u32 << pin.to_u32() }) == ""
+    } } }
+}
+
+test "a buzzer that no pin switches says so" {
+    let buzzer = "buzzer e22 e25\nwire black gnd a25\n"
+    let why = "A buzzer only makes a sound while a pin switches it on and off quickly. Connect it to a pin instead of 3V3, and use tone() in the program."
+    for w in [Watch {}, DRIVES_4] {
+        assert told("${buzzer}wire red 3v3 a22", w) == why
+        assert told("${buzzer}wire red 5v a22", w) == why.replace("3V3", "5V")
+        assert told("${buzzer}button e27 f29\nwire red 3v3 a27\nwire white a29 a22", w) == why
+    }
+}
+
+test "a leg that is on a pin is never told to go to ground as well" {
+    // The other end of the resistor leads nowhere yet.
+    let text = "light red e26 e27\nresistor 330 c21 c26\nwire yellow pin4 a27"
+    assert told(text, DRIVES_4) == "There is no way from the red light back to ground yet. Its shorter leg is on pin 4. Take it off there and connect it to a GND pin."
+    // With the resistor behind the light, it has to stay in the way.
+    let behind = "light red e22 e23\nresistor 330 c23 c28\nwire yellow pin4 a22"
+    assert told(behind, DRIVES_4) == "There is no way from the red light back to ground yet. Connect the other end of its resistor to a GND pin."
+    assert told("$behind\nwire blue pin5 a28", Watch { settled: true, driven: 16, read: 32 }).contains("The other end of its resistor is on pin 5. Take it off there and connect it to a GND pin.")
+    // Without one, the light would get too much as soon as it is connected.
+    assert told("light red e26 e27\nwire yellow pin4 a26\nwire white a27 a29", DRIVES_4) == "There is no way from the red light back to ground yet. Connect its shorter leg to a GND pin. It also needs a resistor in its way, such as 330 ohms."
+    assert told("buzzer e22 e25\nwire yellow pin6 a22", Watch { settled: true, driven: 64 }).contains("isn't connected to anything yet")
+    assert told("buzzer e22 e25\nwire yellow pin6 a22\nwire white a25 a29", Watch { settled: true, driven: 64 }) == "There is no way from the buzzer back to ground yet. Connect the leg that isn't on pin 6 to a GND pin."
+}
+
 test "a button that is measured needs something that holds its pin" {
     let text = "button e20 f22\nwire yellow pin3 a20\nwire black gnd a22\n"
     let measures = Watch { settled: true, measured: 8, loose: 8 }
