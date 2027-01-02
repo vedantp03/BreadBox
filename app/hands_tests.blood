@@ -214,6 +214,25 @@ test "a button is down for as long as the mouse button is" {
     }
 }
 
+test "what was taken out while a button was held down comes back with the button up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for held in ["button-1", "boot-button"] {
+            let t = table("button e20 f22\nwire yellow pin5 a20\nwire black gnd a22\n")
+            defer t.talk.close()
+            t.w.b.ui.code.put(BUTTON_READER)
+            t.does(.Run)
+            t.tap_at(t.part_at(1))
+            let (x, y) = spot(t.w, held)
+            t.does(.Grab { x, y })
+            t.does(.Remove)
+            t.does(.Undo)
+            assert t.has().starts_with("button") && t.hears() == "11"
+            t.does(.Release { x, y })
+            assert t.hears() == "11"
+        }
+    }
+}
+
 test "a knob is turned by dragging, and what the program measures follows" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = table("knob c20 c24\nwire black gnd a20\nwire yellow pin3 a22\nwire red 3v3 a24\n")

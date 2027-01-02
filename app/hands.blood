@@ -306,7 +306,11 @@ fn Hands.flip(mut h: Hands, l: circuit.Layout, s: Stage) -> bool {
 
 /// Keeps the layout as it is, to come back to.
 fn Hands.remember(mut h: Hands, l: circuit.Layout) {
-    h.past.push(l.clone())
+    let then = l.clone()
+    // Nobody holds a button down any more by the time that it comes back.
+    if h.grip is .Pressing { id, .. } { let _ = then.set(id, 0.0) }
+    then.boot = false
+    h.past.push(then)
     if h.past.len() > MOST_PAST { h.past.drop_front(1u64) }
 }
 
