@@ -210,3 +210,52 @@ test "the sound has a switch while there is a buzzer" {
     assert w.a11y.speak(switch_).contains("Turn the sound on")
     assert d.sent == [Msg.Mute]
 }
+
+/// Clicks, double clicks and pulls at places all over what is at `at`: its words, its buttons and what is between them.
+priv fn press_all_over(mut w: ui.Scene<Msg>, mut d: Desk, r: ui.Rect) {
+    for down in 0..5u64 {
+        for along in 0..40u64 {
+            let from = (r.x + 1.0 + (r.w - 2.0) * along.to_f32() / 39.0, r.y + 1.0 + (r.h - 2.0) * down.to_f32() / 4.0)
+            for _twice in 0..2u64 { pull_over(mut w, mut d, from, from) }
+            pull_over(mut w, mut d, from, (from.0, from.1 - 90.0))
+        }
+    }
+}
+
+/// Whether what is at `at` keeps every press that lands on it, while one right beside it still turns the workbench.
+priv fn keeps_presses(mut d: Desk, at: ui.Id) -> bool {
+    let w = open_scene(d)
+    let .Some(r) = w.rect_of(at) else { return false }
+    press_all_over(mut w, mut d, r)
+    if (d.sent.any { m => m is .Grab { .. } | .Turn { .. } | .Release { .. } | .DoubleClick { .. } }) { return false }
+    d.sent.clear()
+    let beside = (r.x - 4.0, r.y + r.h / 2.0)
+    pull_over(mut w, mut d, beside, (beside.0, beside.1 - 40.0))
+    d.sent.any { m => m is .Grab { .. } } && d.sent.any { m => m is .Turn { .. } } && d.sent.any { m => m is .Release { .. } }
+}
+
+test "a press on the panel of a part never reaches the workbench behind it" {
+    for text in ["light red e26 e27", "resistor 330 b21 b26", "knob c20 c24", "sensor e20 e21", "button e20 f22"] {
+        let d = drawn_desk()
+        d.s.dock.picked = marked_part(text)
+        assert keeps_presses(mut d, in_dock().child("picked"))
+    }
+}
+
+test "nor does one on the part in the hand, on advice or on the tray" {
+    let held = drawn_desk()
+    held.s.dock.held = .Some(.Light { color: .Red })
+    held.s.dock.hint = "Click the hole for its longer leg."
+    assert keeps_presses(mut held, in_dock().child("held"))
+    let advice = drawn_desk()
+    advice.s.dock.advice = .Some(circuit.Advice { part: .Some(1), why: "The red light is in backwards." })
+    assert keeps_presses(mut advice, in_dock().child("advice"))
+    let plain = drawn_desk()
+    assert keeps_presses(mut plain, in_dock().child("tray"))
+}
+
+test "nor does one on the card" {
+    let d = drawn_desk()
+    d.s.marker = .Some(Marker { name: "Resistor", about: "It holds the current back.", x: 300.0, y: 250.0, r: 30.0, step: .Some((1, 3)) })
+    assert keeps_presses(mut d, ui.key("window").child("stage").child("card_layer").child("place").child("card"))
+}

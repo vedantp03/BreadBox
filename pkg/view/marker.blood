@@ -54,7 +54,8 @@ priv fn card(mut v: ui.View<Msg>, m: Marker, size: ui.Size) {
 }
 
 priv fn card_box(mut v: ui.View<Msg>, m: Marker, lines: Vec<Row>, small: bool, w: f32, h: f32) {
-    let look = v.style(ui.Style { bg: .Some(ink(C_SIDE)), radius: 10.0, border_w: 1.0, border: .Some(faded(C_POINT, 0.55)), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.4 })
+    // An overlay, so that no press on it reaches the workbench behind it.
+    let look = v.style(ui.Style { overlay: true, bg: .Some(ink(C_SIDE)), radius: 10.0, border_w: 1.0, border: .Some(faded(C_POINT, 0.55)), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.4 })
     let name = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, C_TEXT)
     let about = type_style(mut v, 13.0, ui.FACE_REGULAR, C_MUTED)
     v.col("card", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.xy(CARD_X, CARD_Y), style: look }) { mut v =>

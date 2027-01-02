@@ -97,7 +97,8 @@ priv fn dock(mut v: ui.View<Msg>, s: State, size: ui.Size) {
     }
 }
 
-priv fn panel_style(mut v: ui.View<Msg>, edge: ui.Color) -> ui.StyleId { v.style(ui.Style { bg: .Some(ink(C_SIDE)), radius: 12.0, border_w: 1.0, border: .Some(edge), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.35 }) }
+/// An overlay keeps every press that lands on it from the workbench behind it, and its buttons still get theirs.
+priv fn panel_style(mut v: ui.View<Msg>, edge: ui.Color) -> ui.StyleId { v.style(ui.Style { overlay: true, bg: .Some(ink(C_SIDE)), radius: 12.0, border_w: 1.0, border: .Some(edge), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.35 }) }
 
 // The tray.
 
