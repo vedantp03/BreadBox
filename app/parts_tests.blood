@@ -147,3 +147,15 @@ test "a pin that only listens does nothing to a light" {
     // 45,000 ohms let through 30 millionths of an ampere: a light that just about glows.
     assert chip.hardware.around.known[i].amps[0] < 0.00005 && chip.hardware.around.known[i].glow[0] < 0.02f32
 }
+
+test "setting up pin 18 or 19 takes both from the USB port, and no other pin does" {
+    // Espressif's header for the port has the bit that gives it the pins at 14, and its pull-up on pin 19 at 9.
+    for (pin, want) in [(18u64, 0xFFFF_BDFFu32), (19u64, 0xFFFF_BDFFu32), (4u64, 0xFFFF_FFFFu32), (20u64, 0xFFFF_FFFFu32)] {
+        for line in ["pinMode($pin, OUTPUT);", "pinMode($pin, INPUT_PULLUP);", "analogWrite($pin, 128);", "tone($pin, 440);"] {
+            let chip = chip_among("", "void setup() { delay(5); $line }\nvoid loop() { }")?
+            assert chip.hardware.store(0x6004_3018u32, 4u32, 0xFFFF_FFFFu32)
+            run_until(mut chip, 10)
+            assert chip.hardware.load(0x6004_3018u32, 4u32) == .Some(want)
+        }
+    }
+}

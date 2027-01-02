@@ -304,21 +304,29 @@ priv fn shoot(mut s: solid.Scene, mut shot: Shot, path: str) -> bool needs { ui.
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
-    let args = std.os.args()
+    provide { ui.WindowHost, std.tasks.PoolTasks } { run(std.os.args()) }
+}
+
+/// Draws the pictures with the names after the folder, or all of them if there are none.
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, ui.WindowHost, std.tasks.Tasks } {
     if args.is_empty() {
         std.sys.Stdio.eprintln("usage: gallery OUT_FOLDER [NAME...]")
         return 2u8
     }
+    let all = shots()
+    let names = [shot.name.clone() for shot in all]
+    let unknown = [name.clone() for name in args[1u64..] if !names.contains(name)]
+    if !unknown.is_empty() {
+        std.sys.Stdio.eprintln("there is no picture called ${std.text.join(unknown, " or ")}, only these: ${std.text.join(names, ", ")}")
+        return 2u8
+    }
     let failed: u64 = 0
-    provide { ui.WindowHost, std.tasks.PoolTasks } {
-        let s = board.scene(view.C_STAGE)
-        let all = shots()
-        for shot in mut all {
-            if args.len() > 1u64 && !args.contains(shot.name) { continue }
-            let ok = shoot(mut s, mut shot, std.path.join(args[0], "${shot.name}.png"))
-            std.sys.Stdio.eprintln("${shot.name}: ${if ok { "ok" } else { "failed" }}")
-            if !ok { failed += 1u64 }
-        }
+    let s = board.scene(view.C_STAGE)
+    for shot in mut all {
+        if args.len() > 1u64 && !args.contains(shot.name) { continue }
+        let ok = shoot(mut s, mut shot, std.path.join(args[0], "${shot.name}.png"))
+        std.sys.Stdio.eprintln("${shot.name}: ${if ok { "ok" } else { "failed" }}")
+        if !ok { failed += 1u64 }
     }
     if failed == 0u64 { 0u8 } else { 1u8 }
 }

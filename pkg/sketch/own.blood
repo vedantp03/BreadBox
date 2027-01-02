@@ -80,6 +80,7 @@ int __dimmers = 0;
 // Connects a pin to the outside. A program may also read what it puts on the pin itself. The chip can hold a pin
 // weakly high or low, for a button that only connects it to one side.
 void __connect(int pin, unsigned hold) {
+  if (pin == 18 || pin == 19) __write(0x60043018, __read(0x60043018) & ~0x4200);
   unsigned mux = 0x60009004 + 4 * pin;
   __write(mux, __read(mux) & ~0x7380 | 0x1200 | hold);
 }

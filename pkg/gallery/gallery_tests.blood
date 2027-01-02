@@ -1,0 +1,15 @@
+/// Which pictures the tool draws, and what it says when it can't.
+namespace gallery
+
+test "a name that no picture has is reported with the names there are, and nothing is drawn" {
+    let all: Vec<Vec<str>> = [["out", "learm"], ["out", "learn", "learm"], ["out", "learm", "learn"]]
+    for args in all {
+        provide { ui.WindowHost, std.tasks.PoolTasks, std.sys.Stdio.Capture } {
+            assert run(args) != 0u8
+            let said = std.sys.Stdio.Capture.stderr_text()?
+            // One line, so no picture was drawn: each of those has a line of its own.
+            assert said.lines().len() == 1u64 && said.contains("called learm,")
+            for name in ["parts", "learn", "code_wrong", "alone"] { assert said.contains(" $name,") }
+        }
+    }
+}

@@ -138,3 +138,79 @@ test "a button can play a note for as long as it is held, and the melody's first
     assert b.seen.did(.Sounds)
     assert tried("buzzer e22 e25\nwire yellow pin6 a22\nwire black gnd a25", "void setup() { }\nvoid loop() { tone(6, 262); }", 300).seen.did(.Sounds)
 }
+
+/// Pins 18 and 19 belong to the chip's USB port until a program sets them up.
+priv const USB_PINS: [u64; 2] = [18, 19]
+
+/// A red light with its resistor between `pin` and ground.
+priv fn light_on_pin(pin: u64) -> str {
+    for (p, front, i) in circuit.board_pins() {
+        if p == (circuit.Pin.Io { number: pin }) { return "light red e26 e27\nresistor 330 c21 c26\nwire yellow ${circuit.beside_pin(front, i).name()} a21\nwire black gnd a27" }
+    }
+    ""
+}
+
+priv fn last_line(b: Bench) -> str { if b.ui.lines.is_empty() { "" } else { b.ui.lines[b.ui.lines.len() - 1u64].text.clone() } }
+
+test "every pin of the board that a program can switch lights a light and turns it off again" {
+    let pins = [number for (pin, _, _) in circuit.board_pins() if pin is .Io { number }]
+    // Espressif's table of the board's two rows has GPIO0 to GPIO10 and GPIO18 to GPIO21.
+    assert pins.len() == 15u64
+    for pin in [0u64, 1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, 9u64, 10u64, 18u64, 19u64, 20u64, 21u64] {
+        assert pins.contains(pin)
+        let b = tried(light_on_pin(pin), "void setup() { pinMode($pin, OUTPUT); }\nvoid loop() { digitalWrite($pin, HIGH); delay(800); digitalWrite($pin, LOW); delay(800); }", 700)
+        assert b.ui.lamps[0].level > 0.9 && b.watch.driven == 1u32 << pin.to_u32()
+        assert said_about(b) == ""
+        play(mut b, 700, 1_500)
+        assert b.ui.lamps[0].level == 0.0 && said_about(b) == ""
+        play(mut b, 1_500, 2_300)
+        assert b.ui.lamps[0].level > 0.9 && said_about(b) == ""
+    }
+}
+
+test "a button on a pin of the USB port is read both ways" {
+    for pin in USB_PINS {
+        for (far, hold, up) in [("gnd", "INPUT_PULLUP", "1"), ("3v3", "INPUT_PULLDOWN", "0")] {
+            let down = if up == "1" { "0" } else { "1" }
+            let b = tried("button e20 f22\nwire yellow pin$pin a20\nwire black $far a22", "void setup() { Serial.begin(115200); pinMode($pin, $hold); }\nvoid loop() { Serial.println(digitalRead($pin)); delay(20); }")
+            assert said_about(b) == "" && b.ui.lines.len() > 40u64 && b.ui.lines.all { l => l.text == up }
+            let at: u64 = 1_000
+            for (set, want) in [(1.0f32, down), (0.0f32, up.clone())] {
+                let _ = b.layout.set(1, set)
+                rewire(mut b)
+                play(mut b, at, at + 100u64)
+                assert last_line(b) == want && said_about(b) == ""
+                at += 100u64
+            }
+        }
+    }
+}
+
+test "a pin of the USB port dims a light without pinMode" {
+    for pin in USB_PINS {
+        // A light that is on for 64 of 256 steps gets a quarter of the light, and one for 128 of them gets half.
+        let full = tried(light_on_pin(pin), "void setup() { analogWrite($pin, 255); }\nvoid loop() { }").ui.lamps[0].level
+        assert full > 0.9
+        for (value, share) in [(64u64, 0.25f32), (128u64, 0.5f32)] {
+            let b = tried(light_on_pin(pin), "void setup() { analogWrite($pin, $value); }\nvoid loop() { }")
+            assert std.f32.abs(b.ui.lamps[0].level - share * full) < 0.02 && said_about(b) == ""
+        }
+    }
+}
+
+test "a pin of the USB port plays a note on a buzzer" {
+    for pin in USB_PINS {
+        let b = tried("buzzer e22 e25\nwire yellow pin$pin a22\nwire black gnd a25", "void setup() { tone($pin, 440); }\nvoid loop() { }")
+        assert b.ear.tone() >= 438u32 && b.ear.tone() <= 442u32
+        assert b.seen.did(.Sounds) && said_about(b) == ""
+    }
+}
+
+test "both pins of the USB port can be used at once, whichever is set up first" {
+    for (output, input) in [(18u64, 19u64), (19u64, 18u64)] {
+        for setup in ["pinMode($output, OUTPUT); pinMode($input, INPUT_PULLDOWN);", "pinMode($input, INPUT_PULLDOWN); pinMode($output, OUTPUT);"] {
+            let b = tried(light_on_pin(output), "void setup() { Serial.begin(115200); $setup digitalWrite($output, HIGH); }\nvoid loop() { Serial.println(digitalRead($input)); delay(20); }")
+            assert b.ui.lamps[0].level > 0.9 && last_line(b) == "0"
+        }
+    }
+}
