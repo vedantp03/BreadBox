@@ -29,6 +29,9 @@ pub fn Orbit.new(home: Camera, block: Block) -> Orbit { Orbit { now: home, goal:
 /// The view to draw. What the block does to it is undone once the camera has turned away again.
 pub fn Orbit.shown(o: Orbit) -> Camera { o.now.clear_of(o.block) }
 
+/// The view it is on its way to.
+pub fn Orbit.wanted(o: Orbit) -> Camera { o.goal }
+
 /// Turns with the pointer, as if it had hold of the desk.
 pub fn Orbit.turn(mut o: Orbit, dx: f32, dy: f32) {
     o.glide_time = BY_HAND

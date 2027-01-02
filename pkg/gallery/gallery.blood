@@ -1,11 +1,57 @@
-/// Usage: `blood run --release gallery.main -- OUT_FOLDER`. A development build draws much more slowly.
+/// Usage: `blood run --release gallery.main -- OUT_FOLDER [NAME...]`, with the names of pictures to draw only those. A
+/// development build draws much more slowly.
 namespace gallery
 
-priv struct Shot { name: str, state: view.State, w: f32 = 1120.0, h: f32 = 700.0, camera: solid.Camera = board.first_view() }
+priv struct Shot { name: str, state: view.State, parts: str = circuit.BLINK, w: f32 = 1120.0, h: f32 = 700.0, camera: solid.Camera = board.first_view() }
+
+/// A layout written here. One that can't be followed would show as an empty breadboard.
+priv fn parts_of(text: str) -> circuit.Layout { circuit.read_layout(text) catch { circuit.Misread { .. } => circuit.Layout {} } }
 
 priv fn blinking(light: f32) -> view.State {
     let lines = [view.Line { at: 5u64 * i, text: if i % 2u64 == 0u64 { "on" } else { "off" } } for i in 0..9u64]
-    view.State { program: "Blink", run: .Running { percent: 100 }, light, tenths: 42, lines, code: view.Draft.of(sketch.EXAMPLE), running: sketch.EXAMPLE.clone(), has_code: true }
+    view.State { program: "Blink", run: .Running { percent: 100 }, lamps: [view.Lamp { name: "Red light", level: light }], tenths: 42, lines, code: view.Draft.of(sketch.EXAMPLE), running: sketch.EXAMPLE.clone(), has_code: true }
+}
+
+/// A project, at step `at` or finished.
+priv fn lesson(i: u64, at: u64, code: bool = false) -> view.State {
+    let all = learn.projects()
+    let p = all[i].clone()
+    let l = if at == 0u64 { circuit.Layout {} } else { parts_of(p.model) }
+    let s = blinking(0.0)
+    s.program = p.name.clone()
+    s.code = view.Draft.of(p.start())
+    s.running = p.start()
+    s.lines.clear()
+    s.moved = true
+    s.tab = if code { .Code } else { .Learn }
+    s.learn = on_the_list(i)
+    let shown = view.Lesson { name: p.name.clone(), done: [k < at for k in 0..p.steps.len()], step: at, showing: true }
+    if at < p.steps.len() {
+        shown.title = p.steps[at].title.clone()
+        shown.text = p.text_of(at, l)
+        shown.code = p.steps[at].is_code()
+    } else {
+        s.code = view.Draft.of(p.steps[at - 1u64].code)
+        s.running = p.steps[at - 1u64].code.clone()
+        shown.end = .Some(view.End { text: p.done.clone(), more: p.more.text.clone(), next: if i + 1u64 < all.len() { all[i + 1u64].name.clone() } else { "" } })
+    }
+    s.learn.open = .Some(shown)
+    s
+}
+
+/// The list of projects with the first `done` finished, and what there is to try after the very first.
+priv fn on_the_list(done: u64) -> view.Learn {
+    let all = learn.projects()
+    view.Learn { projects: [view.Project { name: all[i].name.clone(), about: all[i].about.clone(), done: i < done, more: i == 0u64 && done > 0u64 } for i in 0..all.len()] }
+}
+
+/// The longest text that any step has, which has to fit in the smallest window.
+priv fn longest_step() -> (u64, u64) {
+    let best: (u64, u64) = (0, 0)
+    let most: u64 = 0
+    let all = learn.projects()
+    for i in 0..all.len() { for k in 0..all[i].steps.len() { if all[i].steps[k].text.len() > most { most = all[i].steps[k].text.len(); best = (i, k) } } }
+    best
 }
 
 /// The program's text, as `code` and with the cursor in it.
@@ -21,6 +67,16 @@ priv fn coding(code: str) -> view.State {
 priv fn made(answer: str, name: str, stage: view.Stage) -> view.State {
     let s = asked("Make the light blink SOS", answer)
     s.talk[s.talk.len() - 1u64].made = .Some(view.Made { name: name.clone(), code: SOS.clone(), stage })
+    s
+}
+
+/// One of each part.
+priv const EVERYTHING: str = "light red e19 e20\nlight blue j20 j19\nresistor 10000 d21 d26\nresistor 220 d28 g28\nbutton e24 f26\nknob j23 j27\nsensor a29 a30\nbuzzer a22 a25\nwire yellow pin4 back+28\nwire orange a19 front-1\n"
+
+priv fn lit(level: f32) -> view.State {
+    let s = blinking(level)
+    s.lamps.push(view.Lamp { name: "Blue light", level })
+    s.moved = true
     s
 }
 
@@ -55,26 +111,31 @@ void loop() {
   delay(1400);  // a pause between words
 }
 "#
-priv const SOS_ANSWER: str = "[The light](light) now sends SOS: three short flashes, three long ones, three short ones. People have used it to call for help since 1905."
+priv const SOS_ANSWER: str = "[The light](light-1) now sends SOS: three short flashes, three long ones, three short ones. People have used it to call for help since 1905."
 
 /// A state with something marked, seen from the view the window goes to for it.
-priv fn marked(name: str, move state: view.State, id: str, explain: bool) -> Shot {
-    let all = board.places()
+priv fn marked(name: str, move state: view.State, id: str, explain: bool, parts: str = circuit.BLINK) -> Shot {
+    let all = board.places(parts_of(parts))
     let i = board.place_named(all, id) ?? 0u64
     let size = view.stage_size(1120.0, 700.0)
     let camera = all[i].view()
-    state.shown = .Some(i)
+    state.shown = all[i].id.clone()
     state.moved = true
-    if camera.shows(size.w, size.h, all[i].at) is .Some((x, y, millimetre)) { state.marker = .Some(view.Marker { name: all[i].name.clone(), about: if explain { all[i].about.clone() } else { "" }, x, y, r: std.f32.min(std.f32.max(all[i].reach * millimetre, 13.0), size.h * 0.3) }) }
-    Shot { name: name.clone(), state: move state, camera }
+    let l = parts_of(parts)
+    if explain && all[i].part is .Some(part) && l.find(part) is .Some(k) { state.dock.picked = .Some(view.Picked { name: all[i].name.clone(), about: all[i].about.clone(), part: l.parts[k] }) }
+    if camera.shows(size.w, size.h, all[i].at) is .Some((x, y, millimetre)) { state.marker = .Some(view.Marker { name: all[i].name.clone(), about: if explain { all[i].about.clone() } else { "" }, docked: state.dock.picked is .Some(_), x, y, r: std.f32.min(std.f32.max(all[i].reach * millimetre, 13.0), size.h * 0.3) }) }
+    Shot { name: name.clone(), state: move state, parts: parts.clone(), camera }
 }
 
 /// A step of the walk around the workbench.
 priv fn walking(name: str, step: u64) -> Shot {
-    let shot = marked(name, blinking(1.0), board.WALK[step], true)
+    let steps = board.walk(parts_of(circuit.BLINK))
+    let shot = marked(name, blinking(1.0), steps[step], true)
+    shot.state.dock.picked = .None
     if shot.state.marker is .Some(m) {
         let here = m.clone()
-        here.step = .Some((step, board.WALK.len()))
+        here.step = .Some((step, steps.len()))
+        here.docked = false
         shot.state.marker = .Some(here)
     }
     shot
@@ -82,14 +143,15 @@ priv fn walking(name: str, step: u64) -> Shot {
 
 /// A conversation, with an answer the way Claude writes it.
 priv fn asked(question: str, answer: str) -> view.State {
-    let all = board.places()
+    let all = board.places(parts_of(circuit.BLINK))
     let s = blinking(1.0)
+    s.tab = .Chat
     s.talk.push(view.Said { who: .Person, pieces: [view.Piece { text: question.clone() }] })
-    if !answer.is_empty() { s.talk.push(view.Said { who: .Guide, pieces: [view.Piece { text: p.text.clone(), place: board.place_named(all, p.place) } for p in guide.read_answer(answer, true).pieces] }) }
+    if !answer.is_empty() { s.talk.push(view.Said { who: .Guide, pieces: [view.Piece { text: p.text.clone(), place: if board.place_named(all, p.place) is .Some(_) { p.place.clone() } else { "" } } for p in guide.read_answer(answer, true).pieces] }) }
     s
 }
 
-priv const PATH_ANSWER: str = "The current starts at [pin 4](pin-4), which the program switches to 3.3 volts. It goes through [the yellow wire](signal-wire) to [the resistor](resistor), which keeps it small enough to be safe.\n\nThen it passes through [the light](light) and makes it glow. The black wires bring it back to [the ground pin](pin-gnd), which closes the loop."
+priv const PATH_ANSWER: str = "The current starts at [pin 4](pin-4), which the program switches to 3.3 volts. It goes through [the yellow wire](wire-3) to [the resistor](resistor-2), which keeps it small enough to be safe.\n\nThen it passes through [the light](light-1) and makes it glow. The black wires bring it back to [the ground pin](pin-gnd-4), which closes the loop."
 
 priv fn shots() -> Vec<Shot> {
     let long = blinking(1.0)
@@ -105,10 +167,13 @@ priv fn shots() -> Vec<Shot> {
     let failed = asked("Why does the light need a resistor?", "")
     failed.trouble = "Claude Code isn't signed in. Open Terminal, run claude, and sign in there. Then ask again."
     let longer = asked("How does the current get to the light?", PATH_ANSWER)
-    for m in asked("And why is it so? Averyveryverylongwordthatdoesnotfitonasinglelineofthebubbleatall", PATH_ANSWER).talk { longer.talk.push(view.Said { who: m.who, pieces: [view.Piece { text: p.text.clone(), place: p.place } for p in m.pieces] }) }
+    for m in asked("And why is it so? Averyveryverylongwordthatdoesnotfitonasinglelineofthebubbleatall", PATH_ANSWER).talk { longer.talk.push(view.Said { who: m.who, pieces: [view.Piece { text: p.text.clone(), place: p.place.clone() } for p in m.pieces] }) }
     longer.question = "What happens without it?"
     let alone = blinking(1.0)
+    alone.tab = .Chat
     alone.has_claude = false
+    let start = blinking(1.0)
+    start.tab = .Chat
     let sos = made(SOS_ANSWER, "SOS signal", .Ready)
     sos.program = "SOS signal"
     sos.running = SOS.clone()
@@ -122,7 +187,7 @@ priv fn shots() -> Vec<Shot> {
     half.running = ""
     half.program = "SOS signal"
     half.run = .Stopped
-    half.light = 0.0
+    half.lamps[0].level = 0.0
     half.tenths = 0
     half.lines.clear()
     half.problem = "This program has a mistake in it. The code on the right shows where."
@@ -132,25 +197,68 @@ priv fn shots() -> Vec<Shot> {
     file.tab = .Code
     file.has_code = false
     file.program = "blink.bin"
+    let listed = blinking(1.0)
+    listed.learn = on_the_list(2)
+    let listed_small = blinking(1.0)
+    listed_small.learn = on_the_list(0)
+    let first_step = lesson(0, 0)
+    first_step.dock.wanted = .Some(.Light { color: .Red })
+    let size = view.stage_size(1120.0, 700.0)
+    for (name, label) in [("e26", "longer leg"), ("e27", "")] { if circuit.hole_named(name) is .Some(h) { if board.building_view().shows(size.w, size.h, board.hole_at(h)) is .Some((x, y, millimetre)) { first_step.dock.marks.push(view.Mark { x, y, r: 1.2 * millimetre, label: label.clone() }) } } }
+    let holding = blinking(1.0)
+    holding.moved = true
+    holding.dock.held = .Some(.Light { color: .Green })
+    holding.dock.hint = "Its longer leg would be joined to the resistor, its shorter one to nothing yet."
+    holding.dock.undo = true
+    let refused = blinking(1.0)
+    refused.moved = true
+    refused.dock.held = .Some(.Wire { color: .Yellow })
+    refused.dock.hint = "There is something in that hole already."
+    refused.dock.refused = true
+    let advised = blinking(0.0)
+    advised.dock.advice = .Some(circuit.Advice { part: .Some(1), why: "The red light is in backwards. Current only goes in at its longer leg, so turn it around." })
+    let calm = blinking(0.0)
+    calm.dock.advice = .Some(circuit.Advice { part: .Some(1), why: "The red light's longer leg isn't connected to anything yet. It shares the other holes in its column of five.", sort: .Unfinished })
     [
-        marked("made", move sos, "light", false)
-        marked("made_before", move older, "light", false)
-        marked("writing", move writing, "light", false)
+        Shot { name: "parts", state: lit(1.0), parts: EVERYTHING }
+        Shot { name: "parts_above", state: lit(1.0), parts: EVERYTHING, camera: board.building_view() }
+        Shot { name: "held", state: move holding, camera: board.building_view() }
+        Shot { name: "refused", state: move refused, camera: board.building_view(), w: 920.0, h: 560.0 }
+        Shot { name: "advised", state: move advised }
+        Shot { name: "calm", state: move calm, w: 920.0, h: 560.0 }
+        marked("picked_light", blinking(1.0), "light-1", true)
+        marked("picked_resistor", blinking(1.0), "resistor-2", true)
+        marked("picked_knob", lit(1.0), "knob-6", true, EVERYTHING)
+        marked("picked_sensor", lit(1.0), "sensor-7", true, EVERYTHING)
+        marked("picked_wire", blinking(1.0), "wire-5", true)
+        marked("picked_button", lit(1.0), "button-5", true, EVERYTHING)
+        Shot { name: "learn", state: move listed }
+        Shot { name: "learn_small", state: move listed_small, w: 920.0, h: 560.0 }
+        Shot { name: "step", state: move first_step, parts: "", camera: board.building_view() }
+        Shot { name: "step_longest", state: lesson(longest_step().0, longest_step().1), parts: learn.projects()[longest_step().0].model.clone(), w: 920.0, h: 560.0 }
+        Shot { name: "step_code", state: lesson(0, 4, true), parts: learn.projects()[0].model.clone(), camera: board.building_view() }
+        Shot { name: "step_code_small", state: lesson(3, 5, true), parts: learn.projects()[3].model.clone(), w: 920.0, h: 560.0 }
+        Shot { name: "finished", state: lesson(2, 6), parts: learn.projects()[2].model.clone() }
+        Shot { name: "finished_small", state: lesson(1, 6), parts: learn.projects()[1].model.clone(), w: 920.0, h: 560.0 }
+        marked("made", move sos, "light-1", false)
+        marked("made_before", move older, "light-1", false)
+        marked("writing", move writing, "light-1", false)
         Shot { name: "code", state: coding(sketch.EXAMPLE) }
         Shot { name: "code_changed", state: move selected }
         Shot { name: "code_wrong", state: move wrong }
         Shot { name: "code_half", state: move half }
         Shot { name: "code_file", state: move file }
         Shot { name: "code_small", state: coding(SOS), w: 920.0, h: 560.0 }
-        marked("answer", asked("How does the current get to the light?", PATH_ANSWER), "resistor", false)
+        marked("answer", asked("How does the current get to the light?", PATH_ANSWER), "resistor-2", false)
         marked("clicked", blinking(1.0), "pin-4", true)
         walking("walk", 2)
-        walking("walked", board.WALK.len() - 1u64)
+        walking("walked", 7)
         marked("chip", blinking(1.0), "chip", true)
-        marked("scrolled", move longer, "light", false)
+        marked("scrolled", move longer, "light-1", false)
         Shot { name: "waiting", state: move waiting }
         Shot { name: "failed", state: move failed }
         Shot { name: "alone", state: move alone }
+        Shot { name: "start", state: move start }
         Shot { name: "on", state: blinking(1.0) }
         Shot { name: "half", state: blinking(0.4) }
         Shot { name: "off", state: blinking(0.0) }
@@ -172,17 +280,20 @@ priv fn workbench(s: solid.Scene, shot: Shot, mut sh: ui.Window) -> Option<ui.Im
     s.draw(shot.camera, (size.w * 2.0).to_u64(), (size.h * 2.0).to_u64(), mut drawn)
     while s.refine(shot.camera, mut drawn) {}
     let pixels: Vec<u8> = []
-    drawn.develop(shot.state.light, mut pixels)
+    drawn.develop([l.level for l in shot.state.lamps], mut pixels)
     let .Some(slot) = ui.ExternalSlot.new(1) else { return .None }
     if sh.upload_external(slot, pixels, drawn.w, drawn.h, .Rgba8) { .Some(ui.ImageId.external(slot)) } else { .None }
 }
 
 /// Draws until the picture settles, then writes it. False when there is no graphics device.
-priv fn shoot(s: solid.Scene, mut shot: Shot, path: str) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
+priv fn shoot(mut s: solid.Scene, mut shot: Shot, path: str) -> bool needs { ui.WindowHost, std.tasks.Tasks } {
     let sh = ui.Window.open(shot.w, shot.h, "gallery", .Dark, .Headless { scale: .Retina2x })
     if !sh.is_open() { return false }
     defer { sh.close() }
+    board.put_parts(mut s, parts_of(shot.parts), .None)
+    s.cast()
     shot.state.scene = workbench(s, shot, mut sh)
+    for kind in view.TRAY { shot.state.dock.pictures.push(sh.upload_image(board.portrait(kind, view.C_SIDE, 88), 88, 88)) }
     let scene = ui.Scene.open<view.Msg>(256, shot.w, shot.h)
     for _i in 0..3u64 {
         let kind = scene.step_host_with(shot.state, mut sh, view.draw)
@@ -193,20 +304,29 @@ priv fn shoot(s: solid.Scene, mut shot: Shot, path: str) -> bool needs { ui.Wind
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
-    let args = std.os.args()
-    if args.len() != 1u64 {
-        std.sys.Stdio.eprintln("usage: gallery OUT_FOLDER")
+    provide { ui.WindowHost, std.tasks.PoolTasks } { run(std.os.args()) }
+}
+
+/// Draws the pictures with the names after the folder, or all of them if there are none.
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, ui.WindowHost, std.tasks.Tasks } {
+    if args.is_empty() {
+        std.sys.Stdio.eprintln("usage: gallery OUT_FOLDER [NAME...]")
+        return 2u8
+    }
+    let all = shots()
+    let names = [shot.name.clone() for shot in all]
+    let unknown = [name.clone() for name in args[1u64..] if !names.contains(name)]
+    if !unknown.is_empty() {
+        std.sys.Stdio.eprintln("there is no picture called ${std.text.join(unknown, " or ")}, only these: ${std.text.join(names, ", ")}")
         return 2u8
     }
     let failed: u64 = 0
-    provide { ui.WindowHost, std.tasks.PoolTasks } {
-        let s = board.scene(view.C_STAGE)
-        let all = shots()
-        for shot in mut all {
-            let ok = shoot(s, mut shot, std.path.join(args[0], "${shot.name}.png"))
-            std.sys.Stdio.eprintln("${shot.name}: ${if ok { "ok" } else { "failed" }}")
-            if !ok { failed += 1u64 }
-        }
+    let s = board.scene(view.C_STAGE)
+    for shot in mut all {
+        if args.len() > 1u64 && !args.contains(shot.name) { continue }
+        let ok = shoot(mut s, mut shot, std.path.join(args[0], "${shot.name}.png"))
+        std.sys.Stdio.eprintln("${shot.name}: ${if ok { "ok" } else { "failed" }}")
+        if !ok { failed += 1u64 }
     }
     if failed == 0u64 { 0u8 } else { 1u8 }
 }

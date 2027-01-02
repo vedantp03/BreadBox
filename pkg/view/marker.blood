@@ -1,4 +1,5 @@
-/// The ring around a place on the workbench, and the card that says what it is.
+/// The ring around a place on the workbench, and the card that says what it is. What can be done to a part is in the
+/// dock instead, where it covers nothing.
 namespace view
 
 /// `x` and `y` are where it is on the stage, and `r` is how far around that it reaches, in points.
@@ -9,6 +10,8 @@ pub struct Marker {
     pub x: f32
     pub y: f32
     pub r: f32
+    /// Whether the dock says what it is, so that it needs no card.
+    pub docked: bool = false
     /// Which step of the walk this is, counted from 0, and how many there are.
     pub step: Option<(u64, u64)> = .None
 }
@@ -38,11 +41,11 @@ priv fn card(mut v: ui.View<Msg>, m: Marker, size: ui.Size) {
     let small = lines.is_empty() && m.step is .None
     let w = if small { v.measure_text(m.name, ui.Font.sized(13.0, ui.FACE_SEMIBOLD)).ceil() + 2.0 * CARD_X } else { CARD_W }
     let h = 2.0 * CARD_Y + NAME_H + (if lines.is_empty() { 0.0 } else { 4.0 + lines.len().to_f32() * ABOUT_H }) + (if m.step is .None { 0.0 } else { STEPS_H })
-    // Above the ring if there is room, and always between the bars.
+    // Above the ring if there is room, and always between the top bar and the dock.
     let above = m.y - m.r - STEM - h >= BAR_H + 8.0
     let y = if above { m.y - m.r - STEM - h } else { m.y + m.r + STEM }
     let left = std.f32.min(std.f32.max(m.x - w / 2.0, 14.0), std.f32.max(size.w - w - 14.0, 14.0)).round()
-    let top = std.f32.max(std.f32.min(y, size.h - BAR_H - 8.0 - h), BAR_H + 8.0).round()
+    let top = std.f32.max(std.f32.min(y, size.h - DOCK_H - 8.0 - h), BAR_H + 8.0).round()
     let through = v.style(ui.Style { blocks_input: false })
     v.stack("card_layer", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: through }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(m.x - 1.0, if above { m.y - m.r - STEM } else { m.y + m.r }, 2.0, STEM), fill: ink(C_POINT) })
@@ -51,10 +54,13 @@ priv fn card(mut v: ui.View<Msg>, m: Marker, size: ui.Size) {
 }
 
 priv fn card_box(mut v: ui.View<Msg>, m: Marker, lines: Vec<Row>, small: bool, w: f32, h: f32) {
-    let look = v.style(ui.Style { bg: .Some(ink(C_SIDE)), radius: 10.0, border_w: 1.0, border: .Some(faded(C_POINT, 0.55)), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.4 })
+    // An overlay, so that no press on it reaches the workbench behind it.
+    let look = v.style(ui.Style { overlay: true, bg: .Some(ink(C_SIDE)), radius: 10.0, border_w: 1.0, border: .Some(faded(C_POINT, 0.55)), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.4 })
     let name = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, C_TEXT)
     let about = type_style(mut v, 13.0, ui.FACE_REGULAR, C_MUTED)
     v.col("card", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.xy(CARD_X, CARD_Y), style: look }) { mut v =>
+        v.describe(0, if m.about.is_empty() { m.name.clone() } else { "${m.name}. ${m.about}" })
+        v.describe_live_polite()
         v.row("head", ui.Box { w: .Fill, h: .Fixed(NAME_H), align: .Center }) { mut v =>
             v.text_box("name", m.name, .Fill, .Fixed(NAME_H), name)
             if !small { close_button(mut v) }
@@ -62,7 +68,6 @@ priv fn card_box(mut v: ui.View<Msg>, m: Marker, lines: Vec<Row>, small: bool, w
         if !lines.is_empty() { v.spacer("gap", .Fill, .Fixed(4.0)) }
         for i in 0..lines.len() { v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(ABOUT_H), align: .Center }) { mut v => for r in lines[i].runs { v.text_box("text", r.text, .Fill, .Fixed(17.0), about) } } }
         if m.step is .Some((n, all)) { steps(mut v, n, all) }
-        v.describe_live_polite()
     }
 }
 

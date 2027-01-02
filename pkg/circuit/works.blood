@@ -1,0 +1,183 @@
+/// Whether a part does its job. What flows decides that, and not how the part is wired.
+namespace circuit
+
+/// A light that is dimmer than this looks dark.
+priv const LIT: f32 = 0.05
+/// A change of the current through a light, in amperes, and of the voltage at a pin that measures, in thousandths of a
+/// volt, that is clearly more than noise.
+priv const LEAST_AMPS: f64 = 0.000_05
+priv const LEAST_MILLIVOLTS: u32 = 50
+/// A buzzer whose voltage changes by less stays silent.
+priv const LEAST_BUZZ: f32 = 1.0
+
+/// The pins that can measure a voltage.
+const MEASURING: u32 = 0b1_1111
+
+/// What a program could do with its pins for a moment, and which ones it looks at meanwhile.
+@derive(Copy)
+priv struct Turn { drive: Drive, read: u32 = 0, measured: u32 = 0 }
+
+/// Ways in which `n` things can each be one of two: none of them, all of them, each one alone, and all but one. Up to
+/// three things have no other ways.
+priv fn some_ways(n: u64) -> Vec<u64> {
+    let all = (1u64 << n.to_u32()) - 1u64
+    let ways: Vec<u64> = [0]
+    if n > 0u64 { ways.push(all) }
+    for i in 0..n { for way in [1u64 << i.to_u32(), all ^ 1u64 << i.to_u32()] { if !ways.contains(way) { ways.push(way) } } }
+    ways
+}
+
+/// The levels that a program could put on these pins.
+priv fn some_levels(pins: u32) -> Vec<u32> {
+    let each = [bit(n) for n in 0..IO_PINS if pins & bit(n) != 0u32]
+    let all: Vec<u32> = []
+    for way in some_ways(each.len()) {
+        let high: u32 = 0
+        for i in 0..each.len() { if way >> i.to_u32() & 1u64 == 1u64 { high = high | each[i] } }
+        all.push(high)
+    }
+    all
+}
+
+/// What the program could do with `pins`. Before it has set them up, that is whatever a program for this part could.
+priv fn Watch.turns(w: Watch, kind: Kind, pins: u32) -> Vec<Turn> {
+    let all: Vec<Turn> = []
+    if w.settled {
+        // A pin that is an output now and looks at something later counts as both.
+        let (driven, looks) = (w.driven & pins, w.read | w.measured)
+        for high in some_levels(driven) { all.push(Turn { drive: Drive { driven, high, up: w.up, down: w.down }, read: w.read, measured: w.measured }) }
+        let only = driven & (looks ^ ALL_PINS)
+        if only != driven { for high in some_levels(only) { all.push(Turn { drive: Drive { driven: only, high, up: w.up, down: w.down }, read: w.read, measured: w.measured }) } }
+        return all
+    }
+    for high in some_levels(pins) { all.push(Turn { drive: Drive { driven: pins, high } }) }
+    if kind.is_load() { return all }
+    for n in 0..IO_PINS {
+        let (here, driven) = (pins & bit(n), pins & (bit(n) ^ ALL_PINS))
+        if here == 0u32 { continue }
+        for high in some_levels(driven) {
+            if kind is .Button { for (up, down) in [(here, 0u32), (0u32, here), (0u32, 0u32)] { all.push(Turn { drive: Drive { driven, high, up, down }, read: here }) } }
+            if here & MEASURING != 0u32 { all.push(Turn { drive: Drive { driven, high }, measured: here }) }
+        }
+    }
+    all
+}
+
+/// `p` and everything that could make a difference to it, with `p` as the first part, and the pins in there. Ground and the
+/// board's supply stay as they are whatever happens, so what is behind them makes none.
+fn Layout.beside(l: Layout, p: Part) -> (Layout, u32) {
+    let reached = l.reached()
+    let near = Layout { parts: [p], boot: l.boot }
+    let (nets, pins): (Vec<u64>, u32) = ([reached[h.strip()].net for h in p.legs()], 0u32)
+    let rest: Vec<Part> = []
+    for q in l.parts { if q.kind.is_wire() { near.parts.push(q) } else if q.id != p.id { rest.push(q) } }
+    let next: u64 = 0
+    while next < nets.len() {
+        let here = reached[nets[next]]
+        next += 1u64
+        if here.ground || here.volts3 || here.volts5 { continue }
+        for n in here.pins { pins = pins | bit(n) }
+        let others: Vec<Part> = []
+        for q in rest {
+            let legs = [reached[h.strip()].net for h in q.legs()]
+            if !legs.contains(here.net) { others.push(q); continue }
+            near.parts.push(q)
+            for net in legs { if !nets.contains(net) { nets.push(net) } }
+        }
+        rest = others
+    }
+    (near, pins)
+}
+
+/// Whether nothing gets hurt by it. What only works by a short circuit doesn't count.
+priv fn Look.is_safe(k: Look) -> bool { k.pin_amps <= PIN_MOST && k.supply_amps <= SHORT_FROM }
+
+/// Whether what the program sees, or what a light or a buzzer gets, is another in `b` than in `a`.
+priv fn differs(mut a: Circuit, mut b: Circuit, t: Turn) -> bool {
+    let (i, j) = (a.look(t.drive), b.look(t.drive))
+    if !a.known[i].is_safe() || !b.known[j].is_safe() { return false }
+    for k in 0..a.lights.len() { if std.f64.abs(a.known[i].amps[k] - b.known[j].amps[k]) > LEAST_AMPS { return true } }
+    for k in 0..a.buzzers.len() { if std.f32.abs(a.known[i].buzz[k] - b.known[j].buzz[k]) > LEAST_BUZZ { return true } }
+    if (a.known[i].levels ^ b.known[j].levels) & t.read & ((a.known[i].loose | b.known[j].loose) ^ ALL_PINS) != 0u32 { return true }
+    for n in 0..IO_PINS {
+        if t.measured & bit(n) == 0u32 { continue }
+        if a.millivolts(t.drive, n) is .Some(x) && b.millivolts(t.drive, n) is .Some(y) && std.num.max(x, y) - std.num.min(x, y) > LEAST_MILLIVOLTS { return true }
+    }
+    false
+}
+
+/// What comes of a part. A light or a buzzer can also do its job only while too much flows somewhere, and a buzzer can have
+/// a voltage that no pin switches.
+@derive(Copy, Eq)
+enum Job { Works, Hurts, Steady, Nothing }
+
+/// Whether something flows through a light or a buzzer as it should, be it too much or not.
+fn Job.flows(j: Job) -> bool { j is .Works | .Hurts }
+
+/// The circuit in every position of the moving parts from `first` on that has to be tried. A knob can also be half way,
+/// with everything else at one end or at the other.
+priv fn positions(near: Layout, first: u64) -> Vec<Layout> {
+    let moving = [i for i in first..near.parts.len() if near.parts[i].kind.is_moved()]
+    let all: Vec<Layout> = []
+    for way in some_ways(moving.len()) {
+        let set = near.clone()
+        for k in 0..moving.len() { set.parts[moving[k]].set = (way >> k.to_u32() & 1u64).to_f32() }
+        all.push(set)
+    }
+    if moving.any({ i => near.parts[i].kind is .Knob }) {
+        for x in [0.0f32, 1.0f32] {
+            let set = near.clone()
+            for i in moving { set.parts[i].set = if near.parts[i].kind is .Knob { 0.5 } else { x } }
+            all.push(set)
+        }
+    }
+    all
+}
+
+/// What comes of a part in some position of the others, with something that the program could do with its pins: a light is
+/// lit, a buzzer gets a voltage that the program can switch, and a part that a hand can move makes a difference. `p`
+/// doesn't have to be in the layout as it is.
+fn Layout.job(l: Layout, p: Part, w: Watch) -> Job {
+    let (near, pins) = l.beside(p)
+    let turns = w.turns(p.kind, pins)
+    if p.kind.is_moved() {
+        for set in positions(near, 1) {
+            for (x, y) in [(0.0f32, 1.0f32), (0.0f32, 0.5f32), (0.5f32, 1.0f32)] {
+                if y - x < 1.0 && !(p.kind is .Knob) { continue }
+                let (before, after) = (set.clone(), set.clone())
+                before.parts[0].set = x
+                after.parts[0].set = y
+                let (one, other) = (Circuit.of(before), Circuit.of(after))
+                for t in turns { if differs(mut one, mut other, t) { return .Works } }
+            }
+        }
+        return .Nothing
+    }
+    // Nothing has to be worked out where no way leads through it. A buzzer may also be switched from its other end.
+    let driven = if w.settled { w.driven } else { ALL_PINS }
+    let (fed, leaves) = l.map().ends_of(p, driven, driven)
+    if !fed || !leaves { return .Nothing }
+    let best: Job = .Nothing
+    for set in positions(near, 1) {
+        let c = Circuit.of(set)
+        let (least, most) = (10.0f32, -10.0f32)
+        for t in turns {
+            let i = c.look(t.drive)
+            let safe = c.known[i].is_safe()
+            if p.kind.is_light() {
+                if c.known[i].glow[0] <= LIT { continue }
+                if safe { return .Works }
+                best = .Hurts
+            } else if safe {
+                let volts = c.known[i].buzz[0]
+                least = std.f32.min(least, volts)
+                most = std.f32.max(most, volts)
+                if most - least > LEAST_BUZZ { return .Works }
+                if std.f32.abs(volts) > LEAST_BUZZ { best = .Steady }
+            }
+        }
+    }
+    best
+}
+
+fn Layout.works(l: Layout, p: Part, w: Watch) -> bool { l.job(p, w) is .Works }

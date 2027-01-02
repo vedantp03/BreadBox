@@ -1,0 +1,4 @@
+/// What is plugged into the breadboard, and where the electricity goes in it. No I/O.
+///
+/// It knows nothing about programs or pictures: the chip asks it what its pins see, and the drawing where things are.
+Package { name: "circuit", caps: [] }

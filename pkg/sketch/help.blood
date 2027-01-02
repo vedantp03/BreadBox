@@ -5,10 +5,11 @@ namespace sketch
 fn Maker.unsupported(m: Maker, name: str) -> Option<str> {
     if !m.mine { return .None }
     let why = match name {
-        "LED_BUILTIN" | "RGB_BUILTIN" | "rgbLedWrite" | "neopixelWrite" => "This is the color light on the board itself, and it doesn't work yet. The light on this workbench is on pin 4."
-        "INPUT" | "INPUT_PULLUP" | "INPUT_PULLDOWN" | "analogRead" | "analogReadMilliVolts" | "touchRead" | "pulseIn" => "Buttons and sensors don't work yet, so a pin can only be an OUTPUT."
+        "LED_BUILTIN" | "RGB_BUILTIN" | "rgbLedWrite" | "neopixelWrite" => "This is the color light on the board itself, and it doesn't work yet. Connect a light of your own to another pin."
+        "touchRead" => "This chip has no pins that feel a touch."
+        "pulseIn" => "pulseIn doesn't work yet."
+        "A5" => "Only pins 0 to 4 can measure a voltage."
         "attachInterrupt" | "detachInterrupt" | "noInterrupts" | "interrupts" => "Interrupts don't work yet."
-        "tone" | "noTone" => "There is no speaker on this workbench yet."
         "ledcSetup" | "ledcAttachPin" | "ledcAttach" | "ledcWrite" | "ledcFade" => "Use analogWrite instead, with the pin and a number from 0 (off) to 255 (bright)."
         "printf" | "sprintf" | "snprintf" | "String" | "strcmp" | "strlen" | "strcpy" | "std" => "$name doesn't work yet. Text can be printed with Serial.print, one part after the other."
         "sin" | "cos" | "tan" | "sqrt" | "pow" | "exp" | "log" | "round" | "floor" | "ceil" | "PI" | "sinf" | "cosf" => "$name needs numbers with a decimal point, and those don't work yet."
@@ -29,7 +30,7 @@ fn Maker.unknown(m: Maker, name: str, is_function: bool) -> str {
     if !is_function {
         for v in m.shared { closer(name, v.name, mut best, mut closest) }
         for v in m.locals { closer(name, v.name, mut best, mut closest) }
-        for w in ["true", "false", "HIGH", "LOW", "OUTPUT", "Serial"] { closer(name, w, mut best, mut closest) }
+        for w in ["true", "false", "HIGH", "LOW", "OUTPUT", "INPUT", "INPUT_PULLUP", "Serial"] { closer(name, w, mut best, mut closest) }
     }
     let what = if is_function { "There is no function called $name." } else { "Nothing here is called $name." }
     if best.is_empty() { what } else { "$what Did you mean $best?" }

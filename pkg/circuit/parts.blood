@@ -1,0 +1,215 @@
+/// The parts that can be plugged in: what they are called, which holes they need and how much room.
+namespace circuit
+
+@derive(Copy, Eq, Show)
+pub enum Color { Red, Orange, Yellow, Green, Blue, White, Black }
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Light { color: Color }
+    Resistor { ohms: u32 }
+    /// One that is only on while it is held.
+    Button
+    /// A potentiometer: a resistor of 10,000 ohms with a third leg that slides along it.
+    Knob
+    /// A resistor that lets more through the brighter it is.
+    Sensor
+    /// It has no tone of its own, so a program has to switch it on and off as fast as it should sound.
+    Buzzer
+    Wire { color: Color }
+}
+
+/// A part in its holes. What is between `from` and `to` follows from its kind.
+@derive(Copy, Eq, Show)
+pub struct Part {
+    /// Stays the same for as long as the part is there.
+    pub id: u64
+    pub kind: Kind
+    /// A light's longer leg, or the left end of everything else.
+    pub from: Hole
+    pub to: Hole
+    /// What the person does to it, from 0 to 1: how far a button is down, a knob is turned, or how bright it is
+    /// at a light sensor.
+    pub set: f32 = 0.5
+}
+
+pub const LIGHT_COLORS: [Color; 5] = [.Red, .Yellow, .Green, .Blue, .White]
+pub const WIRE_COLORS: [Color; 7] = [.Yellow, .Black, .Red, .Green, .Blue, .Orange, .White]
+pub const RESISTORS: [u32; 4] = [220, 330, 1_000, 10_000]
+
+pub fn Color.name(c: Color) -> str {
+    match c {
+        .Red => "red"
+        .Orange => "orange"
+        .Yellow => "yellow"
+        .Green => "green"
+        .Blue => "blue"
+        .White => "white"
+        .Black => "black"
+    }
+}
+
+/// The color of its plastic, as written for the web.
+pub fn Color.plastic(c: Color) -> u32 {
+    match c {
+        .Red => 0xF0503F
+        .Orange => 0xE8751A
+        .Yellow => 0xF5C518
+        .Green => 0x3FC465
+        .Blue => 0x4A83F5
+        .White => 0xEDF1F4
+        .Black => 0x1E1F23
+    }
+}
+
+priv fn color_named(name: str, among: [Color]) -> Option<Color> {
+    for c in among { if c.name() == name { return .Some(c) } }
+    .None
+}
+
+/// The word for it, in lists and for pointing at it.
+pub fn Kind.word(k: Kind) -> str {
+    match k {
+        .Light { .. } => "light"
+        .Resistor { .. } => "resistor"
+        .Button => "button"
+        .Knob => "knob"
+        .Sensor => "sensor"
+        .Buzzer => "buzzer"
+        .Wire { .. } => "wire"
+    }
+}
+
+/// What the window calls it.
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Light { color } => "${capital(color.name())} light"
+        .Resistor { ohms } => "Resistor, ${grouped(ohms)} ohms"
+        .Button => "Button"
+        .Knob => "Knob"
+        .Sensor => "Light sensor"
+        .Buzzer => "Buzzer"
+        .Wire { color } => "${capital(color.name())} wire"
+    }
+}
+
+priv fn capital(word: str) -> str {
+    let first = std.text.ascii_upper_str(word[0..1].clone())
+    "$first${word[1..]}"
+}
+
+/// 10,000 is easier to read than 10000.
+pub fn grouped(n: u32) -> str { if n < 1_000u32 { "$n" } else { "${n / 1_000u32},${"${1_000u32 + n % 1_000u32}"[1..]}" } }
+
+pub fn Kind.is_wire(k: Kind) -> bool { k is .Wire { .. } }
+pub fn Kind.is_light(k: Kind) -> bool { k is .Light { .. } }
+/// Whether current has to go through it for it to do anything.
+pub fn Kind.is_load(k: Kind) -> bool { k is .Light { .. } | .Buzzer }
+/// Whether a hand can change it.
+pub fn Kind.is_moved(k: Kind) -> bool { k is .Button | .Knob | .Sensor }
+
+/// Whether its two ends can be put in holes of their own, because its legs bend.
+pub fn Kind.is_loose(k: Kind) -> bool { k is .Wire { .. } | .Resistor { .. } }
+
+/// Every hole the part has a leg in. A light's longer leg is the first, and a knob's sliding one is in the middle.
+pub fn Part.legs(p: Part) -> Vec<Hole> {
+    match p.kind {
+        .Button => [p.from, Hole { row: p.from.row, col: p.to.col }, Hole { row: p.to.row, col: p.from.col }, p.to]
+        .Knob => [p.from, Hole { row: p.from.row, col: (p.from.col + p.to.col) / 2u64 }, p.to]
+        _ => [p.from, p.to]
+    }
+}
+
+/// The shortest and the longest way a resistor's legs reach.
+priv const RESISTOR_LEAST: f32 = 10.0
+priv const RESISTOR_MOST: f32 = 26.0
+
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Why a part of this kind can't have its ends there, or `.None` if it can. Nothing else on the board matters here.
+fn Kind.misfit(k: Kind, from: Hole, to: Hole) -> Option<str> {
+    if !from.exists() || !to.exists() { return .Some("There is no hole there.") }
+    let level = from.row == to.row && !from.is_rail()
+    let fits = match k {
+        .Light { .. } | .Sensor => level && apart(from.col, to.col) == 1u64
+        .Buzzer => level && apart(from.col, to.col) == 3u64
+        .Knob => level && from.col + 4u64 == to.col
+        .Button => from.row == ROW_E && to.row == ROW_F && from.col + 2u64 == to.col
+        .Resistor { .. } => from.away(to) >= RESISTOR_LEAST && from.away(to) <= RESISTOR_MOST
+        .Wire { .. } => from != to
+    }
+    if fits { return .None }
+    .Some(match k {
+        .Light { .. } => "A light's legs go in two holes next to each other in the same row."
+        .Sensor => "A light sensor's legs go in two holes next to each other in the same row."
+        .Buzzer => "A buzzer's legs are three holes apart in the same row."
+        .Knob => "A knob's legs are two holes apart in the same row."
+        .Button => "A button sits across the groove in the middle, in rows E and F."
+        .Resistor { .. } => "A resistor's ends have to be 4 to 10 holes apart."
+        .Wire { .. } => "A wire needs two different holes."
+    })
+}
+
+/// The two holes in a row that are so many columns to the right of `col`, if both are there.
+priv fn beside(col: u64, row: u64, left: i64, right: i64) -> Option<(Hole, Hole)> {
+    let (a, b) = (col.to_i64() + left, col.to_i64() + right)
+    if a < 0i64 || b < 0i64 || a >= COLUMNS.to_i64() || b >= COLUMNS.to_i64() { return .None }
+    .Some((Hole { row, col: a.to_u64() }, Hole { row, col: b.to_u64() }))
+}
+
+/// Where a new part goes when the pointer is at `h`. A wire's other end follows the pointer, so it has none yet.
+pub fn Kind.ends_at(k: Kind, h: Hole, turned: bool) -> Option<(Hole, Hole)> {
+    let ends: Option<(Hole, Hole)> = match k {
+        // A light's longer leg is the one that goes where the pointer is, whichever way round it is.
+        .Light { .. } | .Sensor => if turned { beside(h.col, h.row, 0, -1) } else { beside(h.col, h.row, 0, 1) }
+        .Buzzer => beside(h.col, h.row, -1, 2)
+        .Knob => beside(h.col, h.row, -2, 2)
+        .Button => if beside(h.col, ROW_E, -1, 1) is .Some((a, b)) { .Some((a, Hole { row: ROW_F, col: b.col })) } else { .None }
+        // Turned, it goes across the groove.
+        .Resistor { .. } => if turned { .Some((Hole { row: std.num.min(h.row, ROWS - 1u64 - h.row), col: h.col }, Hole { row: std.num.max(h.row, ROWS - 1u64 - h.row), col: h.col })) } else { beside(h.col, h.row, -2, 3) }
+        .Wire { .. } => .None
+    }
+    if ends is .Some((a, b)) && k.misfit(a, b) is .None { ends } else { .None }
+}
+
+/// The room something takes up. `z` counts from the top of the breadboard.
+@derive(Copy)
+pub struct Body { pub x: (f32, f32), pub y: (f32, f32), pub z: (f32, f32) }
+
+priv fn around(x: f32, y: f32, half: (f32, f32), z: (f32, f32)) -> Body { Body { x: (x - half.0, x + half.0), y: (y - half.1, y + half.1), z } }
+
+fn Body.meets(a: Body, b: Body) -> bool { a.x.0 < b.x.1 && b.x.0 < a.x.1 && a.y.0 < b.y.1 && b.y.0 < a.y.1 && a.z.0 < b.z.1 && b.z.0 < a.z.1 }
+
+/// Whether it lies so low over a hole that nothing fits in there any more.
+fn Body.covers(b: Body, h: Hole) -> bool {
+    let (x, y) = h.middle()
+    b.z.0 < 1.0 && x > b.x.0 - 0.4 && x < b.x.1 + 0.4 && y > b.y.0 - 0.4 && y < b.y.1 + 0.4
+}
+
+/// Which way a knob's body lies from its legs: towards the groove, so that the holes in front of them stay free.
+pub fn inwards(row: u64) -> f32 { if row <= ROW_E { 1.0 } else { -1.0 } }
+
+/// The room a part takes up, in blocks. A wire bends out of the way of everything.
+priv fn bodies(k: Kind, from: Hole, to: Hole) -> Vec<Body> {
+    let (a, b) = (from.middle(), to.middle())
+    let (x, y) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+    match k {
+        .Light { .. } => [around(x, y, (4.5, 4.5), (5.4, 16.0)), around(x, y, (1.5, 0.3), (0.0, 5.4))]
+        .Sensor => [around(x, y, (2.5, 2.5), (4.0, 6.5)), around(x, y, (1.5, 0.3), (0.0, 4.0))]
+        .Button => [around(x, y, (3.1, 3.1), (0.0, 5.5))]
+        .Knob => { let way = inwards(from.row); [around(x, y + way * 4.2, (6.2, 5.0), (0.0, 14.0))] }
+        .Buzzer => [around(x, y, (4.8, 4.8), (0.0, 7.5))]
+        .Resistor { .. } => {
+            let long = from.away(to)
+            let way = ((b.0 - a.0) / long, (b.1 - a.1) / long)
+            [around(x + way.0 * (i.to_f32() - 3.0) * 0.8, y + way.1 * (i.to_f32() - 3.0) * 0.8, (1.1, 1.1), (0.7, 3.3)) for i in 0..7u64]
+        }
+        .Wire { .. } => []
+    }
+}
+
+/// The ESP32-C3 board with its USB socket, and the metal lid on it.
+priv const BOARD_BODIES: [Body; 2] = [
+    Body { x: (-36.7, 7.6), y: (-12.8, 12.8), z: (0.0, 5.2) }
+    Body { x: (-36.7, 2.4), y: (-6.4, 6.4), z: (0.0, 7.2) }
+]

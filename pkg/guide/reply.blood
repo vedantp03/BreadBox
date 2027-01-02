@@ -5,47 +5,53 @@ namespace guide
 @derive(Eq, Show)
 pub struct Piece { pub text: str, pub place: str = "" }
 
-/// A program in an answer.
+/// A program in an answer, or a circuit.
 @derive(Eq, Show)
-pub enum Program {
+pub enum Block {
     None
     /// It is still being written, or was cut off.
     Started
-    Whole { code: str }
+    Whole { text: str }
 }
 
 @derive(Eq, Show)
-pub struct Answer { pub pieces: Vec<Piece> = [], pub program: Program = .None }
+pub struct Answer { pub pieces: Vec<Piece> = [], pub circuit: Block = .None, pub program: Block = .None }
 
 priv const FENCE: str = "```"
+/// What the first line of a circuit says after its fence.
+priv const CIRCUIT: str = "parts"
 
-/// Splits an answer into pieces, and takes the program out of it. While it is still being written, the start of a
+/// Splits an answer into pieces, and takes the circuit and the program out of it. While it is still being written, the start of a
 /// link is held back until the rest of it has come.
 pub fn read_answer(answer: str, finished: bool) -> Answer {
     let out = Answer {}
     let plain = std.bytes.Bytes.new()
-    let after_program = false
+    let after_block = false
     let i: u64 = 0
     while i < answer.len() {
         if begins(answer, i, FENCE) {
-            // What is between the fences is code. The rest of the first line only says which language it is.
-            let .Some(from) = find(answer, "\n", i) else { out.program = .Started; break }
-            let .Some(to) = find(answer, "\n```", from) else { out.program = .Started; break }
-            let code = if to > from { answer[from + 1u64..to].clone() } else { "" }
+            // The rest of the first line says what is between the fences.
+            let from = find(answer, "\n", i) ?? answer.len()
+            let is_circuit = answer[i + FENCE.len()..from].trim() == CIRCUIT
+            let .Some(to) = find(answer, "\n```", from) else {
+                if is_circuit { out.circuit = .Started } else { out.program = .Started }
+                break
+            }
+            let text = if to > from { answer[from + 1u64..to].clone() } else { "" }
             i = to + 1u64 + FENCE.len()
-            if code.contains("setup") && code.contains("loop") {
-                out.program = .Whole { code }
+            if is_circuit || text.contains("setup") && text.contains("loop") {
+                if is_circuit { out.circuit = .Whole { text } } else { out.program = .Whole { text } }
                 let words = std.text.from_utf8_lossy(plain.view_of()).trim_end().clone()
                 plain.clear()
                 plain.push_str(words)
                 while i < answer.len() && (answer.byte(i) == '\n' || answer.byte(i) == ' ') { i += 1u64 }
-                after_program = true
-            } else { plain.push_str(code) }
+                after_block = true
+            } else { plain.push_str(text) }
             continue
         }
-        if after_program {
+        if after_block {
             if !plain.is_empty() || !out.pieces.is_empty() { plain.push_str("\n\n") }
-            after_program = false
+            after_block = false
         }
         let c = answer.byte(i)
         // A fence that has only begun.

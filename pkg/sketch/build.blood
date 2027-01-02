@@ -242,6 +242,7 @@ priv fn Maker.finish(mut m: Maker) -> Vec<u8> {
     if m.own("setup") is .Some(f) { m.put_call(f, 0u64) }
     let again = m.code.len()
     if m.own("loop") is .Some(f) { m.put_call(f, 0u64) }
+    m.call_own("yield", 0u64)
     m.jump_back(again)
     m.point(2u64, start)
     for (at, f) in m.calls { if m.functions[f].starts is .Some(goal) { m.code[at] = op_jump(RA, distance(at, goal)) } }

@@ -13,8 +13,9 @@ pub struct Surface {
     pub picture: u32 = 0
     /// Coloured glass: what is behind it shows through.
     pub glass: bool = false
-    /// How strongly it shines with the lamp's colour when the lamp is on.
+    /// How strongly it shines with a lamp's colour when that lamp is on, and which one it is.
     pub shine: f32 = 0.0
+    pub lamp: u64 = 0
 }
 
 /// The last number of `at` is how much light reaches this corner, for places a soft shadow can't get right.
@@ -35,6 +36,20 @@ pub struct Mesh {
 
 pub fn Mesh.new() -> Mesh { Mesh {} }
 
+/// How much of everything there is in a mesh, so that what is added later can be taken off again.
+@derive(Copy)
+struct Amount { corners: u64, tris: u64, surfaces: u64, pictures: u64, patches: u32 }
+
+fn Mesh.amount(m: Mesh) -> Amount { Amount { corners: m.corners.len(), tris: m.tris.len(), surfaces: m.surfaces.len(), pictures: m.pictures.len(), patches: m.patches } }
+
+fn Mesh.cut_to(mut m: Mesh, a: Amount) {
+    m.corners.truncate(a.corners)
+    m.tris.truncate(a.tris)
+    m.surfaces.truncate(a.surfaces)
+    m.pictures.truncate(a.pictures)
+    m.patches = a.patches
+}
+
 /// Where a shape stands, and which way it faces.
 @derive(Copy)
 pub struct Place { at: simd<f32, 4>, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4> }
@@ -42,8 +57,17 @@ pub struct Place { at: simd<f32, 4>, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f
 /// Upright, with its middle at the bottom.
 pub fn Place.at(x: f32, y: f32, z: f32) -> Place { Place { at: v3(x, y, z), x: v3(1.0, 0.0, 0.0), y: v3(0.0, 1.0, 0.0), z: v3(0.0, 0.0, 1.0) } }
 
+/// Upright, and turned to the left by `angle`, as seen from above.
+pub fn Place.turned(x: f32, y: f32, z: f32, angle: f32) -> Place {
+    let (s, c) = std.f32.sin_cos(angle)
+    Place { at: v3(x, y, z), x: v3(c, s, 0.0), y: v3(-s, c, 0.0), z: v3(0.0, 0.0, 1.0) }
+}
+
 /// Lying down, with its top pointing along `way`: 1 for right and -1 for left.
-pub fn Place.along_x(x: f32, y: f32, z: f32, way: f32) -> Place { Place { at: v3(x, y, z), x: v3(0.0, way, 0.0), y: v3(0.0, 0.0, 1.0), z: v3(way, 0.0, 0.0) } }
+pub fn Place.along_x(x: f32, y: f32, z: f32, way: f32) -> Place { Place.along(v3(x, y, z), (way, 0.0)) }
+
+/// Lying down, with its top pointing along `way`, which is one long.
+pub fn Place.along(at: simd<f32, 4>, way: (f32, f32)) -> Place { Place { at, x: v3(-way.1, way.0, 0.0), y: v3(0.0, 0.0, 1.0), z: v3(way.0, way.1, 0.0) } }
 
 fn Place.point(p: Place, x: f32, y: f32, z: f32) -> simd<f32, 4> { p.at + p.way(x, y, z) }
 

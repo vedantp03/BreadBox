@@ -41,20 +41,20 @@ test "an answer leads from one place to the next, and gives each some time" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         let t = Talk {}
         defer t.close()
-        t.start(stand_in(dir, "From [pin 4](pin-4) to [the moon](moon) and [the light](light).")?, places)?
+        t.start(stand_in(dir, "From [pin 4](pin-4) to [the moon](moon) and [the light](light-1).")?)?
         t.ask(mut b, places, "  Where? ")
         assert b.ui.answering && b.ui.talk.len() == 1u64 && words(b.ui.talk[0]) == "Where?"
         hear_out(mut t, mut b, places)
         assert !b.ui.answering && b.ui.trouble == "" && b.ui.talk.len() == 2u64
         assert words(b.ui.talk[1]) == "From pin 4 to the moon and the light."
         // The moon isn't on the workbench, so it is only words.
-        assert t.next_stop(SECOND) == board.place_named(places, "pin-4")
+        assert t.next_stop(SECOND) == .Some("pin-4")
         assert t.next_stop(2u64 * SECOND) is .None && t.busy()
-        assert t.next_stop(4u64 * SECOND) == board.place_named(places, "light")
+        assert t.next_stop(4u64 * SECOND) == .Some("light-1")
         assert t.next_stop(9u64 * SECOND) is .None && !t.busy()
     }
 }
@@ -63,11 +63,11 @@ test "a stopped answer doesn't end up under the next question" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         let t = Talk {}
         defer t.close()
-        t.start(stand_in(dir, "Here is [the chip](chip).")?, places)?
+        t.start(stand_in(dir, "Here is [the chip](chip).")?)?
         t.ask(mut b, places, "Wait")
         // While it answers, another question has to wait.
         t.ask(mut b, places, "Hello?")
@@ -86,11 +86,11 @@ test "looking at something else ends the tour" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         let t = Talk {}
         defer t.close()
-        t.start(stand_in(dir, "[One](chip), [two](usb).")?, places)?
+        t.start(stand_in(dir, "[One](chip), [two](usb).")?)?
         t.ask(mut b, places, "Go")
         hear_out(mut t, mut b, places)
         assert t.next_stop(SECOND) is .Some(_)
@@ -100,14 +100,14 @@ test "looking at something else ends the tour" {
 }
 
 test "a question carries how the workbench is" {
-    let b = Bench {}
+    let b = wired_bench()
     b.ui.program = "own.bin"
     b.ui.run = .Stopped
     b.ui.problem = "It crashed."
     b.ui.tenths = 12
     for i in 0..40u64 { b.ui.lines.push(view.Line { at: i, text: "line $i" }) }
     let scene = report(b)
-    assert scene.state == "The program own.bin isn't running. It crashed. It has run for 1.2 seconds. The program uses no pin as an output. The light is off at this moment."
+    assert scene.state == "The program own.bin isn't running. It crashed. It has run for 1.2 seconds. The program uses no pin as an output. The red light is off at this moment."
     assert scene.printed.starts_with("2.5 s: line 25\n") && scene.printed.ends_with("3.9 s: line 39\n")
     assert scene.program == ""
     // After a crash nothing runs, whatever is being written.
@@ -123,12 +123,12 @@ test "if Claude quits after an answer was stopped, the next question isn't left 
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         let t = Talk {}
         defer t.close()
         // It takes the question, the interruption and the next question, and then it breaks.
-        t.start(script(dir, "read -r a; read -r b; read -r c; echo 'out of memory' >&2; exit 1")?, places)?
+        t.start(script(dir, "read -r a; read -r b; read -r c; echo 'out of memory' >&2; exit 1")?)?
         t.ask(mut b, places, "Wait")
         t.hush(mut b.ui, places)
         t.ask(mut b, places, "Now?")
@@ -154,14 +154,14 @@ test "a program in an answer is built and started, and undo brings the old one b
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         b.ui.code = view.Draft.of(sketch.EXAMPLE)
         assert app.build(mut b, 0)
         assert b.ui.program == "Blink"
         let t = Talk {}
         defer t.close()
-        t.start(stand_in(dir, "Watch [the light](light).\n```cpp\n$SOS\n```")?, places)?
+        t.start(stand_in(dir, "Watch [the light](light-1).\n```cpp\n$SOS\n```")?)?
         t.ask(mut b, places, "SOS please")
         hear_out(mut t, mut b, places)
         assert words(b.ui.talk[1]) == "Watch the light." && stage_of(b, 1) == .Some(.Ready)
@@ -177,13 +177,13 @@ test "a program that can't be built goes back to Claude, and the running one goe
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         b.ui.code = view.Draft.of(sketch.EXAMPLE)
         assert app.build(mut b, 0)
         let t = Talk {}
         defer t.close()
-        t.start(two_answers(dir, "Here it is.\n```cpp\n$BAD\n```", "I took out a name that doesn't exist.\n```cpp\n$SOS\n```")?, places)?
+        t.start(two_answers(dir, "Here it is.\n```cpp\n$BAD\n```", "I took out a name that doesn't exist.\n```cpp\n$SOS\n```")?)?
         t.ask(mut b, places, "SOS please")
         hear_out(mut t, mut b, places)
         assert words(b.ui.talk[1]) == "Here it is.\n\nI took out a name that doesn't exist."
@@ -198,13 +198,13 @@ test "Claude gives up after two repairs, and the program that ran before is stil
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         b.ui.code = view.Draft.of(sketch.EXAMPLE)
         assert app.build(mut b, 0)
         let t = Talk {}
         defer t.close()
-        t.start(stand_in(dir, "Here.\n```\n$BAD\n```")?, places)?
+        t.start(stand_in(dir, "Here.\n```\n$BAD\n```")?)?
         t.ask(mut b, places, "SOS please")
         hear_out(mut t, mut b, places)
         assert words(b.ui.talk[1]) == "Here.\n\nHere.\n\nHere." && stage_of(b, 1) == .Some(.Broken)
@@ -218,13 +218,13 @@ test "a program that is stopped halfway never runs" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         b.ui.code = view.Draft.of(sketch.EXAMPLE)
         assert app.build(mut b, 0)
         let t = Talk {}
         defer t.close()
-        t.start(stand_in(dir, "Here.\n```cpp\nvoid setup() {")?, places)?
+        t.start(stand_in(dir, "Here.\n```cpp\nvoid setup() {")?)?
         t.ask(mut b, places, "SOS please")
         hear_out(mut t, mut b, places)
         assert stage_of(b, 1) == .Some(.CutOff) && b.ui.running == sketch.EXAMPLE && b.ui.code.value == sketch.EXAMPLE
@@ -235,11 +235,11 @@ test "an answer without a word in it says so, and nothing is left waiting" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         let t = Talk {}
         defer t.close()
-        t.start(stand_in(dir, " \n")?, places)?
+        t.start(stand_in(dir, " \n")?)?
         t.ask(mut b, places, "Where?")
         hear_out(mut t, mut b, places)
         assert !b.ui.answering && b.ui.talk.len() == 1u64
@@ -254,13 +254,13 @@ test "a repair that comes back empty ends the repair" {
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         b.ui.code = view.Draft.of(sketch.EXAMPLE)
         assert app.build(mut b, 0)
         let t = Talk {}
         defer t.close()
-        t.start(two_answers(dir, "Here it is.\n```cpp\n$BAD\n```", "")?, places)?
+        t.start(two_answers(dir, "Here it is.\n```cpp\n$BAD\n```", "")?)?
         t.ask(mut b, places, "SOS please")
         hear_out(mut t, mut b, places)
         assert !b.ui.answering && stage_of(b, 1) == .Some(.CutOff) && b.ui.trouble.contains("didn't answer")
@@ -272,11 +272,11 @@ test "there are never more than 60 messages, even after questions without an ans
     provide { std.sys.Host } {
         let dir = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move dir)
-        let places = board.places()
-        let b = Bench {}
+        let places = board.places(blink_parts())
+        let b = wired_bench()
         let t = Talk {}
         defer t.close()
-        t.start(stand_in(dir, "Yes.")?, places)?
+        t.start(stand_in(dir, "Yes.")?)?
         for before in 57u64..61u64 {
             b.ui.talk = [view.Said { who: .Person, pieces: [view.Piece { text: "$i" }] } for i in 0..before]
             t.ask(mut b, places, "Now?")
@@ -285,5 +285,195 @@ test "there are never more than 60 messages, even after questions without an ans
             let n = b.ui.talk.len()
             assert n <= 60u64 && n > 57u64 && words(b.ui.talk[n - 2u64]) == "Now?" && words(b.ui.talk[n - 1u64]) == "Yes."
         }
+    }
+}
+
+priv const LAMP: str = "light green e22 e23\nresistor 330 c23 c27\nwire yellow pin5 a22\nwire black gnd a27\n"
+
+/// Asks, and lets the window's clock tick until the answer is there.
+priv fn ask_out(mut t: Table, asked: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let end = std.sys.Clock.now() + 5u64 * SECOND
+    t.does(.Type { text: asked.clone() })
+    t.does(.Ask)
+    while t.w.b.ui.answering && std.sys.Clock.now() < end {
+        t.does(.Tick)
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+}
+
+test "a circuit in an answer is plugged in, and undo brings the old one back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let t = table("buzzer e22 e25\n")
+        defer t.talk.close()
+        t.talk.start(stand_in(dir, "Now [the light](light-1) hangs on [the resistor](resistor-2).\n```parts\n$LAMP```")?)?
+        ask_out(mut t, "A light instead, please")
+        assert t.has() == circuit.read_layout(LAMP)?.text() && t.w.b.ui.trouble == ""
+        assert stage_of(t.w.b, 1) == .Some(.Ready) && words(t.w.b.ui.talk[1]) == "Now the light hangs on the resistor."
+        // It points at the new parts, which weren't there yet when it was written.
+        assert [p.place.clone() for p in t.w.b.ui.talk[1].pieces if !p.place.is_empty()] == ["light-1", "resistor-2"]
+        t.does(.Undo)
+        assert t.has() == "buzzer e22 e25\n"
+    }
+}
+
+test "what was right about an answer waits until the rest is put right" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let t = table("")
+        defer t.talk.close()
+        // The program is fine the first time. Of the circuit, the last line isn't.
+        t.talk.start(two_answers(dir, "Here it is.\n```parts\n${LAMP.replace("a27", "a77")}```\n```cpp\n$SOS\n```", "I moved a wire.\n```parts\n$LAMP```")?)?
+        ask_out(mut t, "SOS with a green light")
+        assert t.has() == circuit.read_layout(LAMP)?.text() && t.w.b.ui.running == SOS && t.w.b.ui.trouble == ""
+        assert stage_of(t.w.b, 1) == .Some(.Ready)
+        let asked = std.sys.Fs.read_text(dir.join("asked")?)?
+        assert asked.contains("Line 4") && asked.contains("a77") && !asked.contains("build that program")
+    }
+}
+
+test "a circuit that never fits is left out, and the window says why" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let t = table("buzzer e22 e25\n")
+        defer t.talk.close()
+        t.talk.start(stand_in(dir, "Here.\n```parts\nmotor e22 e23\n```")?)?
+        ask_out(mut t, "Add a motor")
+        assert t.has() == "buzzer e22 e25\n" && stage_of(t.w.b, 1) == .Some(.Broken)
+        assert t.w.b.ui.trouble.contains("Line 1") && t.w.b.ui.trouble.contains("motor")
+    }
+}
+
+test "a question carries the circuit, what is wrong with it, and the step of the project" {
+    let b = Bench { layout: circuit.read_layout("light red e26 e27\nwire yellow pin4 a27\nwire black gnd a26\nknob h19 h23\n")? }
+    rewire(mut b)
+    let scene = report(b)
+    assert scene.parts == b.layout.text()
+    assert scene.wiring.contains("- light-1: Red light. Its longer leg in E26 is joined to the black wire. Its shorter leg in E27 is joined to the yellow wire.")
+    assert scene.wiring.contains("- wire-2: Yellow wire. One end in A7 is joined to pin 4.") && scene.wiring.contains("Its middle leg in H21 is joined to nothing.") && scene.wiring.contains("turned to 50%")
+    assert scene.state.contains("The red light is in backwards.")
+    b.ui.learn.open = .Some(view.Lesson { name: "Button", done: [true, false], step: 1, title: "Connect it", text: "Use `pin 5`." })
+    assert report(b).state.contains("step 2 of 2 in the guided project Button. It is called Connect it, and it says: Use pin 5.")
+}
+
+/// Gives its first answer, or half of it if that isn't `whole`, and everything after that only once there is a file
+/// called "gate". Nothing stops it.
+priv fn stubborn(dir: std.test.TempDir, first: str, whole: bool, second: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done = "echo '{\"type\":\"result\",\"is_error\":false}'"
+    let rest = "while [ ! -e '${dir.join("gate")?}' ]; do sleep 0.01; done\nprintf '%s\\n' ${said(second)}\n$done"
+    script(dir, "read -r q\nprintf '%s\\n' ${said(first)}\n${if whole { "$done\nread -r q\n" } else { "" }}$rest\nwhile read -r q; do\ncase \"$$q\" in *interrupt*) continue;; esac\nprintf '%s\\n' ${said(second)}\n$done\ndone")?
+}
+
+/// Lets the window's clock tick until there is an answer in the conversation that says `what`, or for five seconds.
+priv fn Table.hears_of(mut t: Table, what: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let end = std.sys.Clock.now() + 5u64 * SECOND
+    while (t.w.b.ui.talk.len() < 2u64 || words(t.w.b.ui.talk[1]).trim() != what) && std.sys.Clock.now() < end {
+        t.does(.Tick)
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    assert words(t.w.b.ui.talk[1]).trim() == what
+}
+
+/// The same until nothing more can come of any answer.
+priv fn Table.hears_all(mut t: Table) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let end = std.sys.Clock.now() + 5u64 * SECOND
+    while (t.w.b.ui.answering || t.talk.busy()) && std.sys.Clock.now() < end {
+        t.does(.Tick)
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    assert !t.w.b.ui.answering && !t.talk.busy()
+}
+
+test "an answer never reaches another desk than the one it was asked at" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // From the person's own desk into a project, out of a project, and from one project to the next, each while
+        // the first answer is still coming and while it is being put right.
+        for way in 0..3u64 { for mends in [false, true] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close_quiet(move dir)
+            let t = table("buzzer e22 e25\n")
+            defer t.talk.close()
+            t.w.b.ui.code = view.Draft.of(sketch.EXAMPLE)
+            t.does(.Run)
+            if way > 0u64 { t.does(.OpenProject { index: 0 }) }
+            let first = if mends { "Here it is.\n```parts\nmotor e22 e23\n```\n```cpp\n$SOS\n```" } else { "Here it is." }
+            t.talk.start(stubborn(dir, first, mends, "```parts\n$LAMP```\n```cpp\n$SOS\n```")?)?
+            t.does(.Type { text: "A light, please" })
+            t.does(.Ask)
+            t.hears_of("Here it is.")
+            let end = std.sys.Clock.now() + 5u64 * SECOND
+            while mends && t.talk.repairs == 0u64 && std.sys.Clock.now() < end { t.does(.Tick) }
+            assert t.w.b.ui.answering && (t.talk.repairs == 1u64) == mends
+            t.does(if way == 0u64 { .OpenProject { index: 0 } } else if way == 1u64 { .CloseProject } else { .NextProject })
+            assert !t.w.b.ui.answering
+            let (circuit_then, code_then, runs_then) = (t.has(), t.w.b.ui.code.value.clone(), t.w.b.ui.running.clone())
+            assert circuit_then == (if way == 1u64 { "buzzer e22 e25\n" } else { "" }) && code_then != SOS && runs_then != SOS
+            std.sys.Fs.write(dir.join("gate")?, std.bytes.of_str(""))?
+            t.hears_all()
+            assert t.has() == circuit_then && t.w.b.ui.code.value == code_then && t.w.b.ui.running == runs_then
+            // What was said stays, and the desk that was left is as it was.
+            assert words(t.w.b.ui.talk[1]) == "Here it is."
+            if way != 1u64 { t.does(.CloseProject); assert t.has() == "buzzer e22 e25\n" && t.w.b.ui.code.value == sketch.EXAMPLE }
+            if way != 0u64 { t.does(.OpenProject { index: 0 }); assert t.has() == "" && t.w.b.ui.code.value != SOS }
+        } }
+    }
+}
+
+/// What the window says in the box below the last answer: its title, and how it is doing.
+priv fn box_words(s: view.State) -> (str, str) {
+    let w = ui.Scene.open<view.Msg>(256, 1120.0, 700.0)
+    w.prefer(.Instant)
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { s, mut v => view.draw(s, mut v) })
+    let box = ui.key("window").child("side").child("talk").child("messages").index(s.talk.len() - 1u64).child("answer").child("made").child("words")
+    (w.a11y.speak(box.child("title")), w.a11y.speak(box.child("about")))
+}
+
+test "a circuit that can't be plugged in is called a circuit, and a program stays a program" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let motor = "```parts\nmotor e22 e23\n```"
+        for (first, second, title, about) in [
+            ("Here.\n$motor", "Here.\n$motor", "New circuit", "can't be plugged in")
+            ("Here.\n$motor\n```cpp\n$BAD\n```", "Here.\n$motor\n```cpp\n$BAD\n```", "SOS signal", "can't be built")
+        ] {
+            let dir = std.test.TempDir.new()?
+            defer std.test.TempDir.close_quiet(move dir)
+            let t = table("buzzer e22 e25\n")
+            defer t.talk.close()
+            t.w.b.ui.tab = .Chat
+            t.talk.start(stubborn(dir, first, true, second)?)?
+            t.does(.Type { text: "Add a motor" })
+            t.does(.Ask)
+            t.hears_of("Here.")
+            let end = std.sys.Clock.now() + 5u64 * SECOND
+            while t.talk.repairs == 0u64 && std.sys.Clock.now() < end { t.does(.Tick) }
+            let (called, doing) = box_words(t.w.b.ui)
+            assert called.contains(title) && doing.contains("Putting a mistake right")
+            std.sys.Fs.write(dir.join("gate")?, std.bytes.of_str(""))?
+            t.hears_all()
+            let (called, doing) = box_words(t.w.b.ui)
+            assert t.has() == "buzzer e22 e25\n" && called.contains(title) && doing.contains(about)
+        }
+    }
+}
+
+test "a circuit that was stopped halfway is called a circuit too" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let t = table("")
+        defer t.talk.close()
+        t.w.b.ui.tab = .Chat
+        t.talk.start(stubborn(dir, "Here.\n```parts\nlight red", false, "")?)?
+        t.does(.Type { text: "Add a light" })
+        t.does(.Ask)
+        t.hears_of("Here.")
+        t.does(.Hush)
+        let (called, doing) = box_words(t.w.b.ui)
+        assert called.contains("New circuit") && doing.contains("Stopped before it was done")
     }
 }

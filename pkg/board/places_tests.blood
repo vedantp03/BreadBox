@@ -5,21 +5,28 @@ priv const W: f32 = 760.0
 priv const H: f32 = 680.0
 
 test "every place can be seen from the view that is meant to show it" {
-    let all = places()
+    for text in [circuit.BLINK, "knob c20 c24\nbutton e26 f28\nwire red 3v3 a24\nwire yellow pin3 a22", "buzzer h20 h23\nsensor d26 d27\nlight white b21 b20\nresistor 1000 j25 j30"] {
+        // Wires lie over pins and holes, so only the parts themselves are always in sight.
+        assert seen_from_its_view([p.clone() for p in places(built(text)) if text == circuit.BLINK || p.part is .Some(_)]) == ""
+    }
+}
+
+/// The places that can't be, and what is there instead.
+priv fn seen_from_its_view(all: Vec<Place>) -> str {
     let wrong = std.bytes.Bytes.new()
     for i in 0..all.len() {
         let c = all[i].view()
-        let .Some((x, y, _)) = c.shows(W, H, all[i].at) else { assert false; return }
+        let .Some((x, y, _)) = c.shows(W, H, all[i].at) else { wrong.push_str("${all[i].id} is out of sight; "); continue }
         // Clear of the bars above and below, and of the edges.
-        assert x > W * 0.1 && x < W * 0.9 && y > H * 0.15 && y < H * 0.85
+        if x < W * 0.1 || x > W * 0.9 || y < H * 0.15 || y > H * 0.85 { wrong.push_str("${all[i].id} is at $x $y; ") }
         let .Some((found, _)) = place_under(all, c, W, H, x, y) else { wrong.push_str("${all[i].id} -> none; "); continue }
         if found != i { wrong.push_str("${all[i].id} -> ${all[found].id} at $x $y; ") }
     }
-    assert std.text.from_utf8_lossy(wrong.view_of()) == ""
+    std.text.from_utf8_lossy(wrong.view_of())
 }
 
 test "no two places have the same name to point with" {
-    let all = places()
+    let all = places(built(ALL_PARTS))
     for i in 0..all.len() {
         assert place_named(all, all[i].id) == .Some(i)
         for byte in std.bytes.of_str(all[i].id) { assert (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') || byte == '-' }
@@ -28,23 +35,82 @@ test "no two places have the same name to point with" {
     assert place_named(all, "sofa") is .None
 }
 
-test "the wired pins are where the wires start" {
-    let all = places()
-    let w = wiring()
-    for (id, hole) in [("pin-4", w.signal.0), ("pin-gnd", w.to_rail.0)] {
-        let .Some(i) = place_named(all, id) else { assert false; return }
-        // The wire is one hole in front of the pin, on the same strip.
-        assert solid.x_of(all[i].at) == hole.middle().0
-    }
+priv fn about(all: Vec<Place>, id: str) -> str { if place_named(all, id) is .Some(i) { all[i].about.clone() } else { "" } }
+
+test "places say what they are connected to" {
+    let all = places(built(circuit.BLINK))
+    assert about(all, "wire-3") == "It joins pin 4 to the resistor. The color makes no difference to the current."
+    assert about(all, "wire-4") == "It joins the GND pin to the blue line at the front. Black is the usual color for ground."
+    assert about(all, "wire-5") == "It joins the blue line at the front to the red light's shorter leg. Black is the usual color for ground."
+    assert about(all, "pin-4").ends_with("Here it is connected to the yellow wire.")
+    assert about(all, "holes-a26").contains("the red light's longer leg and the resistor are connected")
+    assert about(all, "blue-line").contains("joined to ground") && about(all, "red-line").contains("meant for power")
+    let loose = places(built("wire red 3v3 front+20\nwire red a20 a25"))
+    assert about(loose, "red-line").contains("3.3 volts") && about(loose, "wire-2").starts_with("Nothing else is plugged in")
 }
 
 test "nothing is under the pointer beside the breadboard" {
-    let all = places()
+    let all = places(built(circuit.BLINK))
     assert place_under(all, first_view(), W, H, 4.0, 4.0) is .None
     assert place_under(all, first_view(), W, H, W - 4.0, H - 4.0) is .None
+    assert hole_seen(first_view(), 4.0, 4.0) is .None
 }
 
-test "every step of the walk is a place" {
-    let all = places()
-    for id in WALK { assert place_named(all, id) is .Some(_) }
+/// The hole that the window finds under a point: first the spot on the breadboard, and then the hole nearest to it.
+priv fn hole_seen(c: solid.Camera, x: f32, y: f32) -> Option<circuit.Hole> { if spot_under(c, W, H, x, y) is .Some((sx, sy)) { circuit.hole_near(sx, sy) } else { .None } }
+
+test "every hole is found where it is seen" {
+    for c in [first_view(), building_view()] {
+        for strip in 0..circuit.STRIPS {
+            for h in circuit.holes_of(strip) {
+                let .Some((x, y, _)) = c.shows(W, H, hole_at(h)) else { assert false; return }
+                assert hole_seen(c, x, y) == .Some(h)
+            }
+        }
+    }
+}
+
+test "the view for building shows all the free holes" {
+    for strip in 0..circuit.STRIPS {
+        for h in circuit.holes_of(strip) {
+            if h.col < 6u64 { continue }
+            for (w, h1) in [(539.0f32, 560.0f32), (739.0f32, 700.0f32), (1500.0f32, 900.0f32)] {
+                let .Some((x, y, _)) = building_view().shows(w, h1, hole_at(h)) else { assert false; return }
+                assert x > 8.0 && x < w - 8.0 && y > 64.0 && y < h1 - 130.0
+            }
+        }
+    }
+}
+
+test "the walk follows the current and ends where it began" {
+    let l = built(circuit.BLINK)
+    assert walk(l) == ["board", "chip", "pin-4", "wire-3", "resistor-2", "light-1", "wire-5", "pin-gnd-4"]
+    for text in [circuit.BLINK, ALL_PARTS, "", "button e20 f22\nwire yellow pin5 a20\nwire black gnd a22", "light red e26 e27"] {
+        let l = built(text)
+        let all = places(l)
+        for id in walk(l) { assert place_named(all, id) is .Some(_) }
+    }
+    // A light that leads nowhere has no walk of its own.
+    assert walk(built("light red e26 e27")) == ["board", "chip", "breadboard"]
+}
+
+test "a part that is moved keeps its light, and one that is new has none yet" {
+    provide { std.tasks.PoolTasks } {
+        let l = built("light red e19 e20\nlight blue e24 e25")
+        let s = scene(0x15161A)
+        put_parts(mut s, l, .None)
+        assert s.lamps.len() == 2u64 && solid.x_of(s.lamps[0].at) < solid.x_of(s.lamps[1].at)
+        let moved = circuit.Part { from: circuit.Hole { row: circuit.ROW_E, col: 27 }, to: circuit.Hole { row: circuit.ROW_E, col: 28 }, ..l.parts[0] }
+        put_parts(mut s, l, .Some(Ghost { part: moved, fits: true }))
+        assert s.lamps.len() == 2u64 && solid.x_of(s.lamps[0].at) > solid.x_of(s.lamps[1].at) && solid.z_of(s.lamps[1].color) > 0.9
+        put_parts(mut s, l, .Some(Ghost { part: circuit.Part { id: 0, ..moved }, fits: false }))
+        assert s.lamps.len() == 2u64
+    }
+}
+
+test "a resistor's rings say its value" {
+    // From the usual table of colours: orange orange brown, red red brown, brown black red, brown black orange.
+    let (black, brown, red, orange) = (RINGS[0], RINGS[1], RINGS[2], RINGS[3])
+    assert rings(330) == [orange, orange, brown] && rings(220) == [red, red, brown]
+    assert rings(1_000) == [brown, black, red] && rings(10_000) == [brown, black, orange]
 }

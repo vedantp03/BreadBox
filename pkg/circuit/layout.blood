@@ -1,0 +1,183 @@
+/// Everything that is plugged in, and the rules for adding to it.
+namespace circuit
+
+/// More lights than this aren't drawn.
+pub const MOST_LIGHTS: u64 = 8
+pub const MOST_PARTS: u64 = 100
+
+@derive(Eq)
+pub struct Layout {
+    pub parts: Vec<Part> = []
+    /// Whether the board's own BOOT button is held down.
+    pub boot: bool = false
+    next: u64 = 1
+}
+
+/// Why a part can't go somewhere, in words.
+pub struct Refused { pub why: str }
+
+/// The circuit that BreadBox begins with.
+pub const BLINK: str = "light red e26 e27\nresistor 330 c21 c26\nwire yellow a7 a21\nwire black a6 front-5\nwire black front-28 a27\n"
+
+pub fn Layout.find(l: Layout, id: u64) -> Option<u64> {
+    for i in 0..l.parts.len() { if l.parts[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Where the lights are among the parts, in the order of their lamps.
+pub fn Layout.lights(l: Layout) -> Vec<u64> { [i for i in 0..l.parts.len() if l.parts[i].kind.is_light()] }
+
+/// Why nothing can be plugged into a hole, or `.None` if something can. The part `except` doesn't count.
+pub fn Layout.hole_taken(l: Layout, h: Hole, except: u64) -> Option<str> {
+    if h.is_under_board() { return .Some("The ESP32-C3 board covers that hole.") }
+    for p in l.parts {
+        if p.id == except { continue }
+        if p.legs().contains(h) { return .Some("There is something in that hole already.") }
+        for b in bodies(p.kind, p.from, p.to) { if b.covers(h) { return .Some("The ${std.text.ascii_lower_str(p.kind.name())} covers that hole.") } }
+    }
+    .None
+}
+
+/// Whether nothing is in a hole, or over it.
+pub fn Layout.is_free(l: Layout, h: Hole) -> bool { h.exists() && l.hole_taken(h, 0u64) is .None }
+
+/// Why a part can't go there, or `.None` if it can. `except` is the part that is being moved, or 0 for a new one.
+pub fn Layout.refusal(l: Layout, kind: Kind, from: Hole, to: Hole, except: u64) -> Option<str> {
+    if kind.misfit(from, to) is .Some(why) { return .Some(why) }
+    let new = Part { id: 0, kind, from, to }
+    for h in new.legs() { if l.hole_taken(h, except) is .Some(why) { return .Some(why) } }
+    let mine = bodies(kind, from, to)
+    for b in mine {
+        for other in BOARD_BODIES { if b.meets(other) { return .Some("There isn't enough room beside the ESP32-C3 board.") } }
+        for p in l.parts {
+            if p.id == except { continue }
+            for other in bodies(p.kind, p.from, p.to) { if b.meets(other) { return .Some("There isn't enough room beside the ${std.text.ascii_lower_str(p.kind.name())}.") } }
+            for h in p.legs() { if b.covers(h) { return .Some("That would cover a leg of the ${std.text.ascii_lower_str(p.kind.name())}.") } }
+        }
+    }
+    if except != 0u64 { return .None }
+    if l.parts.len() >= MOST_PARTS { return .Some("The breadboard is full.") }
+    if kind.is_light() && l.lights().len() >= MOST_LIGHTS { return .Some("$MOST_LIGHTS lights are the most that work at once.") }
+    .None
+}
+
+/// Plugs in a part, and gives back its number.
+pub fn Layout.add(mut l: Layout, kind: Kind, from: Hole, to: Hole) -> u64 fails { Refused } {
+    if l.refusal(kind, from, to, 0u64) is .Some(why) { fail Refused { why } }
+    let id = l.next
+    l.next += 1u64
+    l.parts.push(Part { id, kind, from, to, set: if kind is .Button { 0.0 } else { 0.5 } })
+    id
+}
+
+/// Puts a part that is there already in other holes.
+pub fn Layout.move_to(mut l: Layout, id: u64, from: Hole, to: Hole) fails { Refused } {
+    let .Some(i) = l.find(id) else { fail Refused { why: "That part isn't there any more." } }
+    if l.refusal(l.parts[i].kind, from, to, id) is .Some(why) { fail Refused { why } }
+    l.parts[i].from = from
+    l.parts[i].to = to
+}
+
+/// The color that a wire has by custom: black if it leads to ground, and red for the board's 3.3 or 5 volts. Any
+/// other one takes turns with its neighbors.
+pub fn Layout.wire_color(l: Layout, from: Hole, to: Hole) -> Color {
+    let reached = l.reached()
+    for h in [from, to] { if reached[h.strip()].ground { return .Black } }
+    for h in [from, to] { if reached[h.strip()].volts3 || reached[h.strip()].volts5 { return .Red } }
+    let others: [Color; 4] = [.Yellow, .Green, .Blue, .Orange]
+    let used: u64 = 0
+    for p in l.parts { if p.kind is .Wire { color } { for c in others { if c == color { used += 1u64 } } } }
+    others[used % others.len()]
+}
+
+/// Another color, or another number of ohms.
+pub fn Layout.change(mut l: Layout, id: u64, kind: Kind) { if l.find(id) is .Some(i) { l.parts[i].kind = kind } }
+
+pub fn Layout.remove(mut l: Layout, id: u64) { l.parts.retain({ p => p.id != id }) }
+
+/// What a hand does to a part. False if that changes nothing.
+pub fn Layout.set(mut l: Layout, id: u64, to: f32) -> bool {
+    let .Some(i) = l.find(id) else { return false }
+    let value = std.f32.min(std.f32.max(to, 0.0), 1.0)
+    if l.parts[i].set == value { return false }
+    l.parts[i].set = value
+    true
+}
+
+// As text: one part on each line, such as "light red e26 e27". It is what is kept on disk, what a project is written
+// in, and what Claude reads and writes.
+
+priv fn part_line(p: Part) -> str {
+    let more = match p.kind {
+        .Light { color } => " ${color.name()}"
+        .Resistor { ohms } => " $ohms"
+        .Wire { color } => " ${color.name()}"
+        .Button | .Knob | .Sensor | .Buzzer => ""
+    }
+    "${p.kind.word()}$more ${std.text.ascii_lower_str(p.from.name())} ${std.text.ascii_lower_str(p.to.name())}"
+}
+
+pub fn Layout.text(l: Layout) -> str {
+    let out = std.bytes.Bytes.new()
+    for p in l.parts { out.push_str("${part_line(p)}\n") }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// A line that can't be followed, and why.
+@derive(Eq, Show)
+pub struct Misread { pub line: u64, pub why: str }
+
+/// Builds what a text says. Besides a hole, an end can be a pin of the board, such as "pin4", "gnd" or "3v3". That is
+/// the free hole beside it.
+pub fn read_layout(text: str) -> Layout fails { Misread } {
+    let l = Layout {}
+    let line: u64 = 0
+    for raw in std.text.lines(text) {
+        line += 1u64
+        let words = std.text.split_whitespace(std.text.ascii_lower_str(raw))
+        if words.is_empty() || words[0].starts_with("#") || words[0].starts_with("//") { continue }
+        let (kind, used) = read_kind(words, line)?
+        if words.len() != used + 2u64 { fail Misread { line, why: "A ${kind.word()} needs the two holes its ends are in, such as e20 and e21." } }
+        let from = l.read_end(words[used], line)?
+        let to = l.read_end(words[used + 1u64], line)?
+        let _ = l.add(kind, from, to) catch { Refused { why } => fail Misread { line, why } }
+    }
+    l
+}
+
+priv fn read_kind(words: Vec<str>, line: u64) -> (Kind, u64) fails { Misread } {
+    let second = if words.len() > 1u64 { words[1].clone() } else { "" }
+    match words[0] {
+        "button" => (.Button, 1u64)
+        "knob" => (.Knob, 1u64)
+        "sensor" => (.Sensor, 1u64)
+        "buzzer" => (.Buzzer, 1u64)
+        "light" => {
+            let .Some(color) = color_named(second, LIGHT_COLORS) else { fail Misread { line, why: "A light is red, yellow, green, blue or white." } }
+            (.Light { color }, 2u64)
+        }
+        "wire" => {
+            let .Some(color) = color_named(second, WIRE_COLORS) else { fail Misread { line, why: "A wire is yellow, black, red, green, blue, orange or white." } }
+            (.Wire { color }, 2u64)
+        }
+        "resistor" => {
+            let ohms = std.num.parse_u64(second) ?? 0u64
+            let known = for r in RESISTORS { if r.to_u64() == ohms { break true } } else { false }
+            if !known { fail Misread { line, why: "A resistor has 220, 330, 1000 or 10000 ohms." } }
+            (.Resistor { ohms: ohms.to_u32() }, 2u64)
+        }
+        _ => fail Misread { line, why: "There is no part called ${words[0]}." }
+    }
+}
+
+priv fn Layout.read_end(l: Layout, word: str, line: u64) -> Hole fails { Misread } {
+    if hole_named(word) is .Some(h) { return h }
+    let label = match word { "gnd" => "GND", "3v3" => "3V3", "5v" => "5V", _ => if word.starts_with("pin") { word[3..].clone() } else { "" } }
+    let known = false
+    for (_, front, i) in board_pins() {
+        if label.is_empty() || (if front { FRONT_PINS[i] } else { BACK_PINS[i] }) != label { continue }
+        known = true
+        if l.is_free(beside_pin(front, i)) { return beside_pin(front, i) }
+    }
+    fail Misread { line, why: if known { "Nothing more fits beside ${word}. Use one of the long rails to join several wires." } else { "There is no hole called $word." } }
+}

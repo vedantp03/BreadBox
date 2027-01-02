@@ -1,0 +1,57 @@
+/// Lets programs play notes, and looks at what would come out of the speaker.
+namespace app
+
+/// What a buzzer on pin 5 sounds like for a second, in steps as long as a frame.
+priv fn played(code: str) -> Vec<f32> {
+    let b = Bench { layout: circuit.read_layout("buzzer e22 e25\nwire yellow pin5 a22\nwire black gnd a25\n") catch { circuit.Misread { .. } => circuit.Layout {} } }
+    rewire(mut b)
+    b.ui.code = view.Draft.of(code)
+    if !app.build(mut b, 0) { return [] }
+    let all: Vec<f32> = []
+    for i in 1..65u64 {
+        advance(mut b, i * 15_625_000u64)
+        for x in b.ear.take() { all.push(x) }
+    }
+    all
+}
+
+/// How often the voltage goes up past the middle.
+priv fn ups(samples: Vec<f32>) -> u64 {
+    let count: u64 = 0
+    for i in 1..samples.len() { if samples[i - 1u64] < 1.65 && samples[i] >= 1.65 { count += 1u64 } }
+    count
+}
+
+test "a second of a note is a second of sound, with every swing of it" {
+    for (hertz, least, most) in [(262u64, 255u64, 263u64), (440u64, 432u64, 441u64), (2_000u64, 1_975u64, 2_001u64)] {
+        let heard = played("void setup() { tone(5, $hertz); }\nvoid loop() { }")
+        assert heard.len() >= 47_990u64 && heard.len() <= 48_010u64
+        assert ups(heard) >= least && ups(heard) <= most
+    }
+}
+
+test "a program that plays nothing is quiet, and what was taken doesn't come again" {
+    assert played("void setup() { }\nvoid loop() { }").all { x => x == 0.0f32 }
+    let e = Ear {}
+    e.hear(3.3, 480_000)
+    assert e.take().len() == 48u64 && e.take().is_empty()
+}
+
+test "the sound can be switched off while there is a buzzer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("buzzer e22 e25\n")
+        defer t.talk.close()
+        assert t.w.b.ui.has_buzzer && !t.w.b.ui.muted
+        t.does(.Mute)
+        assert t.w.b.ui.muted
+        // It stays off for the next program.
+        t.does(.Restart)
+        assert t.w.b.ui.muted
+        t.does(.Mute)
+        assert !t.w.b.ui.muted
+        // Without a buzzer there is nothing to switch off.
+        t.w.b.layout.remove(t.w.b.layout.parts[0].id)
+        t.w.replugged()
+        assert !t.w.b.ui.has_buzzer
+    }
+}

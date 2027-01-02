@@ -1,40 +1,10 @@
-/// Follows the electricity, and looks for light where there should be none.
+/// Looks for light where there should be none, and for parts that get in each other's way.
 namespace board
 
-/// The strip of metal under a hole. Five holes in a column share one, and so does a whole rail.
-priv fn strip(h: Hole) -> u64 {
-    if h.row < 2u64 || h.row > 11u64 { 1000u64 + h.row } else { h.col * 2u64 + (if h.row > 6u64 { 1u64 } else { 0u64 }) }
-}
+priv fn built(text: str) -> circuit.Layout { circuit.read_layout(text) catch { circuit.Misread { .. } => { assert false; circuit.Layout {} } } }
 
-priv fn pin_hole(front: bool, i: u64) -> Hole { Hole { row: if front { ROW_B } else { ROW_I }, col: FIRST_PIN - i } }
-
-test "the light is wired from pin 4, through the resistor, to ground" {
-    let w = wiring()
-    assert FRONT_PINS[LIGHT_PIN] == "4" && FRONT_PINS[GROUND_PIN] == "GND"
-    // Each step has to begin on the strip where the one before ended.
-    let path = [(pin_hole(true, LIGHT_PIN), pin_hole(true, LIGHT_PIN)), w.signal, w.resistor, w.light, (w.from_rail.1, w.from_rail.0), (w.to_rail.1, w.to_rail.0), (pin_hole(true, GROUND_PIN), pin_hole(true, GROUND_PIN))]
-    for i in 1..7u64 { assert strip(path[i - 1u64].1) == strip(path[i].0) }
-    // No part is bridged by a strip, which would leave the current a way around it.
-    for i in 1..6u64 { assert strip(path[i].0) != strip(path[i].1) }
-}
-
-test "every leg has a real hole of its own" {
-    let w = wiring()
-    let used: Vec<Hole> = []
-    for i in 0..15u64 { used.push(pin_hole(true, i)); used.push(pin_hole(false, i)) }
-    for ends in [w.signal, w.resistor, w.light, w.to_rail, w.from_rail] { used.push(ends.0); used.push(ends.1) }
-    for i in 0..used.len() {
-        assert used[i].col < COLUMNS && has_hole(used[i].row, used[i].col)
-        for j in 0..i { assert used[i] != used[j] }
-    }
-}
-
-test "no two pins of the board share a strip" {
-    for i in 0..15u64 {
-        assert strip(pin_hole(true, i)) != strip(pin_hole(false, i))
-        for j in 0..i { assert strip(pin_hole(true, i)) != strip(pin_hole(true, j)) }
-    }
-}
+/// One of everything, in both halves of the breadboard.
+priv const ALL_PARTS: str = "light red e19 e20\nlight blue j20 j19\nresistor 10000 b21 b26\nresistor 220 d28 g28\nbutton e24 f26\nknob j23 j27\nsensor a29 a30\nwire yellow pin4 back+28\nwire orange a19 front-1\n"
 
 test "the breadboard lets no light through" {
     provide { std.tasks.PoolTasks } {
@@ -76,7 +46,7 @@ test "no side of the USB socket is missing" {
 }
 
 /// How many steps of a twentieth of a millimetre a pin is from the left edge of what is printed.
-priv fn pin_step(i: u64) -> u64 { ((column(FIRST_PIN - i) - board_x() + 22.0) * 20.0).round().to_u64() }
+priv fn pin_step(i: u64) -> u64 { ((circuit.column_x(circuit.FIRST_PIN - i) - board_x() + 22.0) * 20.0).round().to_u64() }
 
 /// Follows what is printed from pin `i`. Says how near the middle of the board it leads, and how many pins it touches.
 /// `side` is 1 for the pins at the back, and -1 for those at the front.
@@ -120,9 +90,9 @@ test "no part covers a pin's name, and no hole is under one" {
     dev_board(mut m)
     let p = board_printing(board_x())
     for i in 0..15u64 {
-        for (name, y) in [(FRONT_PINS[i], ROWS[ROW_B] + 2.05), (BACK_PINS[i], ROWS[ROW_I] - 2.05)] {
+        for (name, y) in [(circuit.FRONT_PINS[i], circuit.ROW_Y[circuit.ROW_B] + 2.05), (circuit.BACK_PINS[i], circuit.ROW_Y[circuit.ROW_I] - 2.05)] {
             // Letters are 4 wide, 6 tall and 2 apart, and their strokes reach a little further.
-            let (x, size) = (column(FIRST_PIN - i), label_size(name))
+            let (x, size) = (circuit.column_x(circuit.FIRST_PIN - i), label_size(name))
             let (wide, high) = ((name.len().to_f32() * 6.0 - 2.0) * size / 12.0 + 0.08, size / 2.0 + 0.08)
             for t in m.tris {
                 let (a, b, c) = (m.corners[t.a.to_u64()].at, m.corners[t.b.to_u64()].at, m.corners[t.c.to_u64()].at)
@@ -143,8 +113,10 @@ test "no part covers a pin's name, and no hole is under one" {
 test "the eye never gets in among the parts, however it turns" {
     provide { std.tasks.PoolTasks } {
         let s = scene(0x15161A)
+        put_parts(mut s, built(ALL_PARTS), .None)
         let top: f32 = 0.0
         for c in s.mesh.corners {
+            // A light in the last row leans a little over the edge.
             assert std.f32.abs(solid.x_of(c.at)) < HALF_LONG + 0.01 && std.f32.abs(solid.y_of(c.at)) < HALF_DEEP + 0.01
             top = std.f32.max(top, solid.z_of(c.at))
         }
@@ -176,7 +148,7 @@ test "the eye never gets in among the parts, however it turns" {
 
 test "the parts change neither the first view nor a low one from the side" {
     assert solid.Orbit.new(first_view(), parts_block()).shown().pitch == first_view().pitch
-    let (x, y) = wiring().light.0.middle()
+    let (x, y) = circuit.Hole { row: circuit.ROW_E, col: 25 }.middle()
     let low = solid.Camera { target: solid.v3(x, y, 7.0), yaw: 0.0, pitch: 0.14, distance: 42.0 }
     assert solid.Orbit.new(low, parts_block()).shown().pitch == 0.14
 }
@@ -190,4 +162,35 @@ test "the first view shows the whole breadboard" {
             assert solid.y_of(p) > h * 0.12 && solid.y_of(p) < h * 0.9
         }
     }
+}
+
+/// The distance between the middles of two wires where they are nearest, measured on lines between their points.
+priv fn nearest(a: Vec<simd<f32, 4>>, b: Vec<simd<f32, 4>>) -> f32 {
+    let least: f32 = 1000.0
+    for i in 1..a.len() { for j in 1..b.len() { for s in 0..4u64 { for t in 0..4u64 {
+        let (u, w) = (solid.all(s.to_f32() / 4.0), solid.all(t.to_f32() / 4.0))
+        let gap = a[i - 1u64] + (a[i] - a[i - 1u64]) * u - b[j - 1u64] - (b[j] - b[j - 1u64]) * w
+        least = std.f32.min(least, solid.dot(gap, gap))
+    } } } }
+    std.f32.sqrt(least)
+}
+
+test "wires pass over each other, and not through each other" {
+    for text in [
+        // From pin 4 and from ground to a light, which cross on the way.
+        "wire yellow pin4 a21\nwire black a17 a27"
+        // Three lights with one ground, and a knob among them.
+        "wire black j17 back-17\nwire black back-21 j21\nwire black back-25 j25\nwire black back-29 j29\nwire red pin4 a20\nwire yellow pin5 a24\nwire green pin6 a28\nwire white pin3 j23"
+        // A light, and a sensor at pin 3 with its partner.
+        "wire yellow pin4 a21\nwire black gnd a27\nwire red 3v3 j20\nwire green pin3 j21\nwire black j17 j26"
+        "wire red a19 a29\nwire blue b19 b29\nwire green a20 b28\nwire white c19 a30"
+    ] {
+        let ways = wire_ways(built(text), .None)
+        assert ways.len() == built(text).parts.len()
+        for i in 0..ways.len() { for k in 0..i { assert nearest(ways[i].path, ways[k].path) >= 1.5 } }
+    }
+    // A wire on its own isn't bent any further than it has to be.
+    let alone = built("wire yellow pin4 a21")
+    let (bent, straight) = (wire_ways(alone, .None)[0].path.clone(), wire_path(alone.parts[0], TOP))
+    for i in 0..straight.len() { assert solid.dot(bent[i] - straight[i], bent[i] - straight[i]) == 0.0 }
 }

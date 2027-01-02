@@ -1,0 +1,86 @@
+/// Where the wires go. Each one that would go through another is bent until it passes over it or around it, as it
+/// would on a real breadboard.
+namespace board
+
+priv const WIRE: f32 = 0.75
+/// How far apart the middles of two wires are at least. Their points are up to a millimetre from each other, so it is
+/// a little more than the wires are thick.
+priv const WIRES_APART: f32 = 2.0
+/// What to try, in this order, in millimetres: how much further up, and how much further to the front.
+priv const HIGHER: [f32; 5] = [0.0, 3.0, 6.0, 9.0, 12.0]
+priv const ASIDE: [f32; 5] = [0.0, 3.0, -3.0, 6.0, -6.0]
+
+struct Way { id: u64, path: Vec<simd<f32, 4>> }
+
+/// The ways of all the wires in `l`, and of the one in the hand.
+fn wire_ways(l: circuit.Layout, ghost: Option<Ghost>) -> Vec<Way> {
+    let all: Vec<Way> = []
+    for p in l.parts {
+        let shown = Ghost { part: p, fits: true }
+        if ghost is .Some(g) && g.part.id == p.id { shown = g }
+        if p.kind.is_wire() { add_way(mut all, shown) }
+    }
+    if ghost is .Some(g) && g.part.kind.is_wire() && l.find(g.part.id) is .None { add_way(mut all, g) }
+    all
+}
+
+fn way_of(all: Vec<Way>, id: u64) -> Option<Vec<simd<f32, 4>>> {
+    for w in all { if w.id == id { return .Some(w.path.clone()) } }
+    .None
+}
+
+priv fn add_way(mut all: Vec<Way>, g: Ghost) {
+    // One that can't stay where it is hovers over everything.
+    if !g.fits { all.push(Way { id: g.part.id, path: wire_path(g.part, TOP + HOVER) }); return }
+    let best = wire_path(g.part, TOP)
+    let most = room_around(best, all)
+    for front in ASIDE { for up in HIGHER {
+        if most >= WIRES_APART { break }
+        let path = wire_path(g.part, TOP, up, front)
+        let room = room_around(path, all)
+        if room > most { best = path; most = room }
+    } }
+    all.push(Way { id: g.part.id, path: best })
+}
+
+/// How near the nearest of the other wires comes. Anything from `WIRES_APART` on is as good as far away.
+priv fn room_around(path: Vec<simd<f32, 4>>, others: Vec<Way>) -> f32 {
+    let least = WIRES_APART * WIRES_APART
+    let (low, high) = span(path)
+    for o in others {
+        let (from, to) = span(o.path)
+        if from > high + WIRES_APART || to < low - WIRES_APART { continue }
+        for a in path { for b in o.path { least = std.f32.min(least, solid.dot(a - b, a - b)) } }
+    }
+    std.f32.sqrt(least)
+}
+
+/// From where to where a wire goes, along the breadboard.
+priv fn span(path: Vec<simd<f32, 4>>) -> (f32, f32) {
+    let (a, b) = (solid.x_of(path[0]), solid.x_of(path[path.len() - 1u64]))
+    (std.f32.min(a, b), std.f32.max(a, b))
+}
+
+/// Where a wire goes: up out of one hole, and down into another. Long ones rise higher and lean to the front.
+fn wire_path(p: circuit.Part, top: f32, up: f32 = 0.0, front: f32 = 0.0) -> Vec<simd<f32, 4>> {
+    let (a, b) = (p.from.middle(), p.to.middle())
+    let long = std.f32.hypot(b.0 - a.0, b.1 - a.1)
+    let part = std.f32.min(std.f32.max((long - 10.0) / 12.0, 0.0), 1.0)
+    let (high, lean) = (std.f32.min(5.0 + long * 0.44, 9.0) + 5.5 * part + up, 1.0 + 7.0 * part + front)
+    let foot = top + 1.2
+    let path: Vec<simd<f32, 4>> = [solid.v3(a.0, a.1, foot)]
+    for q in solid.curve(solid.v3(a.0, a.1, foot + 1.2), solid.v3(a.0, a.1 - lean, top + high), solid.v3(b.0, b.1 - lean, top + high), solid.v3(b.0, b.1, foot + 1.2), 40) { path.push(q) }
+    path.push(solid.v3(b.0, b.1, foot))
+    path
+}
+
+fn wire(mut m: solid.Mesh, pen: Pen, p: circuit.Part, top: f32, color: circuit.Color, path: Vec<simd<f32, 4>>) {
+    let plastic = pen.plain(mut m, if color is .Yellow { 0xF2B51D } else { color.plastic() }, 0.38)
+    let steel = pen.steel(mut m)
+    let foot = top + 1.2
+    let ends = [p.from.middle(), p.to.middle()]
+    for (x, y) in ends { m.turned(solid.Place.at(x, y, top - 2.0), [(0.3, 0.0), (0.3, 3.4)], 10, steel) }
+    m.wire(path, WIRE, 14, plastic)
+    // The ends of the plastic, where the metal comes out.
+    for (x, y) in ends { m.turned(solid.Place.at(x, y, foot), [(0.3, 0.0), (WIRE, 0.0)], 14, plastic, false) }
+}

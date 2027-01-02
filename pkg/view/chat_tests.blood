@@ -21,7 +21,7 @@ priv fn click_on(mut w: ui.Scene<Msg>, mut d: Desk, id: ui.Id) -> bool {
 priv fn person(text: str) -> Said { Said { who: .Person, pieces: [Piece { text: text.clone() }] } }
 
 /// An answer with one link, to place 7.
-priv fn answer() -> Said { Said { who: .Guide, pieces: [Piece { text: "It is held back by " }, Piece { text: "the resistor", place: .Some(7) }, Piece { text: "." }] } }
+priv fn answer() -> Said { Said { who: .Guide, pieces: [Piece { text: "It is held back by " }, Piece { text: "the resistor", place: "resistor-7" }, Piece { text: "." }] } }
 
 test "a question is typed, and sent with Enter or the button" {
     let d = drawn_desk()
@@ -49,17 +49,19 @@ test "an empty question can't be sent with the button" {
     assert d.sent.is_empty()
 }
 
-test "a beginner can start with the walk or a question, and with only the walk if there is no Claude" {
+test "there are questions to start with, other ones in a project, and none without Claude" {
     let d = drawn_desk()
     let w = open_scene(d)
     let start = side().child("start")
-    assert click_on(mut w, mut d, start.child("walk"))
     assert click_on(mut w, mut d, start.index(1))
-    assert d.sent == [Msg.Walk { step: 0 }, Msg.AskStarter { index: 1 }]
+    assert d.sent == [Msg.AskStarter { index: 1 }]
+    let usual = w.a11y.speak(start.index(0))
+    d.s.learn.open = .Some(Lesson { name: "Blink" })
+    show(mut w, d)
+    assert w.a11y.speak(start.index(0)) != usual && w.a11y.speak(start.index(0)).contains(starters(d.s)[0])
     d.s.has_claude = false
     show(mut w, d)
-    assert w.rect_of(start.index(1)) is .None
-    assert click_on(mut w, mut d, start.child("walk"))
+    assert w.rect_of(start.index(1)) is .None && w.rect_of(start.child("install")) is .Some(_)
 }
 
 test "a link in an answer shows its place" {
@@ -68,7 +70,7 @@ test "a link in an answer shows its place" {
     let w = open_scene(d)
     let line = side().child("talk").child("messages").index(1).child("answer").index(0)
     assert click_on(mut w, mut d, line.index(1))
-    assert d.sent == [Msg.Show { place: 7 }]
+    assert d.sent == [Msg.Show { place: "resistor-7" }]
     // The words around it aren't links.
     assert w.rect_of(line.index(0)) is .None && w.rect_of(line.index(2)) is .None
 }
@@ -118,16 +120,16 @@ test "the card on the workbench leads through the walk, and closes" {
     assert d.sent == [Msg.Walk { step: 2 }, Msg.Walk { step: 0 }, Msg.Close, Msg.Close]
     // Beside the card, the workbench is still there to be turned.
     tell(mut w, mut d, .Down { x: 80.0, y: 420.0 })
-    assert d.sent[4] == Msg.Grab
+    assert d.sent[4] == (Msg.Grab { x: 80.0, y: 420.0 })
 }
 
-test "the card stays between the bars, wherever its place is" {
+test "the card stays between the top bar and the dock, wherever its place is" {
     for (x, y) in [(0.0f32, 0.0f32), (559.0f32, 0.0f32), (0.0f32, 560.0f32), (559.0f32, 560.0f32), (280.0f32, 280.0f32), (-500.0f32, 900.0f32)] {
         let d = drawn_desk()
         d.s.marker = .Some(Marker { name: "Breadboard", about: "A board for trying things out without soldering. The holes hold the parts, and metal strips inside join them in fives.", x, y, r: 60.0, step: .Some((0, 8)) })
         let w = open_scene(d)
         let .Some(r) = w.rect_of(ui.key("window").child("stage").child("card_layer").child("place").child("card")) else { assert false; return }
-        assert r.x >= 0.0 && r.x + r.w <= 559.0 && r.y >= BAR_H && r.y + r.h <= 560.0 - BAR_H
+        assert r.x >= 0.0 && r.x + r.w <= 559.0 && r.y >= BAR_H && r.y + r.h <= 560.0 - DOCK_H
     }
 }
 
@@ -182,7 +184,7 @@ test "a new paragraph leaves a gap" {
 }
 
 test "a program that came with an answer can be opened, and run again once another one runs" {
-    let d = Desk { s: State { program: "SOS", run: .Paused, has_claude: true, has_code: true, running: "sos" } }
+    let d = Desk { s: State { program: "SOS", run: .Paused, has_claude: true, has_code: true, running: "sos", tab: .Chat } }
     d.s.talk = [person("SOS please"), Said { who: .Guide, pieces: [Piece { text: "Watch it." }], made: .Some(Made { name: "SOS", code: "sos", stage: .Writing }) }]
     let w = open_scene(d)
     let made = side().child("talk").child("messages").index(1).child("answer").child("made")
@@ -199,7 +201,7 @@ test "a program that came with an answer can be opened, and run again once anoth
 }
 
 test "a program that crashed isn't shown as running, and can be run again" {
-    let d = Desk { s: State { program: "SOS", run: .Running { percent: 100 }, has_claude: true, has_code: true, running: "sos" } }
+    let d = Desk { s: State { program: "SOS", run: .Running { percent: 100 }, has_claude: true, has_code: true, running: "sos", tab: .Chat } }
     d.s.talk = [person("SOS please"), Said { who: .Guide, pieces: [Piece { text: "Watch it." }], made: .Some(Made { name: "SOS", code: "sos", stage: .Ready }) }]
     let w = open_scene(d)
     let made = side().child("talk").child("messages").index(1).child("answer").child("made")

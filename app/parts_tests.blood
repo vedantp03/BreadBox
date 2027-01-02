@@ -1,0 +1,161 @@
+/// Builds the programs people write first for a button, a knob, a sensor and a buzzer, and runs them on a chip with
+/// the parts around it.
+namespace app
+
+/// A chip that runs `code` among `parts`.
+priv fn chip_among(parts: str, code: str) -> c3.Chip fails { c3.BadProgram, sketch.Mistake, circuit.Misread } {
+    let chip = c3.Chip.start(sketch.build(code)?)?
+    chip.hardware.around = circuit.Circuit.of(circuit.read_layout(parts)?)
+    chip
+}
+
+/// The same circuit with a hand on part `id`.
+priv fn with_hand(mut chip: c3.Chip, parts: str, id: u64, set: f32) fails { circuit.Misread } {
+    let l = circuit.read_layout(parts)?
+    let _ = l.set(id, set)
+    chip.hardware.around = circuit.Circuit.of(l)
+}
+
+/// The chip's own ticks in a thousandth of a second.
+priv const TICKS_A_MS: u64 = 480_000
+
+priv fn run_until(mut chip: c3.Chip, ms: u64) { while chip.run(ms * TICKS_A_MS) is .PinChanged { .. } {} }
+
+priv fn printed(mut chip: c3.Chip) -> str { std.text.from_utf8_lossy(chip.hardware.serial.take().view_of()).replace("\r", "") }
+
+test "a button switches a light on for as long as it is held" {
+    let parts = "button e20 f22\nwire yellow pin5 a20\nwire black gnd a22"
+    let chip = chip_among(parts, "void setup() { pinMode(4, OUTPUT); pinMode(5, INPUT_PULLUP); }\nvoid loop() { digitalWrite(4, digitalRead(5) == LOW ? HIGH : LOW); delay(5); }")?
+    for (ms, down) in [(20u64, 0.0f32), (40u64, 1.0f32), (60u64, 0.0f32)] {
+        with_hand(mut chip, parts, 1, down)?
+        run_until(mut chip, ms)
+        assert chip.hardware.pins.is_high(4) == (down == 1.0f32)
+    }
+    assert chip.hardware.not_modelled().is_empty()
+}
+
+test "a button to 3.3 volts works with the chip holding its pin low" {
+    let parts = "button e20 f22\nwire yellow pin5 a20\nwire red 3v3 a22"
+    let chip = chip_among(parts, "void setup() { Serial.begin(115200); pinMode(5, INPUT_PULLDOWN); }\nvoid loop() { Serial.print(digitalRead(5)); delay(10); }")?
+    run_until(mut chip, 25)
+    with_hand(mut chip, parts, 1, 1.0)?
+    run_until(mut chip, 45)
+    assert printed(mut chip) == "00011"
+}
+
+test "analogRead follows a knob, in Arduino's 12 bits or in fewer" {
+    let parts = "knob c20 c24\nwire black gnd a20\nwire yellow pin3 a22\nwire red 3v3 a24"
+    let chip = chip_among(parts, "void setup() { Serial.begin(115200); }\nvoid loop() { Serial.println(analogRead(A3)); Serial.println(analogReadMilliVolts(3)); analogReadResolution(10); Serial.println(analogRead(3)); analogReadResolution(12); delay(10); }")?
+    with_hand(mut chip, parts, 1, 0.25)?
+    run_until(mut chip, 5)
+    // A quarter of 3.3 volts are 825 thousandths. 1370 of them read as 2000.
+    let seen = [std.num.parse_u64(l)? for l in std.text.lines(printed(mut chip).replace("\n\n", "\n")) if !l.is_empty()]
+    assert seen.len() == 3u64
+    for (got, want) in [(seen[0], 1204u64), (seen[1], 825u64), (seen[2], 301u64)] { assert got + 2u64 >= want && got <= want + 2u64 }
+    assert chip.crash is .None && chip.hardware.not_modelled().is_empty()
+}
+
+test "a pin that was measured can be an output again, and a dimmed one can be measured" {
+    let parts = "wire red pin3 3v3"
+    let chip = chip_among(parts, "void setup() { Serial.begin(115200); analogWrite(2, 128); Serial.println(analogRead(2) < 4096); analogWrite(2, 255); delay(3); Serial.println(analogRead(3)); pinMode(2, OUTPUT); digitalWrite(2, HIGH); }\nvoid loop() { }")?
+    run_until(mut chip, 20)
+    assert printed(mut chip) == "1\n4095\n" && chip.hardware.pins.is_high(2)
+}
+
+/// How many times pin 5 goes on between two moments.
+priv fn goes_on(mut chip: c3.Chip, from: u64, until: u64) -> u64 {
+    run_until(mut chip, from)
+    chip.hardware.pins.every_switch = true
+    let count: u64 = 0
+    let high = chip.hardware.pins.is_high(5)
+    while chip.follow(until * TICKS_A_MS) {
+        if chip.hardware.pins.is_high(5) && !high { count += 1u64 }
+        high = chip.hardware.pins.is_high(5)
+    }
+    chip.hardware.pins.every_switch = false
+    count
+}
+
+test "a tone goes on and off as often as its note says, and stops when it is told to" {
+    // The A that orchestras tune to, and the lowest and the highest C of a piano.
+    for note in [440u64, 33u64, 4186u64] {
+        let chip = chip_among("", "void setup() { tone(5, $note); delay(1100); noTone(5); }\nvoid loop() { }")?
+        let want = std.num.max(note, 39u64)
+        let heard = goes_on(mut chip, 50, 1050)
+        // The divider has to be a whole number of 256ths.
+        assert heard + 1u64 + want / 1000u64 >= want && heard <= want + 1u64 + want / 1000u64
+        assert goes_on(mut chip, 1101, 1200) == 0u64 && !chip.hardware.pins.is_high(5)
+    }
+}
+
+test "a tone with an end stops by itself, whatever the program does then" {
+    for rest in ["delay(1000);", "", "yield();"] {
+        let chip = chip_among("", "void setup() { tone(5, 1000, 100); }\nvoid loop() { $rest }")?
+        let first = goes_on(mut chip, 0, 99)
+        assert first >= 97u64 && first <= 100u64
+        assert goes_on(mut chip, 102, 300) == 0u64
+    }
+}
+
+test "tones with an end are played one after the other" {
+    let chip = chip_among("", "void setup() { tone(5, 500, 100); tone(5, 2000, 100); Serial.begin(115200); Serial.print(\"on\"); }\nvoid loop() { }")?
+    let first = goes_on(mut chip, 0, 98)
+    let second = goes_on(mut chip, 102, 198)
+    assert first >= 47u64 && first <= 50u64 && second >= 190u64 && second <= 193u64
+    // The second one plays while the program goes on.
+    assert printed(mut chip) == "on" && goes_on(mut chip, 203, 300) == 0u64
+}
+
+test "a tone that is asked for over and over goes on as if it was asked for once" {
+    let chip = chip_among("", "void setup() { }\nvoid loop() { tone(5, 440); }")?
+    let heard = goes_on(mut chip, 50, 1050)
+    assert heard >= 438u64 && heard <= 442u64
+}
+
+test "another note on the same pin begins at once, and a note can begin again after noTone" {
+    let chip = chip_among("", "void setup() { }\nvoid loop() { unsigned now = millis(); if (now < 100) tone(5, 500); else if (now < 200) tone(5, 2000); else if (now < 300) noTone(5); else tone(5, 1000); }")?
+    for (from, until, least, most) in [(1u64, 99u64, 48u64, 50u64), (101u64, 199u64, 194u64, 198u64), (201u64, 299u64, 0u64, 0u64), (301u64, 399u64, 96u64, 99u64)] {
+        let heard = goes_on(mut chip, from, until)
+        assert heard >= least && heard <= most
+    }
+}
+
+test "a tone with an end that is asked for again lasts its whole time again" {
+    // The second one is asked for in the middle of the first, and waits for its end.
+    let chip = chip_among("", "void setup() { tone(5, 1000, 100); delay(50); tone(5, 1000, 100); }\nvoid loop() { }")?
+    assert goes_on(mut chip, 0, 99) >= 97u64
+    assert goes_on(mut chip, 102, 198) >= 94u64 && goes_on(mut chip, 203, 300) == 0u64
+    // A tone that has no end gets one.
+    let chip = chip_among("", "void setup() { tone(5, 1000); delay(50); tone(5, 1000, 100); }\nvoid loop() { }")?
+    assert goes_on(mut chip, 0, 148) >= 146u64 && goes_on(mut chip, 152, 300) == 0u64
+}
+
+test "a tone and a dimmed light don't get in each other's way" {
+    let chip = chip_among("", "void setup() { analogWrite(6, 64); tone(5, 440); analogWrite(7, 192); }\nvoid loop() { }")?
+    run_until(mut chip, 100)
+    let (low, high) = (0.0f64, 0.0f64)
+    for (part, d) in chip.hardware.shares() { if d.high & 64u32 != 0u32 { low += part }; if d.high & 128u32 != 0u32 { high += part } }
+    assert low == 0.25 && high == 0.75
+    assert goes_on(mut chip, 100, 1100) >= 438u64
+}
+
+test "a pin that only listens does nothing to a light" {
+    let chip = chip_among("light red e26 e27\nresistor 330 c21 c26\nwire yellow pin5 a21\nwire black gnd a27", "void setup() { pinMode(5, INPUT_PULLUP); }\nvoid loop() { }")?
+    run_until(mut chip, 5)
+    let d = chip.hardware.pins.drive()
+    let i = chip.hardware.around.look(d)
+    // 45,000 ohms let through 30 millionths of an ampere: a light that just about glows.
+    assert chip.hardware.around.known[i].amps[0] < 0.00005 && chip.hardware.around.known[i].glow[0] < 0.02f32
+}
+
+test "setting up pin 18 or 19 takes both from the USB port, and no other pin does" {
+    // Espressif's header for the port has the bit that gives it the pins at 14, and its pull-up on pin 19 at 9.
+    for (pin, want) in [(18u64, 0xFFFF_BDFFu32), (19u64, 0xFFFF_BDFFu32), (4u64, 0xFFFF_FFFFu32), (20u64, 0xFFFF_FFFFu32)] {
+        for line in ["pinMode($pin, OUTPUT);", "pinMode($pin, INPUT_PULLUP);", "analogWrite($pin, 128);", "tone($pin, 440);"] {
+            let chip = chip_among("", "void setup() { delay(5); $line }\nvoid loop() { }")?
+            assert chip.hardware.store(0x6004_3018u32, 4u32, 0xFFFF_FFFFu32)
+            run_until(mut chip, 10)
+            assert chip.hardware.load(0x6004_3018u32, 4u32) == .Some(want)
+        }
+    }
+}

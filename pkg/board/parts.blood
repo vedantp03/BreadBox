@@ -1,21 +1,72 @@
-/// The light, its resistor, and the wires between them.
+/// What the parts look like.
 namespace board
 
-/// Half as wide as the light's body.
+/// Half as wide as a light's body.
 priv const BULB: f32 = 3.9
 priv const BULB_LOW: f32 = 14.0
-/// How far above its foot the light's round end starts.
+/// How far above its foot a light's round end starts.
 priv const BULB_ROUND: f32 = 6.4
 
-/// A round light with its longer leg at the left. The lamp is where its light comes from.
-priv fn light(mut m: solid.Mesh, legs: (Hole, Hole)) -> solid.Lamp {
-    let (x0, y) = legs.0.middle()
-    let x = x0 + PITCH / 2.0
-    let glass = m.surface(solid.Surface { color: solid.paint(0xF0503F), rough: 0.12, glass: true, shine: 1.5 })
-    let steel = m.surface(solid.Surface { color: solid.paint(0xC6C8CC), metal: 1.0, rough: 0.3 })
-    let inner = m.surface(solid.Surface { color: solid.paint(0xE4E4E6), metal: 0.1, rough: 0.4, shine: 1.2 })
-    let chip = m.surface(solid.Surface { color: solid.paint(0xF2C14E), rough: 0.5, shine: 14.0 })
-    let base = solid.Place.at(x, y, BULB_LOW)
+/// How high a part hovers while it can't stay where it is.
+const HOVER: f32 = 2.2
+
+/// How a part that doesn't fit differs from one that does.
+@derive(Copy)
+struct Pen { fits: bool }
+
+/// A part that can't stay where it is turns red.
+fn Pen.color(p: Pen, rgb: u32) -> simd<f32, 4> { if p.fits { solid.paint(rgb) } else { solid.paint(rgb) * solid.all(0.25) + solid.paint(0xE5352B) * solid.all(0.75) } }
+
+fn Pen.plain(p: Pen, mut m: solid.Mesh, rgb: u32, rough: f32) -> u32 { m.surface(solid.Surface { color: p.color(rgb), rough }) }
+
+fn Pen.steel(p: Pen, mut m: solid.Mesh) -> u32 { m.surface(solid.Surface { color: p.color(0xC6C8CC), metal: 1.0, rough: 0.3 }) }
+
+/// `ways` are those of all the wires.
+priv fn part(mut m: solid.Mesh, g: Ghost, lamp: Option<u64>, ways: Vec<Way>) {
+    let p = g.part
+    let pen = Pen { fits: g.fits }
+    let z = if g.fits { TOP } else { TOP + HOVER }
+    match p.kind {
+        .Light { color } => light(mut m, pen, p, z, color, lamp)
+        .Resistor { ohms } => resistor(mut m, pen, p, z, ohms)
+        .Button => button(mut m, pen, p, z)
+        .Knob => knob(mut m, pen, p, z)
+        .Sensor => sensor(mut m, pen, p, z)
+        .Buzzer => buzzer(mut m, pen, p, z)
+        .Wire { color } => if way_of(ways, p.id) is .Some(path) { wire(mut m, pen, p, z, color, path) }
+    }
+}
+
+/// Halfway between a part's ends.
+priv fn middle(p: circuit.Part) -> (f32, f32) {
+    let (a, b) = (p.from.middle(), p.to.middle())
+    ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+}
+
+/// What light it gives: nearly one colour for most, and for a white one the blue and the yellow that make it.
+priv fn lamp_of(p: circuit.Part, color: circuit.Color) -> solid.Lamp {
+    let (x, y) = middle(p)
+    let light = match color {
+        .Yellow => solid.v3(0.95, 0.5, 0.012)
+        .Green => solid.v3(0.03, 0.85, 0.075)
+        .Blue => solid.v3(0.018, 0.1, 1.0)
+        .White => solid.v3(0.72, 0.78, 0.86)
+        _ => solid.v3(1.0, 0.022, 0.012)
+    }
+    solid.Lamp { at: solid.v3(x, y, BULB_LOW + BULB_ROUND), color: light, power: 1700.0 }
+}
+
+/// A round light. Inside, the small post stands on its longer leg, and the cup on the other.
+priv fn light(mut m: solid.Mesh, pen: Pen, p: circuit.Part, top: f32, color: circuit.Color, lamp: Option<u64>) {
+    let (x, y) = middle(p)
+    let way = if p.from.col < p.to.col { 1.0f32 } else { -1.0f32 }
+    let low = top - TOP + BULB_LOW
+    let (shines, lit_by) = if lamp is .Some(k) { (1.0f32, k) } else { (0.0f32, 0u64) }
+    let glass = m.surface(solid.Surface { color: pen.color(color.plastic()), rough: 0.12, glass: true, shine: 1.5 * shines, lamp: lit_by })
+    let steel = pen.steel(mut m)
+    let inner = m.surface(solid.Surface { color: pen.color(0xE4E4E6), metal: 0.1, rough: 0.4, shine: 1.2 * shines, lamp: lit_by })
+    let chip = m.surface(solid.Surface { color: pen.color(0xF2C14E), rough: 0.5, shine: 14.0 * shines, lamp: lit_by })
+    let base = solid.Place.at(x, y, low)
     m.turned(base, [(0.0, 0.0), (BULB + 0.7, 0.0), (BULB + 0.7, 1.1), (BULB, 1.1)], 48, glass, false)
     let outline: Vec<(f32, f32)> = [(BULB, 1.1), (BULB, BULB_ROUND)]
     for i in 1..=10u64 {
@@ -23,65 +74,154 @@ priv fn light(mut m: solid.Mesh, legs: (Hole, Hole)) -> solid.Lamp {
         outline.push((BULB * c, BULB_ROUND + BULB * s))
     }
     m.turned(base, outline, 48, glass)
-    let half = PITCH / 2.0
+    let half = circuit.PITCH / 2.0
     for side in [-1.0f32, 1.0f32] {
-        m.slab(solid.Place.at(x + side * half, y, TOP - 2.0), solid.Slab { half: (0.28, 0.28), height: BULB_LOW - TOP + 3.0, round: 0.06, bevel: 0.03, side: steel, top: steel })
-        m.slab(solid.Place.at(x + side * half, y, BULB_LOW + 0.8), solid.Slab { half: (if side < 0.0 { 0.4 } else { 0.7 }, 0.3), height: if side < 0.0 { 5.0 } else { 3.8 }, round: 0.1, bevel: 0.05, side: inner, top: inner })
+        m.slab(solid.Place.at(x + side * half, y, top - 2.0), solid.Slab { half: (0.28, 0.28), height: low - top + 3.0, round: 0.06, bevel: 0.03, side: steel, top: steel })
+        let post = side * way < 0.0
+        m.slab(solid.Place.at(x + side * half, y, low + 0.8), solid.Slab { half: (if post { 0.4 } else { 0.7 }, 0.3), height: if post { 5.0 } else { 3.8 }, round: 0.1, bevel: 0.05, side: inner, top: inner })
     }
     // The cup, with the part that makes the light in it.
-    m.turned(solid.Place.at(x + 0.5, y, BULB_LOW + 4.4), [(0.5, 0.0), (1.35, 1.3), (1.2, 1.3), (0.6, 0.5), (0.0, 0.5)], 20, inner, false)
-    m.slab(solid.Place.at(x + 0.5, y, BULB_LOW + 4.9), solid.Slab { half: (0.42, 0.42), height: 0.3, round: 0.05, bevel: 0.03, side: chip, top: chip })
-    solid.Lamp { at: solid.v3(x, y, BULB_LOW + BULB_ROUND), color: solid.v3(1.0, 0.022, 0.012), power: 1700.0 }
+    m.turned(solid.Place.at(x + 0.5 * way, y, low + 4.4), [(0.5, 0.0), (1.35, 1.3), (1.2, 1.3), (0.6, 0.5), (0.0, 0.5)], 20, inner, false)
+    m.slab(solid.Place.at(x + 0.5 * way, y, low + 4.9), solid.Slab { half: (0.42, 0.42), height: 0.3, round: 0.05, bevel: 0.03, side: chip, top: chip })
 }
 
-/// 330 ohms: orange, orange, brown, and gold for 5% either way.
-priv fn resistor(mut m: solid.Mesh, ends: (Hole, Hole)) {
-    let (x0, y) = ends.0.middle()
-    let (x1, _) = ends.1.middle()
-    let steel = m.surface(solid.Surface { color: solid.paint(0xC6C8CC), metal: 1.0, rough: 0.3 })
-    let body = m.surface(solid.Surface { color: solid.paint(0xD9B98A), rough: 0.42 })
-    let z = TOP + 2.0
-    let path: Vec<simd<f32, 4>> = [solid.v3(x0, y, TOP - 2.0)]
-    for p in solid.curve(solid.v3(x0, y, z - 0.9), solid.v3(x0, y, z - 0.35), solid.v3(x0 + 0.35, y, z), solid.v3(x0 + 0.9, y, z), 6) { path.push(p) }
-    for p in solid.curve(solid.v3(x1 - 0.9, y, z), solid.v3(x1 - 0.35, y, z), solid.v3(x1, y, z - 0.35), solid.v3(x1, y, z - 0.9), 6) { path.push(p) }
-    path.push(solid.v3(x1, y, TOP - 2.0))
+/// The colours that stand for the digits on a resistor's rings.
+priv const RINGS: [u32; 10] = [0x17181B, 0x6B3A1B, 0xC9302C, 0xE8751A, 0xF0C419, 0x3A9B4B, 0x2F5FC4, 0x8446B0, 0x8A8D93, 0xECEDEF]
+
+/// The rings on a resistor: its first two digits, and how many zeros follow them.
+priv fn rings(ohms: u32) -> [u32; 3] {
+    let (digits, zeros) = (ohms, 0u64)
+    while digits >= 100u32 { digits /= 10u32; zeros += 1u64 }
+    [RINGS[(digits / 10u32).to_u64()], RINGS[(digits % 10u32).to_u64()], RINGS[zeros]]
+}
+
+/// How high a resistor lies over the breadboard.
+priv const LYING: f32 = 2.0
+
+/// A straight line over the breadboard: where it starts, and which way it goes.
+@derive(Copy)
+priv struct Line { x: f32, y: f32, way: (f32, f32) }
+
+/// The point `far` along it, `high` over the desk.
+priv fn Line.at(l: Line, far: f32, high: f32) -> simd<f32, 4> { solid.v3(l.x + l.way.0 * far, l.y + l.way.1 * far, high) }
+
+/// A resistor of 5% either way, which is what its gold ring says.
+priv fn resistor(mut m: solid.Mesh, pen: Pen, p: circuit.Part, top: f32, ohms: u32) {
+    let (a, b) = (p.from.middle(), p.to.middle())
+    let long = std.f32.hypot(b.0 - a.0, b.1 - a.1)
+    let way = ((b.0 - a.0) / long, (b.1 - a.1) / long)
+    let steel = pen.steel(mut m)
+    let body = pen.plain(mut m, 0xD9B98A, 0.42)
+    let z = top + LYING
+    let on = Line { x: a.0, y: a.1, way }
+    let path: Vec<simd<f32, 4>> = [on.at(0.0, top - 2.0)]
+    for q in solid.curve(on.at(0.0, z - 0.9), on.at(0.0, z - 0.35), on.at(0.35, z), on.at(0.9, z), 6) { path.push(q) }
+    for q in solid.curve(on.at(long - 0.9, z), on.at(long - 0.35, z), on.at(long, z - 0.35), on.at(long, z - 0.9), 6) { path.push(q) }
+    path.push(on.at(long, top - 2.0))
     m.wire(path, 0.29, 10, steel)
-    let start = (x0 + x1) / 2.0 - 3.3
-    let lying = solid.Place.along_x(start, y, z, 1.0)
-    m.turned(lying, [(0.29, 0.0), (0.85, 0.12), (1.22, 0.5), (1.3, 1.0), (1.22, 1.6), (1.05, 2.0), (1.05, 4.6), (1.22, 5.0), (1.3, 5.6), (1.22, 6.1), (0.85, 6.48), (0.29, 6.6)], 24, body)
-    for (at, rgb, r) in [(0.72f32, 0xE8751Au32, 1.31f32), (2.2f32, 0xE8751Au32, 1.07f32), (3.2f32, 0x6B3A1Bu32, 1.07f32)] {
-        let band = m.surface(solid.Surface { color: solid.paint(rgb), rough: 0.42 })
-        m.turned(solid.Place.along_x(start + at, y, z, 1.0), [(r, 0.0), (r, 0.6)], 24, band)
+    let start = long / 2.0 - 3.3
+    m.turned(solid.Place.along(on.at(start, z), way), [(0.29, 0.0), (0.85, 0.12), (1.22, 0.5), (1.3, 1.0), (1.22, 1.6), (1.05, 2.0), (1.05, 4.6), (1.22, 5.0), (1.3, 5.6), (1.22, 6.1), (0.85, 6.48), (0.29, 6.6)], 24, body)
+    let colors = rings(ohms)
+    for (i, at, r) in [(0u64, 0.72f32, 1.31f32), (1u64, 2.2f32, 1.07f32), (2u64, 3.2f32, 1.07f32)] {
+        let band = pen.plain(mut m, colors[i], 0.42)
+        m.turned(solid.Place.along(on.at(start + at, z), way), [(r, 0.0), (r, 0.6)], 24, band)
     }
-    let gold = m.surface(solid.Surface { color: solid.paint(0xC9A24B), metal: 0.6, rough: 0.35 })
-    m.turned(solid.Place.along_x(start + 5.3, y, z, 1.0), [(1.31, 0.0), (1.31, 0.6)], 24, gold)
+    let gold = m.surface(solid.Surface { color: pen.color(0xC9A24B), metal: 0.6, rough: 0.35 })
+    m.turned(solid.Place.along(on.at(start + 5.3, z), way), [(1.31, 0.0), (1.31, 0.6)], 24, gold)
 }
 
-priv fn wires(mut m: solid.Mesh, w: Wiring) {
-    let yellow = m.surface(solid.Surface { color: solid.paint(0xF2B51D), rough: 0.38 })
-    let black = m.surface(solid.Surface { color: solid.paint(0x1E1F23), rough: 0.38 })
-    jumper(mut m, w.signal, yellow)
-    jumper(mut m, w.to_rail, black)
-    jumper(mut m, w.from_rail, black)
+/// How far its cap goes down.
+priv const PRESS: f32 = 0.75
+
+priv fn button(mut m: solid.Mesh, pen: Pen, p: circuit.Part, top: f32) {
+    let (x, y) = middle(p)
+    let steel = pen.steel(mut m)
+    let body = pen.plain(mut m, 0x1F2126, 0.5)
+    let cap = pen.plain(mut m, 0xE9E4D6, 0.35)
+    for h in p.legs() {
+        let (lx, ly) = h.middle()
+        let out = if ly < y { -1.0f32 } else { 1.0f32 }
+        m.slab(solid.Place.at(lx, ly, top - 2.0), solid.Slab { half: (0.42, 0.16), height: 3.8, round: 0.05, bevel: 0.03, side: steel, top: steel })
+        m.slab(solid.Place.at(lx, ly - out * 0.45, top + 1.5), solid.Slab { half: (0.42, 0.6), height: 0.3, round: 0.05, bevel: 0.03, side: steel, top: steel })
+    }
+    m.slab(solid.Place.at(x, y, top + 0.2), solid.Slab { half: (3.05, 3.05), height: 3.3, round: 0.3, bevel: 0.1, side: body, top: body })
+    m.slab(solid.Place.at(x, y, top + 3.5), solid.Slab { half: (2.85, 2.85), height: 0.2, round: 0.3, bevel: 0.06, side: steel, top: steel })
+    for sx in [-1.0f32, 1.0f32] { for sy in [-1.0f32, 1.0f32] { m.turned(solid.Place.at(x + sx * 2.15, y + sy * 2.15, top + 3.7), [(0.4, 0.0), (0.36, 0.14), (0.0, 0.2)], 12, body) } }
+    let high = 1.9 - PRESS * p.set
+    m.turned(solid.Place.at(x, y, top + 3.7), [(1.85, 0.0), (1.85, high - 0.25), (1.62, high), (0.0, high)], 32, cap, false)
 }
 
-/// Where a wire goes: up out of one hole, and down into another. Long ones rise higher and lean to the front.
-priv fn jumper_path(ends: (Hole, Hole)) -> Vec<simd<f32, 4>> {
-    let (a, b) = (ends.0.middle(), ends.1.middle())
-    let (high, lean) = if std.f32.hypot(b.0 - a.0, b.1 - a.1) > 20.0 { (14.5f32, 8.0f32) } else { (9.0f32, 1.0f32) }
-    let foot = TOP + 1.2
-    let path: Vec<simd<f32, 4>> = [solid.v3(a.0, a.1, foot)]
-    for p in solid.curve(solid.v3(a.0, a.1, foot + 1.2), solid.v3(a.0, a.1 - lean, TOP + high), solid.v3(b.0, b.1 - lean, TOP + high), solid.v3(b.0, b.1, foot + 1.2), 40) { path.push(p) }
-    path.push(solid.v3(b.0, b.1, foot))
-    path
+/// Which way a knob points, from straight back, in radians. It turns three quarters of the way round.
+priv fn knob_angle(set: f32) -> f32 { (set - 0.5) * 4.712_389 }
+
+/// How high the round part of a knob reaches over the breadboard.
+priv const KNOB_TOP: f32 = 12.4
+
+/// The middle of a knob's round part.
+priv fn knob_middle(p: circuit.Part) -> (f32, f32) {
+    let (x, y) = middle(p)
+    (x, y + circuit.inwards(p.from.row) * 4.2)
 }
 
-priv fn jumper(mut m: solid.Mesh, ends: (Hole, Hole), surface: u32) {
-    let (a, b) = (ends.0.middle(), ends.1.middle())
-    let steel = m.surface(solid.Surface { color: solid.paint(0xC6C8CC), metal: 1.0, rough: 0.3 })
-    let foot = TOP + 1.2
-    for (x, y) in [a, b] { m.turned(solid.Place.at(x, y, TOP - 2.0), [(0.3, 0.0), (0.3, 3.4)], 10, steel) }
-    m.wire(jumper_path(ends), 0.75, 14, surface)
-    // The ends of the plastic, where the metal comes out.
-    for (x, y) in [a, b] { m.turned(solid.Place.at(x, y, foot), [(0.3, 0.0), (0.75, 0.0)], 14, surface, false) }
+priv fn knob(mut m: solid.Mesh, pen: Pen, p: circuit.Part, top: f32) {
+    let (x, y) = knob_middle(p)
+    let steel = pen.steel(mut m)
+    let body = pen.plain(mut m, 0x2C5C97, 0.45)
+    let cap = pen.plain(mut m, 0x26282E, 0.5)
+    let mark = pen.plain(mut m, 0xF4F2EA, 0.45)
+    for h in p.legs() {
+        let (lx, ly) = h.middle()
+        m.slab(solid.Place.at(lx, ly, top - 2.0), solid.Slab { half: (0.35, 0.2), height: 4.0, round: 0.05, bevel: 0.03, side: steel, top: steel })
+    }
+    m.slab(solid.Place.at(x, y, top + 1.0), solid.Slab { half: (6.1, 4.9), height: 4.6, round: 0.8, bevel: 0.25, side: body, top: body })
+    m.turned(solid.Place.at(x, y, top + 5.6), [(4.55, 0.0), (4.55, 0.8), (4.1, 1.1), (3.85, 6.3), (3.5, 6.8), (0.0, 6.8)], 40, cap, false)
+    let angle = knob_angle(p.set)
+    let (s, c) = std.f32.sin_cos(angle)
+    m.slab(solid.Place.turned(x + s * 2.0, y + c * 2.0, top + KNOB_TOP - 0.02, -angle), solid.Slab { half: (0.38, 1.35), height: 0.14, round: 0.1, bevel: 0.04, side: mark, top: mark })
+    // Where it can't go any further.
+    for end in [0.0f32, 1.0f32] {
+        let (es, ec) = std.f32.sin_cos(knob_angle(end))
+        m.slab(solid.Place.turned(x + es * 5.5, y + ec * 5.3, top + 5.6, -knob_angle(end)), solid.Slab { half: (0.22, 0.5), height: 0.08, round: 0.05, bevel: 0.02, side: mark, top: mark })
+    }
+}
+
+/// How high a sensor's disc is over the breadboard.
+priv const DISC: f32 = 4.0
+
+/// A disc with a snake of the stuff that lets more current through in the light.
+priv fn sensor(mut m: solid.Mesh, pen: Pen, p: circuit.Part, top: f32) {
+    let (x, y) = middle(p)
+    let steel = pen.steel(mut m)
+    let clay = pen.plain(mut m, 0xE8DCC0, 0.55)
+    let snake = pen.plain(mut m, 0xC2452D, 0.5)
+    for h in p.legs() {
+        let (lx, ly) = h.middle()
+        m.slab(solid.Place.at(lx, ly, top - 2.0), solid.Slab { half: (0.24, 0.24), height: DISC + 2.2, round: 0.06, bevel: 0.03, side: steel, top: steel })
+    }
+    m.turned(solid.Place.at(x, y, top + DISC), [(0.0, 0.0), (2.45, 0.0), (2.5, 0.2), (2.5, 1.7), (2.3, 1.95), (0.0, 1.95)], 40, clay, false)
+    let high = top + DISC + 1.93
+    for i in 0..5u64 {
+        let at = (i.to_f32() - 2.0) * 0.78
+        let half = if i == 0u64 || i == 4u64 { 1.0f32 } else { 1.5f32 }
+        m.slab(solid.Place.at(x + at, y, high), solid.Slab { half: (0.15, half), height: 0.08, round: 0.05, bevel: 0.02, side: snake, top: snake })
+        if i < 4u64 { m.slab(solid.Place.at(x + at + 0.39, y + (if i % 2u64 == 0u64 { 1.0f32 } else { -1.0f32 }) * 0.98, high), solid.Slab { half: (0.5, 0.15), height: 0.08, round: 0.05, bevel: 0.02, side: snake, top: snake }) }
+    }
+}
+
+/// How high a buzzer is.
+priv const DRUM: f32 = 7.2
+
+priv fn buzzer(mut m: solid.Mesh, pen: Pen, p: circuit.Part, top: f32) {
+    let (x, y) = middle(p)
+    let steel = pen.steel(mut m)
+    let drum = pen.plain(mut m, 0x1B1C20, 0.42)
+    let mark = pen.plain(mut m, 0xF4F2EA, 0.5)
+    for h in p.legs() {
+        let (lx, ly) = h.middle()
+        m.turned(solid.Place.at(lx, ly, top - 2.0), [(0.3, 0.0), (0.3, 2.6)], 10, steel)
+    }
+    m.turned(solid.Place.at(x, y, top + 0.3), [(4.75, 0.0), (4.75, DRUM - 0.65), (4.4, DRUM - 0.3), (1.0, DRUM - 0.3), (1.0, DRUM - 1.3), (0.0, DRUM - 1.3)], 48, drum, false)
+    // The sign that is on the side of its longer leg.
+    let side = if p.from.col < p.to.col { -1.0f32 } else { 1.0f32 }
+    for half in [(0.75f32, 0.17f32), (0.17f32, 0.75f32)] { m.slab(solid.Place.at(x + side * 2.7, y, top + DRUM - 0.02), solid.Slab { half, height: 0.08, round: 0.05, bevel: 0.02, side: mark, top: mark }) }
 }

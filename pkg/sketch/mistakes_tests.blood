@@ -48,7 +48,7 @@ test "a missing bracket is told where it was opened" {
 }
 
 test "a misspelt name comes with the right one" {
-    for (line, right) in [("digitalwrite(4, HIGH);", "digitalWrite"), ("dely(500);", "delay"), ("Serial.prinln(1);", "println"), ("digitalWrite(4, HIHG);", "HIGH")] {
+    for (line, right) in [("digitalwrite(4, HIGH);", "digitalWrite"), ("dely(500);", "delay"), ("Serial.prinln(1);", "println"), ("digitalWrite(4, HIHG);", "HIGH"), ("pinMode(5, INPUT_PULUP);", "INPUT_PULLUP"), ("x = analogread(3);", "analogRead"), ("noTon(5);", "noTone")] {
         let why = told_in_loop(line)
         assert why.starts_with("2: ") && why.contains("Did you mean $right?")
     }
@@ -57,7 +57,7 @@ test "a misspelt name comes with the right one" {
 test "what doesn't work yet says so, and what to use instead" {
     let cases = [
         ("float y = 0.5;", "whole numbers"), ("String s = \"hi\";", "const char*"), ("x = 0.5;", "whole numbers"), ("Serial.printf(\"%d\", x);", "Serial.print")
-        ("Serial.read();", "Nothing can be sent"), ("x = analogRead(0);", "sensors"), ("pinMode(9, INPUT_PULLUP);", "OUTPUT"), ("digitalWrite(LED_BUILTIN, HIGH);", "pin 4")
+        ("Serial.read();", "Nothing can be sent"), ("x = touchRead(4);", "touch"), ("x = pulseIn(9, HIGH);", "pulseIn doesn't work yet"), ("x = analogRead(A5);", "pins 0 to 4"), ("digitalWrite(LED_BUILTIN, HIGH);", "another pin")
     ]
     for (line, words) in cases {
         let why = told_in_loop(line)
@@ -188,4 +188,18 @@ test "text that can't be changed never becomes a char* that could change it" {
 test "text and lists of letters go wherever they can stay as they are" {
     for line in ["char text[] = \"hi\"; char* p = text; p[0] = 'x'; const char* q = p; Serial.print(p); Serial.print(q);", "char letters[] = \"abc\"; const char* q = x ? letters : \"abc\"; q = x ? \"a\" : \"b\"; Serial.print(x ? letters : q);"] { assert told_in_loop(line) == "" }
     assert told("char letters[] = \"abc\";\nchar* own() { return letters; }\nvoid change(char* text) { text[0] = 'x'; }\nvoid show(const char* text) { Serial.print(text); }\nvoid all() { change(letters); change(own()); show(own()); show(\"abc\"); }$REST") == ""
+}
+
+test "a list of numbers that can't be changed only goes where it stays as it is" {
+    let why = "This list is a const, so it can't go where it could be changed. Write const in front of what takes it, such as const int list[]."
+    let list = "const int notes[] = {1, 2, 3};\n"
+    for (code, line) in [
+        ("${list}void change(int all[]) { all[0] = 9; }\nvoid show() { change(notes); }", 3u64)
+        ("${list}void change(int* all) { all[0] = 9; }\nvoid show() { change(notes); }", 3u64)
+        ("${list}int* p = notes;", 2u64)
+    ] { assert told("$code$REST") == "$line: $why" }
+    assert told_in_loop("const byte all[2] = {1, 2}; byte* p = all;") == "2: $why"
+    for takes in ["const int all[]", "const int* all", "const int all[3]"] { assert told("${list}int first($takes) { return all[0]; }\nvoid show() { first(notes); }$REST") == "" }
+    // A list that can be changed goes everywhere.
+    assert told("int own[2];\nvoid change(int all[]) { all[0] = 9; }\nint first(const int all[]) { return all[0]; }\nvoid show() { change(own); first(own); }$REST") == ""
 }

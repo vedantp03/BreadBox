@@ -13,6 +13,18 @@ priv const ROUTE_INVERT_LEVEL: u32 = 0x100
 priv const ROUTE_OWN_ENABLE: u32 = 0x200
 priv const ROUTE_INVERT_ENABLE: u32 = 0x400
 
+/// In a pin's IO MUX register: a weak hold low or high, and whether the chip can read the pin at all.
+priv const MUX_PULL_DOWN: u32 = 0x80
+priv const MUX_PULL_UP: u32 = 0x100
+priv const MUX_READ: u32 = 0x200
+
+/// How each pin is set when the chip starts, from the datasheet's table of its pins. Most can be read, and the ones
+/// with a job while it starts are held high. Two bits say how much current a pin is made for.
+priv const MUX_AT_START: [u32; 22] = [
+    0x800, 0x800, 0x600, 0x600, 0x600, 0x600, 0xA00, 0xA00, 0xA00, 0xB00, 0xA00
+    0x800, 0xB00, 0xB00, 0xB00, 0xB00, 0xB00, 0xB00, 0xC00, 0xC00, 0xB00, 0x900
+]
+
 /// Set in the USB port's register while pins 18 and 19 are its own.
 priv const USB_HAS_PINS: u32 = 0x4000
 
@@ -27,20 +39,26 @@ pub struct Pins {
     priv enabled: u32 = 0
     /// Where each pin's level comes from.
     priv route: [u32; 22] = [ROUTE_GPIO; 22]
-    /// What each pin is connected to inside the chip.
-    priv function: [u32; 22] = [0u32; 22]
+    /// What each pin is connected to inside the chip, and how it is held.
+    priv function: [u32; 22] = MUX_AT_START
     /// The USB port's register for its pins. `USB_HAS_PINS` is set when the chip starts, and the other bits do
     /// nothing here.
     priv usb: u32 = 0x4200
     /// The level each dimmer puts out, one bit each.
     priv dimmed: u32 = 0
-    /// The level on each pin now, one bit each.
+    /// What the chip does with every pin now, seen from outside.
+    priv drive: circuit.Drive = circuit.Drive { up: 0x3F_F200 }
+    /// The pins that it puts a high level on, one bit each.
     priv levels: u32 = 0
     /// Since when each pin has had its level, and how long it was high before that.
     priv since: [u64; 22] = [0u64; 22]
     priv high_ticks: [u64; 22] = [0u64; 22]
     /// The pins that changed and haven't been handed out by `Chip.run` yet, one bit each.
     priv changed: u32 = 0
+    /// Whether anything about the pins is different since `Chip.follow` came back the last time, and whether that
+    /// counts each time a dimmer switches one.
+    priv stirred: bool = false
+    pub every_switch: bool = false
 }
 
 /// Whether the chip drives `pin` high.
@@ -76,39 +94,75 @@ priv fn routing(p: Pins, pin: u64) -> (bool, bool) {
     (on != (route & ROUTE_INVERT_ENABLE != 0u32), route & ROUTE_INVERT_LEVEL != 0u32)
 }
 
-/// Whether the registers ask for `pin` to be high. Of the peripherals, only what a dimmer puts on a pin is
-/// modelled, so a pin that is given to another one stays low.
-priv fn wants_high(p: Pins, pin: u64) -> bool {
-    if !follows_program(p, pin) { return false }
+/// The level the registers ask for on `pin` while the dimmers put out `dimmed`, or `.None` if the chip leaves the pin
+/// alone. Of the peripherals, only what a dimmer puts on a pin is modelled, so a pin that is given to another one
+/// counts as left alone.
+priv fn wanted(p: Pins, pin: u64, dimmed: u32) -> Option<bool> {
+    if !follows_program(p, pin) { return .None }
     let level = p.out >> pin.to_u32() & 1u32 == 1u32
-    if dimmer_of(p, pin) is .Some(i) { level = p.dimmed >> i.to_u32() & 1u32 == 1u32 } else if p.route[pin] & ROUTE_SOURCE != ROUTE_GPIO { return false }
+    if dimmer_of(p, pin) is .Some(i) { level = dimmed >> i.to_u32() & 1u32 == 1u32 } else if p.route[pin] & ROUTE_SOURCE != ROUTE_GPIO { return .None }
     let (reaches, turned) = routing(p, pin)
-    reaches && level != turned
+    if reaches { .Some(level != turned) } else { .None }
+}
+
+/// What the chip does with every pin while the dimmers put out `dimmed`.
+priv fn drive_of(p: Pins, dimmed: u32) -> circuit.Drive {
+    let d = circuit.Drive {}
+    for pin in 0..PIN_COUNT {
+        let bit = 1u32 << pin.to_u32()
+        if wanted(p, pin, dimmed) is .Some(high) {
+            d.driven = d.driven | bit
+            if high { d.high = d.high | bit }
+        } else {
+            // What both hold at once ends up in the middle on the chip. Here up wins.
+            if p.function[pin] & MUX_PULL_UP != 0u32 { d.up = d.up | bit } else if p.function[pin] & MUX_PULL_DOWN != 0u32 { d.down = d.down | bit }
+        }
+    }
+    d
+}
+
+/// The pins the program reads from, as far as its settings tell: a plain pin that isn't an output.
+pub fn Pins.inputs(p: Pins) -> u32 {
+    let all: u32 = 0
+    for pin in 0..PIN_COUNT {
+        let bit = 1u32 << pin.to_u32()
+        if p.function[pin] != MUX_AT_START[pin] && p.function[pin] & MUX_READ != 0u32 && p.drive.driven & bit == 0u32 { all = all | bit }
+    }
+    all
+}
+
+/// What the chip does with its pins at this moment.
+pub fn Pins.drive(p: Pins) -> circuit.Drive { p.drive }
+
+/// The pins that can be read at all.
+priv fn readable(p: Pins) -> u32 {
+    let all: u32 = 0
+    for pin in 0..PIN_COUNT { if p.function[pin] & MUX_READ != 0u32 { all = all | 1u32 << pin.to_u32() } }
+    all
 }
 
 /// Takes in what the dimmers put out. They switch pins far too often to hand out each time as a change.
 priv fn set_dimmed(mut p: Pins, levels: u32, now: u64) {
     if p.dimmed == levels { return }
-    let before = p.changed
+    let (changed, stirred) = (p.changed, p.stirred)
     p.dimmed = levels
     settle(mut p, now)
-    p.changed = before
+    p.changed = changed
+    p.stirred = stirred || p.every_switch
 }
 
 /// Works out the level on every pin again after a register changed.
 priv fn settle(mut p: Pins, now: u64) {
-    let levels: u32 = 0
-    for pin in 0..PIN_COUNT {
-        if wants_high(p, pin) { levels = levels | 1u32 << pin.to_u32() }
-    }
-    let changed = levels ^ p.levels
+    let drive = drive_of(p, p.dimmed)
+    if drive != p.drive { p.drive = drive; p.stirred = true }
+    let changed = drive.high ^ p.levels
     if changed == 0u32 { return }
     for pin in 0..PIN_COUNT {
         if changed >> pin.to_u32() & 1u32 == 0u32 { continue }
         if p.is_high(pin) { p.high_ticks[pin] += now - p.since[pin] }
         p.since[pin] = now
     }
-    p.levels = levels
+    p.levels = drive.high
     p.changed = p.changed | changed
 }
 
@@ -126,7 +180,7 @@ priv fn read_pins(p: Pins, offset: u32) -> Option<u32> {
         0x20 => .Some(p.enabled)
         // These set and clear bits of the two above, and hold nothing themselves.
         0x08 | 0x0C | 0x24 | 0x28 => .Some(0u32)
-        // Nothing outside the chip drives a pin yet, so an input reads what the chip itself puts on it.
+        // `Hardware` adds what is connected to the pins.
         0x3C => .Some(p.levels)
         _ => if route_index(offset) is .Some(pin) { .Some(p.route[pin]) } else { .None }
     }

@@ -1,4 +1,4 @@
-/// Keeps the program from one time to the next. A file the person opened is never changed.
+/// Keeps the program and the parts from one time to the next. A file the person opened is never changed.
 namespace app
 
 struct Shelf {
@@ -6,11 +6,25 @@ struct Shelf {
     path: Option<str> = .None
     /// The text it began with or that was kept last. Only something else is worth writing.
     last: str = ""
+    priv last_parts: str = ""
+    /// The parts are in a file of their own beside the program.
+    priv parts_file: str = "parts.txt"
 }
 
 fn Shelf.new() -> Shelf needs { std.sys.Env } {
     let .Some(home) = std.sys.Env.var("HOME") else { return Shelf {} }
     Shelf { path: .Some(std.path.join(home, "Library/Application Support/BreadBox/program.ino")) }
+}
+
+/// A shelf of its own for a project, beside this one.
+fn Shelf.for_project(s: Shelf, id: str) -> Shelf {
+    let .Some(folder) = s.folder() else { return Shelf {} }
+    Shelf { path: .Some(std.path.join(folder, "projects/$id.ino")), parts_file: "$id.txt" }
+}
+
+priv fn Shelf.folder(s: Shelf) -> Option<str> {
+    let .Some(path) = s.path else { return .None }
+    .Some((std.path.parent(path) catch { NotFound { .. } => return .None }).clone())
 }
 
 /// The program from last time, if there is one.
@@ -26,8 +40,52 @@ fn Shelf.program(s: Shelf) -> Option<str> needs { std.sys.Fs } {
 fn Shelf.keep(mut s: Shelf, code: str) needs { std.sys.Fs } {
     let .Some(path) = s.path else { return }
     if code == s.last || code.trim().is_empty() { return }
-    let folder = std.path.parent(path) catch { NotFound { .. } => return }
-    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return }
-    std.sys.Fs.write_atomic(path, code) catch { std.sys.IoError { .. } => return }
-    s.last = code.clone()
+    if write_down(path, code) { s.last = code.clone() }
+}
+
+/// The parts from last time. Without any, or if the file can't be followed, those in `first`.
+fn Shelf.parts(mut s: Shelf, first: str = circuit.BLINK) -> circuit.Layout needs { std.sys.Fs } {
+    let text = s.parts_text() ?? first.clone()
+    s.last_parts = text.clone()
+    circuit.read_layout(text) catch { circuit.Misread { .. } => circuit.read_layout(first) catch { circuit.Misread { .. } => circuit.Layout {} } }
+}
+
+priv fn Shelf.parts_path(s: Shelf) -> Option<str> { if s.folder() is .Some(folder) { .Some(std.path.join(folder, s.parts_file)) } else { .None } }
+
+priv fn Shelf.parts_text(s: Shelf) -> Option<str> needs { std.sys.Fs } {
+    let .Some(path) = s.parts_path() else { return .None }
+    let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(std.text.from_utf8_lossy(file))
+}
+
+fn Shelf.keep_parts(mut s: Shelf, l: circuit.Layout) needs { std.sys.Fs } {
+    let text = l.text()
+    if text == s.last_parts { return }
+    let .Some(path) = s.parts_path() else { return }
+    if write_down(path, text) { s.last_parts = text }
+}
+
+priv fn write_down(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let folder = std.path.parent(path) catch { NotFound { .. } => return false }
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return false }
+    std.sys.Fs.write_atomic(path, text) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+// Which projects are done.
+
+priv fn Shelf.done_path(s: Shelf) -> Option<str> { if s.folder() is .Some(folder) { .Some(std.path.join(folder, "projects/done.txt")) } else { .None } }
+
+/// The names that were kept with `keep_done`.
+fn Shelf.done(s: Shelf) -> Vec<str> needs { std.sys.Fs } {
+    let .Some(path) = s.done_path() else { return [] }
+    let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return [] }
+    [line.trim().clone() for line in std.text.lines(std.text.from_utf8_lossy(file)) if !line.trim().is_empty()]
+}
+
+fn Shelf.keep_done(s: Shelf, names: Vec<str>) needs { std.sys.Fs } {
+    let .Some(path) = s.done_path() else { return }
+    let text = ""
+    for n in names { text = "$text$n\n" }
+    let _ = write_down(path, text)
 }

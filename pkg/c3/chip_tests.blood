@@ -39,7 +39,7 @@ test "a pin is high once it is on and an output" {
     assert !h.pins.is_high(8)
     poke(mut h, GPIO_ENABLE_SET, 1u32 << 8u32)
     assert h.pins.is_high(8)
-    assert peek(mut h, GPIO_IN) == 1u32 << 8u32
+    assert peek(mut h, GPIO_IN) & 1u32 << 8u32 != 0u32
     poke(mut h, GPIO_OUT_CLEAR, 1u32 << 8u32)
     assert !h.pins.is_high(8)
 }

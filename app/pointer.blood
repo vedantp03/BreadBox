@@ -5,53 +5,67 @@ namespace app
 priv const WIDE: f32 = 8.0
 priv const SPOT: f32 = 1.5
 
-@derive(Copy)
 struct Pointer {
-    priv place: Option<u64> = .None
-    priv at: simd<f32, 4> = solid.v3(0.0, 0.0, 0.0)
-    priv reach: f32 = 0.0
-    /// Whether the card says what the place is for. While Claude points, the answer does that.
+    /// The name of the place, or "" for none. Where that is, is looked up each time, because parts can move.
+    place: str = ""
+    priv spot: Option<simd<f32, 4>> = .None
+    /// Whether it says what the place is for. While Claude points, the answer does that.
     priv explain: bool = false
-    /// How far the walk is, when there is one.
-    priv step: Option<u64> = .None
+    /// How far the walk is, when there is one, and its steps.
+    priv step: u64 = 0
+    priv walk: Vec<str> = []
 }
 
 fn Pointer.clear(mut p: Pointer) { p = Pointer {} }
 
-/// Points at a place, and moves the camera there.
-fn Pointer.go(mut p: Pointer, mut s: Stage, places: Vec<board.Place>, i: u64, explain: bool) {
-    p = Pointer { place: .Some(i), at: places[i].at, reach: places[i].reach, explain }
+/// Points at a place, and moves the camera there. A place that isn't there any more changes nothing.
+fn Pointer.go(mut p: Pointer, mut s: Stage, places: Vec<board.Place>, id: str, explain: bool) -> bool {
+    let .Some(i) = board.place_named(places, id) else { return false }
+    p = Pointer { place: id.clone(), explain }
     s.visit(places[i])
+    true
 }
 
 /// Points at what is under `(x, y)` on the stage, and says what it is. Beside everything, it points at nothing.
 fn Pointer.touch(mut p: Pointer, s: Stage, places: Vec<board.Place>, x: f32, y: f32) {
     p.clear()
-    if s.under(places, x, y) is .Some((i, at)) {
-        let wide = places[i].reach > WIDE
-        p = Pointer { place: .Some(i), at: if wide { at } else { places[i].at }, reach: if wide { SPOT } else { places[i].reach }, explain: true }
-    }
+    if s.under(places, x, y) is .Some((i, at)) { p = Pointer { place: places[i].id.clone(), spot: if places[i].reach > WIDE && places[i].part is .None { .Some(at) } else { .None }, explain: true } }
+}
+
+/// Starts the walk.
+fn Pointer.set_out(mut p: Pointer, mut s: Stage, places: Vec<board.Place>, l: circuit.Layout) {
+    p.clear()
+    p.walk = board.walk(l)
+    p.go_on(mut s, places, 0)
 }
 
 /// Goes to a step of the walk. After the last one it ends, and the camera goes back.
-fn Pointer.walk(mut p: Pointer, mut s: Stage, places: Vec<board.Place>, step: u64) {
-    p.clear()
-    if step >= board.WALK.len() { s.go_home(); return }
-    if board.place_named(places, board.WALK[step]) is .Some(i) {
-        p.go(mut s, places, i, true)
-        p.step = .Some(step)
-    }
+fn Pointer.go_on(mut p: Pointer, mut s: Stage, places: Vec<board.Place>, step: u64) {
+    let walk = std.mem.take(mut p.walk)
+    if step >= walk.len() || !p.go(mut s, places, walk[step], true) { p.clear(); s.go_home(); return }
+    p.step = step
+    p.walk = walk
 }
 
-fn Pointer.is_walking(p: Pointer) -> bool { p.step is .Some(_) }
+fn Pointer.is_walking(p: Pointer) -> bool { !p.walk.is_empty() }
+
+/// The part that is pointed at, if it is one and something can be done with it now.
+fn Pointer.part(p: Pointer, places: Vec<board.Place>) -> Option<u64> {
+    if p.is_walking() || !p.explain { return .None }
+    if board.place_named(places, p.place) is .Some(i) { places[i].part } else { .None }
+}
 
 /// Shows on the window what is pointed at, where the camera sees it now.
-fn Pointer.mark(p: Pointer, s: Stage, places: Vec<board.Place>, mut ui: view.State) {
-    ui.shown = p.place
+fn Pointer.mark(p: Pointer, s: Stage, places: Vec<board.Place>, l: circuit.Layout, mut ui: view.State) {
+    ui.shown = ""
     ui.marker = .None
-    let .Some(i) = p.place else { return }
-    let .Some((x, y, r)) = s.ring(p.at, p.reach) else { return }
-    let m = view.Marker { name: places[i].name.clone(), about: if p.explain { places[i].about.clone() } else { "" }, x, y, r }
-    if p.step is .Some(n) { m.step = .Some((n, board.WALK.len())) }
+    ui.dock.picked = .None
+    let .Some(i) = board.place_named(places, p.place) else { return }
+    let here = places[i]
+    ui.shown = p.place.clone()
+    if p.part(places) is .Some(id) && l.find(id) is .Some(k) { ui.dock.picked = .Some(view.Picked { name: here.name.clone(), about: here.about.clone(), part: l.parts[k] }) }
+    let .Some((x, y, r)) = s.ring(p.spot ?? here.at, if p.spot is .Some(_) { SPOT } else { here.reach }) else { return }
+    let m = view.Marker { name: here.name.clone(), about: if p.explain { here.about.clone() } else { "" }, x, y, r, docked: ui.dock.picked is .Some(_) }
+    if p.is_walking() { m.step = .Some((p.step, p.walk.len())) }
     ui.marker = .Some(m)
 }

@@ -1,0 +1,136 @@
+/// The way the current takes.
+namespace circuit
+
+/// Something the current goes through, and the strip it comes out at.
+@derive(Copy)
+struct Step { part: u64, from: u64, to: u64 }
+
+/// The ways that current can take through a part, from strip to strip. Every button counts as held down. Nothing flows
+/// out of ground, or back into what gives 3.3 or 5 volts.
+priv fn ways(p: Part, reached: Vec<Reached>) -> Vec<(u64, u64)> {
+    let legs = [h.strip() for h in p.legs()]
+    let all: Vec<(u64, u64)> = match p.kind {
+        // Only in at the longer leg.
+        .Light { .. } => [(legs[0], legs[1])]
+        .Button => [(legs[0], legs[1]), (legs[1], legs[0]), (legs[0], legs[2]), (legs[2], legs[0]), (legs[1], legs[3]), (legs[3], legs[1])]
+        .Knob => [(legs[0], legs[1]), (legs[1], legs[0]), (legs[1], legs[2]), (legs[2], legs[1])]
+        _ => [(legs[0], legs[1]), (legs[1], legs[0])]
+    }
+    [(a, b) for (a, b) in all if reached[a].net == reached[b].net || !reached[a].ground && !reached[b].volts3 && !reached[b].volts5]
+}
+
+/// Every way through a part of a layout, and where the board's pins are, worked out once.
+struct Map { reached: Vec<Reached>, steps: Vec<Step>, pins: Vec<(Pin, u64)> }
+
+fn Layout.map(l: Layout) -> Map {
+    let m = Map { reached: l.reached(), steps: [], pins: [(pin, pin_hole(front, i).strip()) for (pin, front, i) in board_pins()] }
+    for p in l.parts { for (from, to) in ways(p, m.reached) { m.steps.push(Step { part: p.id, from, to }) } }
+    m
+}
+
+/// The same without the ways through some of the parts.
+fn Map.without(m: Map, parts: Vec<u64>) -> Map { Map { reached: m.reached.clone(), steps: [s for s in m.steps if !parts.contains(s.part)], pins: m.pins.clone() } }
+
+fn Map.strips_of(m: Map, wanted: Pin -> bool) -> Vec<u64> { [strip for (pin, strip) in m.pins if wanted(pin)] }
+
+/// The strips of those pins that a program can switch and that are in `pins`.
+fn Map.switched(m: Map, pins: u32) -> Vec<u64> { m.strips_of({ p => p is .Io { number } && pins & bit(number) != 0u32 }) }
+
+/// The strips that current can come from: those of 3.3 and 5 volts, and of the pins in `outs`.
+fn Map.sources(m: Map, outs: u32) -> Vec<u64> {
+    let all = m.strips_of({ q => q is .Volts3 | .Volts5 })
+    for s in m.switched(outs) { all.push(s) }
+    all
+}
+
+/// The parts on the shortest way between strips, from one in `from` to one in `to`, leaving out `except`. `.None` if
+/// there is no way.
+fn Map.way_between(m: Map, from: Vec<u64>, to: Vec<u64>, except: u64) -> Option<(u64, Vec<u64>, u64)> {
+    let came: Vec<Option<Step>> = Vec.filled(STRIPS, Option<Step>.None)
+    let seen: Vec<bool> = Vec.filled(STRIPS, false)
+    let queue = from.clone()
+    for s in from { seen[s] = true }
+    let next: u64 = 0
+    while next < queue.len() {
+        let at = queue[next]
+        next += 1u64
+        if to.contains(at) {
+            let parts: Vec<u64> = []
+            let back = at
+            while came[back] is .Some(step) { parts.insert(0, step.part) ?? {}; back = step.from }
+            return .Some((back, parts, at))
+        }
+        for s in m.steps { if s.from == at && s.part != except && !seen[s.to] { seen[s.to] = true; came[s.to] = .Some(s); queue.push(s.to) } }
+    }
+    .None
+}
+
+/// Whether current that comes out of a part at a strip can go on to one of these. It can't if 3.3 or 5 volts are there.
+fn Map.leads_to(m: Map, strip: u64, to: Vec<u64>, except: u64) -> bool { !m.reached[strip].volts3 && !m.reached[strip].volts5 && m.way_between([strip], to, except) is .Some(_) }
+
+/// Whether current can get to a light or a buzzer from 3.3 or 5 volts or a pin in `outs`, and whether it can go on from
+/// there to ground or a pin in `backs`.
+fn Map.ends_of(m: Map, p: Part, outs: u32, backs: u32) -> (bool, bool) {
+    let (from, to) = (m.sources(outs), m.strips_of({ q => q is .Ground }))
+    for s in m.switched(backs) { to.push(s) }
+    let (ins, ends): (Vec<Hole>, Vec<Hole>) = if p.kind.is_light() { ([p.from], [p.to]) } else { (p.legs(), p.legs()) }
+    (ins.any({ h => !m.reached[h.strip()].ground && m.way_between(from, [h.strip()], p.id) is .Some(_) }), ends.any({ h => m.leads_to(h.strip(), to, p.id) }))
+}
+
+/// The pins that see the voltage at one side of a part: those it is joined to, or else those behind resistors and buttons.
+fn Layout.pins_at(l: Layout, m: Map, side: u64, except: u64) -> Vec<u64> {
+    let (nets, all): (Vec<u64>, Vec<u64>) = ([m.reached[side].net], [])
+    let next: u64 = 0
+    while next < nets.len() {
+        let here = m.reached[nets[next]]
+        next += 1u64
+        for n in here.pins { all.push(n) }
+        if !here.pins.is_empty() || here.ground || here.volts3 || here.volts5 { continue }
+        for q in l.parts {
+            if !(q.kind is .Resistor { .. } | .Button) || q.id == except { continue }
+            let legs = q.legs()
+            let ends: Vec<u64> = [m.reached[legs[0].strip()].net, m.reached[legs[1].strip()].net]
+            if ends.contains(here.net) { for net in ends { if !nets.contains(net) { nets.push(net) } } }
+        }
+    }
+    all
+}
+
+/// A round trip of the current: where it leaves the board, the parts it goes through, and where it comes back.
+pub struct Loop { pub out: Hole, pub parts: Vec<u64>, pub back: Hole }
+
+priv fn pin_on(strip: u64) -> Hole {
+    for (_, front, i) in board_pins() { if pin_hole(front, i).strip() == strip { return pin_hole(front, i) } }
+    pin_hole(true, 0)
+}
+
+/// The way through part `id`, from a pin or from 3.3 or 5 volts to ground. A pin that is low can also be where it ends.
+/// `.None` if there isn't a way yet.
+pub fn Layout.loop_through(l: Layout, id: u64) -> Option<Loop> {
+    let .Some(i) = l.find(id) else { return .None }
+    l.map().loop_of(l.parts[i], ALL_PINS, ALL_PINS)
+}
+
+const ALL_PINS: u32 = 0x3F_FFFF
+
+/// The same for a part that may not be there. Of the pins that a program can switch, it can only begin at those in
+/// `outs`, and only end at those in `backs`.
+fn Map.loop_of(m: Map, part: Part, outs: u32, backs: u32) -> Option<Loop> {
+    let from = m.sources(outs)
+    for to in [m.strips_of({ p => p is .Ground }), m.switched(backs)] {
+        let best: Option<Loop> = .None
+        for (a, b) in ways(part, m.reached) {
+            let .Some((out, before, _)) = m.way_between(from, [a], part.id) else { continue }
+            let .Some((_, after, back)) = m.way_between([b], [s for s in to if s != out], part.id) else { continue }
+            // Not the same wire there and back.
+            if (for p in before { if after.contains(p) { break true } } else { false }) { continue }
+            let parts = before.clone()
+            parts.push(part.id)
+            for p in after { parts.push(p) }
+            if best is .Some(known) { if known.parts.len() <= parts.len() { continue } }
+            best = .Some(Loop { out: pin_on(out), parts, back: pin_on(back) })
+        }
+        if best is .Some(_) { return best }
+    }
+    .None
+}

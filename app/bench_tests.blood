@@ -3,9 +3,19 @@ namespace app
 
 priv const MS: u64 = 1_000_000
 
+/// The circuit that BreadBox begins with.
+fn blink_parts() -> circuit.Layout { circuit.read_layout(circuit.BLINK) catch { circuit.Misread { .. } => { assert false; circuit.Layout {} } } }
+
+/// A bench with that circuit on it.
+fn wired_bench() -> Bench {
+    let b = Bench { layout: blink_parts() }
+    rewire(mut b)
+    b
+}
+
 /// A bench running a real program from `firmware`, at time 0.
 priv fn bench_with(name: str) -> Bench needs { std.sys.Fs } fails { std.sys.IoError } {
-    let b = Bench {}
+    let b = wired_bench()
     b.ui.program = "$name.bin"
     start(mut b, std.sys.Fs.read("firmware/$name/$name.bin")?, 0u64)
     b
@@ -22,7 +32,7 @@ fn direct_boot(code: [u32]) -> Vec<u8> {
 
 /// A bench running `code` at time 0.
 priv fn bench_running(code: [u32]) -> Bench {
-    let b = Bench {}
+    let b = wired_bench()
     start(mut b, direct_boot(code), 0u64)
     b
 }
@@ -46,11 +56,11 @@ test "the light and the lines follow the program in real time" {
     provide { std.sys.Host } {
         let b = bench_with("blink")?
         play(mut b, 0, 400)
-        assert b.ui.light == 1.0f32
+        assert b.ui.lamps[0].level == 1.0f32
         assert b.ui.run == .Running { percent: 100 }
         assert b.ui.lines.len() == 2u64
         play(mut b, 400, 800)
-        assert b.ui.light == 0.0f32
+        assert b.ui.lamps[0].level == 0.0f32
         assert b.ui.lines.len() == 3u64
         assert b.ui.lines[2].text == "off"
         assert b.ui.lines[2].at == 5u64
@@ -66,11 +76,11 @@ test "nothing moves while it is paused, and no time is caught up afterwards" {
         play(mut b, 400, 5000)
         assert b.ui.run == .Paused
         assert b.ui.tenths == 4u64
-        assert b.ui.light == 1.0f32
+        assert b.ui.lamps[0].level == 1.0f32
         resume(mut b, 5000u64 * MS)
         play(mut b, 5000, 5300)
         assert b.ui.tenths == 7u64
-        assert b.ui.light == 0.0f32
+        assert b.ui.lamps[0].level == 0.0f32
     }
 }
 
@@ -138,7 +148,7 @@ test "a light that is on when the program crashes stays on" {
     let b = bench_running(code)
     play(mut b, 0, 50)
     assert b.ui.run == .Stopped
-    assert b.ui.light == 1.0f32
+    assert b.ui.lamps[0].level == 1.0f32
 }
 
 test "a light that is off when the program crashes stays off" {
@@ -149,7 +159,7 @@ test "a light that is off when the program crashes stays off" {
     let b = bench_running(code)
     play(mut b, 0, 50)
     assert b.ui.run == .Stopped
-    assert b.ui.light == 0.0f32
+    assert b.ui.lamps[0].level == 0.0f32
 }
 
 test "text shows before the program ends its line" {

@@ -1,0 +1,246 @@
+/// Checks the electricity against Ohm's and Kirchhoff's laws, worked out by hand, and the rules for what fits where.
+namespace circuit
+
+priv fn built(text: str) -> Layout {
+    let wrong = ""
+    let l = read_layout(text) catch { Misread { line, why } => { wrong = "line $line: $why"; Layout {} } }
+    assert wrong == ""
+    l
+}
+
+/// `pin` switched high, or low, as an output.
+priv fn drives(pin: u64, high: bool) -> Drive { Drive { driven: 1u32 << pin.to_u32(), high: if high { 1u32 << pin.to_u32() } else { 0u32 } } }
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+test "the first circuit sends 4 thousandths of an ampere through the light" {
+    let c = Circuit.of(built(BLINK))
+    // 3.3 V less the light's 1.75, over what the pin, the resistor and the light add up to.
+    let on = c.look(drives(4, true))
+    assert near(c.known[on].amps[0], (3.3 - 1.75) / (66.0 + 330.0 + 12.0), 1e-5)
+    assert c.known[on].glow[0] == 1.0f32 && c.known[on].levels & 16u32 != 0u32
+    let off = c.look(drives(4, false))
+    assert c.known[off].amps[0] == 0.0 && c.known[off].glow[0] == 0.0f32
+    // A pin that is only an input doesn't light it.
+    let idle = c.look(Drive {})
+    assert c.known[idle].glow[0] == 0.0f32
+}
+
+test "a light the wrong way around stays dark" {
+    let c = Circuit.of(built(BLINK.replace("e26 e27", "e27 e26")))
+    for high in [true, false] { let i = c.look(drives(4, high)); assert c.known[i].amps[0] == 0.0 }
+}
+
+test "a bigger resistor makes the light darker, and none at all lets too much through" {
+    let seen: Vec<f64> = []
+    for ohms in [220.0f64, 330.0, 1000.0, 10000.0] {
+        let c = Circuit.of(built(BLINK.replace("330", "${ohms.to_u64()}")))
+        let i = c.look(drives(4, true))
+        assert near(c.known[i].amps[0], 1.55 / (78.0 + ohms), 1e-5)
+        seen.push(c.known[i].amps[0])
+    }
+    for i in 1..4u64 { assert seen[i] < seen[i - 1u64] }
+    let c = Circuit.of(built("light red e26 e27\nwire yellow pin4 a26\nwire black gnd a27"))
+    let i = c.look(drives(4, true))
+    assert near(c.known[i].amps[0], 1.55 / 78.0, 1e-4)
+    // Pin 10 is made for twice as much as pin 4.
+    let c = Circuit.of(built("light red e26 e27\nwire yellow pin10 a26\nwire black gnd a27"))
+    let i = c.look(drives(10, true))
+    assert near(c.known[i].amps[0], 1.55 / 45.0, 1e-4) && c.known[i].amps[0] > LIGHT_MOST
+}
+
+test "a light can also hang from 3.3 volts and go on when the pin is low" {
+    let c = Circuit.of(built("light green e26 e27\nresistor 330 b21 b26\nwire red 3v3 a21\nwire blue pin5 a27"))
+    let low = c.look(drives(5, false))
+    assert near(c.known[low].amps[0], (3.3 - 1.95) / (330.0 + 14.0 + 70.8), 1e-4)
+    let high = c.look(drives(5, true))
+    assert c.known[high].glow[0] == 0.0f32
+}
+
+test "two lights back to back take turns" {
+    // Between pins 4 and 5, each way around.
+    let c = Circuit.of(built("light red e20 e21\nlight green h21 h20\nresistor 330 c25 c21\nwire white a20 f20\nwire white b21 f21\nwire yellow pin4 b20\nwire blue pin5 a25"))
+    let one = c.look(Drive { driven: 0x30, high: 0x10 })
+    // Pins 4 and 5 are weak ones, so neither gets quite as bright as on a pin of its own.
+    assert c.known[one].glow[0] > 0.8f32 && c.known[one].glow[1] == 0.0f32
+    let other = c.look(Drive { driven: 0x30, high: 0x20 })
+    assert c.known[other].glow[0] == 0.0f32 && c.known[other].glow[1] > 0.8f32
+    let same = c.look(Drive { driven: 0x30, high: 0x30 })
+    assert c.known[same].glow[0] == 0.0f32 && c.known[same].glow[1] == 0.0f32
+}
+
+test "a knob divides the voltage by how far it is turned" {
+    let l = built("knob c20 c24\nwire black gnd a20\nwire yellow pin3 a22\nwire red 3v3 a24")
+    for part in [0.0f32, 0.25f32, 0.5f32, 1.0f32] {
+        let _ = l.set(1, part)
+        let c = Circuit.of(l)
+        let .Some(mv) = c.millivolts(Drive {}, 3) else { assert false; return }
+        assert near(mv.to_f64(), 3300.0 * part.to_f64(), 2.0)
+    }
+}
+
+test "a light sensor lets more through the brighter it is" {
+    assert near(sensor_ohms(0.0), 200_000.0, 1.0) && near(sensor_ohms(1.0), 500.0, 1.0)
+    let l = built("sensor e20 e21\nresistor 10000 c21 c26\nwire red 3v3 a20\nwire yellow pin3 a21\nwire black gnd a26")
+    let last: u32 = 0
+    for i in 0..=10u64 {
+        let _ = l.set(1, i.to_f32() / 10.0)
+        let c = Circuit.of(l)
+        let .Some(mv) = c.millivolts(Drive {}, 3) else { assert false; return }
+        assert near(mv.to_f64(), 3300.0 * 10_000.0 / (10_000.0 + sensor_ohms(i.to_f32() / 10.0)), 2.0) && mv > last
+        last = mv
+    }
+}
+
+test "a button pulls its pin low, and without a pull-up nobody knows what the pin sees" {
+    let l = built("button e20 f22\nwire yellow pin5 a20\nwire black gnd a22")
+    let held = Drive { up: 1u32 << 5u32 }
+    let open = Circuit.of(l)
+    let i = open.look(held)
+    assert open.known[i].levels & 32u32 != 0u32 && open.known[i].loose & 32u32 == 0u32
+    let i = open.look(Drive {})
+    assert open.known[i].loose & 32u32 != 0u32 && open.millivolts(Drive {}, 5) is .None
+    assert l.set(1, 1.0) && !l.set(1, 1.0)
+    let down = Circuit.of(l)
+    for d in [held, Drive {}] { let i = down.look(d); assert down.known[i].levels & 32u32 == 0u32 && down.known[i].loose & 32u32 == 0u32 }
+}
+
+test "the two legs on each side of the groove are one piece of metal" {
+    // The wire to ground is on the other half, across from the pin's leg.
+    let c = Circuit.of(built("button e20 f22\nwire yellow pin5 a20\nwire black gnd j20"))
+    let i = c.look(Drive { up: 32 })
+    assert c.known[i].levels & 32u32 == 0u32
+}
+
+test "the BOOT button works without any wires" {
+    let l = Layout {}
+    let c = Circuit.of(l)
+    let i = c.look(Drive {})
+    assert c.known[i].levels & 512u32 != 0u32 && c.known[i].loose & 512u32 == 0u32
+    l.boot = true
+    let c = Circuit.of(l)
+    let i = c.look(Drive {})
+    assert c.known[i].levels & 512u32 == 0u32
+}
+
+test "pins with nothing on them see what the chip does to them" {
+    let c = Circuit.of(Layout {})
+    let i = c.look(Drive { driven: 0b11, high: 0b01, up: 0b100, down: 0b1000 })
+    assert c.known[i].levels & 0b1111u32 == 0b101u32 && c.known[i].loose & 0b11111u32 == 0b10000u32
+}
+
+test "a wire from 3.3 volts to ground is a short circuit, and so are two pins that disagree" {
+    let c = Circuit.of(built("wire red 3v3 gnd"))
+    let i = c.look(Drive {})
+    assert c.known[i].supply_amps > SHORT_FROM
+    let c = Circuit.of(built("wire red pin6 pin7"))
+    let i = c.look(Drive { driven: 0xC0, high: 0x40 })
+    assert near(c.known[i].pin_amps, 3.3 / (33.0 + 35.4), 1e-6) && c.known[i].pin_amps > PIN_MOST
+}
+
+test "what flows into a point flows out of it again" {
+    // Three lights, a knob and a handful of resistors, all tangled up with five pins.
+    let l = built("light red e20 e21\nlight blue e25 e26\nlight green h20 h21\nresistor 330 a21 a25\nresistor 1000 j21 j28\nresistor 220 b26 i28\nresistor 10000 b20 b25\nwire yellow pin4 c20\nwire green pin5 i20\nwire blue pin6 c26\nwire white pin7 i21\nwire black gnd j22")
+    let c = Circuit.of(l)
+    for state in 0..256u32 {
+        let d = Drive { driven: 0xF0, high: state & 0xF0u32, up: 0, down: 0 }
+        let i = c.look(Drive { driven: (state & 15u32) << 4u32, ..d })
+        let sum: Vec<f64> = [0.0 for _p in 0..c.points]
+        let volts = c.known[i].volts.clone()
+        for e in c.elements {
+            let across = volts[e.a] - volts[e.b]
+            let amps = match e.what { .Resist { ohms } => across / ohms, .Glow { volts: needs, ohms, .. } => if across > needs { (across - needs) / ohms } else { 0.0 } }
+            sum[e.a] -= amps
+            sum[e.b] += amps
+        }
+        for h in c.held { sum[h.at] += (h.volts - volts[h.at]) / h.ohms }
+        for pin in 4..8u64 {
+            if c.known[i].drive.driven >> pin.to_u32() & 1u32 == 0u32 { continue }
+            let high = state >> pin.to_u32() & 1u32 == 1u32
+            sum[c.pins[pin]] += ((if high { 3.3 } else { 0.0 }) - volts[c.pins[pin]]) / ((if high { 16.5 } else { 17.7 }) * (if pin < 6u64 { 4.0 } else { 2.0 }))
+        }
+        for s in sum { assert near(s, 0.0, 1e-7) }
+    }
+}
+
+test "every hole's name leads back to it" {
+    let count: u64 = 0
+    for row in 0..ROWS {
+        for col in 0..COLUMNS {
+            let h = Hole { row, col }
+            if h.exists() { assert hole_named(h.name()) == .Some(h); count += 1u64 } else { assert hole_named(h.name()) is .None }
+        }
+    }
+    // A breadboard with 30 columns has 400 holes.
+    assert count == 400u64
+    for wrong in ["", "a", "a0", "a31", "k1", "front-6", "front", "back+", "20e", "a1x"] { assert hole_named(wrong) is .None }
+    assert hole_named("E20") == hole_named("e20") && hole_near(1.27, -3.9) == hole_named("e16") && hole_near(0.0, -0.5) == hole_named("e16") && hole_near(-45.0, 3.81) is .None && hole_near(0.0, 28.0) is .None
+}
+
+test "every hole of a strip is on it, and the strips share out all the holes" {
+    let count: u64 = 0
+    for s in 0..STRIPS { for h in holes_of(s) { assert h.strip() == s && h.exists(); count += 1u64 } }
+    assert count == 400u64
+}
+
+test "a layout survives being written down" {
+    let text = "light blue e20 e19\nresistor 1000 d22 g22\nbutton e24 f26\nknob j25 j29\nsensor a22 a23\nbuzzer b27 b30\nwire orange pin4 front-3\n"
+    let l = built(text)
+    assert built(l.text()).text() == l.text() && l.text() == text.replace("pin4", "a7")
+    assert built(BLINK).text() == BLINK
+}
+
+test "a text that can't be followed says which line and why" {
+    for (text, line, why) in [
+        ("light red e20 e21\nlight pink e25 e26", 2u64, "A light is red, yellow, green, blue or white."),
+        ("lamp e20 e21", 1u64, "There is no part called lamp."),
+        ("resistor 47 a20 a25", 1u64, "A resistor has 220, 330, 1000 or 10000 ohms."),
+        ("wire red a20", 1u64, "A wire needs the two holes its ends are in, such as e20 and e21."),
+        ("wire red a20 z9", 1u64, "There is no hole called z9."),
+        ("wire red pin4 a20\nwire red pin4 a21", 2u64, "Nothing more fits beside pin4. Use one of the long rails to join several wires."),
+        ("light red e20 e22", 1u64, "A light's legs go in two holes next to each other in the same row."),
+        ("button d20 f22", 1u64, "A button sits across the groove in the middle, in rows E and F."),
+        ("wire red a20 a21\nwire red a21 a22", 2u64, "There is something in that hole already."),
+        ("wire red c5 a21", 1u64, "The ESP32-C3 board covers that hole."),
+        ("buzzer d20 d23\nwire red c21 a28", 2u64, "The buzzer covers that hole."),
+        ("light red e20 e21\nlight red e23 e24", 2u64, "There isn't enough room beside the red light."),
+        ("knob c17 c21", 1u64, "The ESP32-C3 board covers that hole."),
+    ] {
+        let found: Option<(u64, str)> = .None
+        let _l = read_layout(text) catch { Misread { line, why } => { found = .Some((line, why)); Layout {} } }
+        assert found == .Some((line, why.clone()))
+    }
+}
+
+test "wherever a part goes, its legs are in holes that were free" {
+    for kind in [Kind.Light { color: .Red }, Kind.Resistor { ohms: 330 }, Kind.Button, Kind.Knob, Kind.Sensor, Kind.Buzzer] {
+        let places: u64 = 0
+        for turned in [false, true] {
+            for row in 0..ROWS {
+                for col in 0..COLUMNS {
+                    let .Some((from, to)) = kind.ends_at(Hole { row, col }, turned) else { continue }
+                    let l = built(BLINK)
+                    let free = [l.is_free(h) for h in Part { id: 9, kind, from, to }.legs()]
+                    let id = l.add(kind, from, to) catch { Refused { .. } => continue }
+                    for ok in free { assert ok }
+                    places += 1u64
+                    // It can be put back where it is, and its holes are free again once it is gone.
+                    l.move_to(id, from, to)?
+                    l.remove(id)
+                    assert l.text() == BLINK && l.is_free(from) && l.is_free(to)
+                }
+            }
+        }
+        assert places > 0u64
+    }
+}
+
+test "eight lights are the most, and a hundred parts" {
+    let l = Layout {}
+    let lights: u64 = 0
+    let last = ""
+    for row in [ROW_A, ROW_E, ROW_F, ROW_J] {
+        for col in [19u64, 23u64, 27u64] { let _ = l.add(.Light { color: .Red }, Hole { row, col }, Hole { row, col: col + 1u64 }) catch { Refused { why } => { last = why; continue } }; lights += 1u64 }
+    }
+    assert lights == MOST_LIGHTS && last == "8 lights are the most that work at once."
+}

@@ -9,7 +9,7 @@ priv const BOARD_TOP: f32 = 12.6
 /// The metal lid over the chip, and the radio module it sits on.
 priv const LID_HALF: (f32, f32) = (5.6, 6.0)
 
-priv fn board_x() -> f32 { column(FIRST_PIN - 7u64) }
+priv fn board_x() -> f32 { circuit.column_x(circuit.FIRST_PIN - 7u64) }
 
 /// The middle of the radio module, at the board's right end.
 priv fn radio_x() -> f32 { board_x() + BOARD_LONG / 2.0 - 8.6 }
@@ -35,7 +35,7 @@ priv fn dev_board(mut m: solid.Mesh) {
     }
     m.slab(solid.Place.at(mid, 0.0, BOARD_LOW), solid.Slab { half: (BOARD_LONG / 2.0, BOARD_DEEP / 2.0), height: BOARD_TOP - BOARD_LOW, round: 1.6, bevel: 0.12, side: p.mask, top: p.print })
     for i in 0..15u64 {
-        for y in [ROWS[ROW_B], ROWS[ROW_I]] { header_pin(mut m, p, column(FIRST_PIN - i), y) }
+        for y in [circuit.ROW_Y[circuit.ROW_B], circuit.ROW_Y[circuit.ROW_I]] { header_pin(mut m, p, circuit.column_x(circuit.FIRST_PIN - i), y) }
     }
     module(mut m, p, radio_x())
     usb(mut m, p, mid - BOARD_LONG / 2.0)
@@ -126,11 +126,11 @@ priv fn board_printing(mid: f32) -> solid.Picture {
     // Tracks from the pins to the module and the parts beside it, with the usual slanted corners. The last five run
     // inside one another, so that none crosses the next.
     for i in 0..15u64 {
-        let x = column(FIRST_PIN - i)
+        let x = circuit.column_x(circuit.FIRST_PIN - i)
         for side in [-1.0f32, 1.0f32] {
             let from = std.f32.min(std.f32.max(x, mid - 2.6 - 0.4 * i.to_f32()), radio + 4.0)
             let bend = std.f32.min(8.6, 11.0 - 0.4 * i.to_f32())
-            p.line((x, side * ROWS[ROW_I]), (x, side * (bend + 0.6)), 0.28, track)
+            p.line((x, side * circuit.ROW_Y[circuit.ROW_I]), (x, side * (bend + 0.6)), 0.28, track)
             let slant = std.f32.min(0.6, std.f32.max(-0.6, from - x))
             p.line((x, side * (bend + 0.6)), (x + slant, side * bend), 0.28, track)
             p.line((x + slant, side * bend), (from, side * bend), 0.22, track)
@@ -142,12 +142,10 @@ priv fn board_printing(mid: f32) -> solid.Picture {
         p.dot(mid + x, y, 0.13, mask)
     }
     for i in 0..15u64 {
-        let x = column(FIRST_PIN - i)
-        for y in [ROWS[ROW_B], ROWS[ROW_I]] { p.dot(x, y, 1.0, gold) }
-        let used = i == LIGHT_PIN || i == GROUND_PIN
-        if used { p.box(x, ROWS[ROW_B] + 2.05, (1.2, 0.78), ink) }
-        p.text(FRONT_PINS[i], x, ROWS[ROW_B] + 2.05, label_size(FRONT_PINS[i]), 0.15, if used { mask } else { ink })
-        p.text(BACK_PINS[i], x, ROWS[ROW_I] - 2.05, label_size(BACK_PINS[i]), 0.15, ink)
+        let x = circuit.column_x(circuit.FIRST_PIN - i)
+        for y in [circuit.ROW_Y[circuit.ROW_B], circuit.ROW_Y[circuit.ROW_I]] { p.dot(x, y, 1.0, gold) }
+        p.text(circuit.FRONT_PINS[i], x, circuit.ROW_Y[circuit.ROW_B] + 2.05, label_size(circuit.FRONT_PINS[i]), 0.15, ink)
+        p.text(circuit.BACK_PINS[i], x, circuit.ROW_Y[circuit.ROW_I] - 2.05, label_size(circuit.BACK_PINS[i]), 0.15, ink)
     }
     p.text("BOOT", mid - 14.3, 4.0, 0.8, 0.15, ink)
     p.text("RST", mid - 10.9, -7.0, 0.8, 0.15, ink)

@@ -1,0 +1,75 @@
+namespace c3
+
+/// The first of the two analog-to-digital converters, which measures the voltage at pins 0 to 4. A program chooses a
+/// pin, starts one measurement and waits for the flag that says it is done. On a real chip that takes a few
+/// millionths of a second. Here the result is there at once.
+///
+/// Measuring without a break, and the second converter, aren't modelled.
+@derive(Copy)
+pub struct Meter {
+    /// The registers that only keep what was written to them.
+    priv control: u32 = 0x4000_0240
+    priv clock: u32 = 4
+    priv once: u32 = METER_NO_CHANNEL
+    priv enabled: u32 = 0
+    priv raw: u32 = 0
+    priv result: u32 = 0
+}
+
+/// No pin is chosen: channel 13.
+priv const METER_NO_CHANNEL: u32 = 0x1A00_0000
+priv const METER_FIRST: u32 = 0x8000_0000
+priv const METER_START: u32 = 0x2000_0000
+priv const METER_DONE: u32 = 0x8000_0000
+/// The choice of a clock for it. It has none until the program makes one.
+priv const METER_CLOCK: u32 = 0x60_0000
+/// Its bit in the chip's registers for clocks and resets.
+priv const METER_POWER: u32 = 0x1000_0000
+priv const METER_PINS: u64 = 5
+priv const METER_MOST: u32 = 4095
+
+/// How many thousandths of a volt read as 2000, for each setting of the attenuation. They are the typical values in
+/// Espressif's calibration code. A chip is a little off them, and each one by a different amount.
+priv const METER_2000_AT: [u32; 4] = [400, 550, 750, 1370]
+
+priv fn read_meter(m: Meter, offset: u32) -> Option<u32> {
+    match offset {
+        0x00 => .Some(m.control)
+        0x20 => .Some(m.once)
+        0x2C => .Some(m.result)
+        0x40 => .Some(m.enabled)
+        0x44 => .Some(m.raw)
+        0x48 => .Some(m.raw & m.enabled)
+        0x4C => .Some(0u32)
+        0x54 => .Some(m.clock)
+        _ => .None
+    }
+}
+
+/// Keeps what is written. True for a register that is modelled.
+priv fn write_meter(mut m: Meter, offset: u32, value: u32) -> bool {
+    match offset {
+        0x00 => m.control = value
+        0x20 => m.once = value
+        0x40 => m.enabled = value
+        0x4C => m.raw = m.raw & (value ^ 0xFFFF_FFFFu32)
+        0x54 => m.clock = value
+        // These can only be read.
+        0x2C | 0x44 | 0x48 => {}
+        _ => return false
+    }
+    true
+}
+
+/// The pin that a measurement is being asked for, once the start bit goes on.
+priv fn asks_for(m: Meter, before: u32) -> Option<u64> {
+    if before & METER_START != 0u32 || m.once & METER_START == 0u32 || m.once & METER_FIRST == 0u32 || m.clock & METER_CLOCK == 0u32 { return .None }
+    .Some((m.once >> 25u32 & 0xFu32).to_u64())
+}
+
+/// What the meter says for so many thousandths of a volt.
+priv fn finish(mut m: Meter, millivolts: u32) {
+    let per = METER_2000_AT[(m.once >> 23u32 & 3u32).to_u64()]
+    m.result = std.num.min((millivolts * 2000u32 + per / 2u32) / per, METER_MOST)
+    m.raw = m.raw | METER_DONE
+}

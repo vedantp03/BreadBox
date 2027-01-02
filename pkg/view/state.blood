@@ -12,42 +12,47 @@ pub enum Run {
     Stopped
 }
 
-/// A piece of a message. `place` is what a link shows, counted among the places on the workbench.
-pub struct Piece { pub text: str, pub place: Option<u64> = .None }
+/// A piece of a message. `place` is the name of what a link shows on the workbench, or "".
+pub struct Piece { pub text: str, pub place: str = "" }
 
 @derive(Copy, Eq)
 pub enum Who { Person, Guide }
 
-/// How far a program that Claude writes has got.
+/// How far a program or a circuit that Claude writes has got.
 @derive(Copy, Eq)
 pub enum Stage {
     Writing
     /// It had a mistake, and Claude is at it again.
     Mending
     Ready
-    /// It can't be built, and Claude has given up on it.
+    /// It can't be built or plugged in, and Claude has given up on it.
     Broken
-    /// The answer was stopped before the program was whole.
+    /// The answer was stopped before it was whole.
     CutOff
 }
 
-/// A program that came with an answer.
-pub struct Made { pub name: str = "", pub code: str = "", pub stage: Stage = .Writing }
+/// A program that came with an answer, or only a circuit, which has neither a name nor code.
+pub struct Made { pub circuit: bool = false, pub name: str = "", pub code: str = "", pub stage: Stage = .Writing }
 
 pub struct Said { pub who: Who, pub pieces: Vec<Piece>, pub made: Option<Made> = .None }
 
 /// What the right side shows below the program's messages.
 @derive(Copy, Eq)
-pub enum Tab { Chat, Code }
+pub enum Tab { Learn, Chat, Code }
 
 /// Why the program can't be built, and on which line.
 pub struct Mistake { pub line: u64, pub why: str }
+
+/// A light on the breadboard, and how bright it looks, from 0 to 1.
+@derive(Eq)
+pub struct Lamp { pub name: str, pub level: f32 = 0.0 }
 
 /// Everything the window shows.
 pub struct State {
     /// What the program is called.
     pub program: str = ""
-    pub tab: Tab = .Chat
+    pub tab: Tab = .Learn
+    pub learn: Learn = Learn {}
     /// The program's text, and the text of the one on the chip, even once that has crashed. There is none if only a
     /// finished file is there.
     pub code: Draft = Draft {}
@@ -55,8 +60,8 @@ pub struct State {
     pub has_code: bool = false
     pub mistake: Option<Mistake> = .None
     pub run: Run = .Paused
-    /// How bright the light looks, from 0 to 1.
-    pub light: f32 = 0.0
+    /// The lights on the breadboard, in the order of the drawing's lamps.
+    pub lamps: Vec<Lamp> = []
     /// How long the chip has been running, in tenths of a second.
     pub tenths: u64 = 0
     /// What the program sent, oldest first. The last line may not be finished yet.
@@ -65,11 +70,16 @@ pub struct State {
     pub problem: str = ""
     /// The drawing of the workbench, once there is one. It fills the stage.
     pub scene: Option<ui.ImageId> = .None
+    /// Whether a buzzer is plugged in, and whether the person wants to hear none of it.
+    pub has_buzzer: bool = false
+    pub muted: bool = false
     /// Whether the workbench was turned or zoomed, so there is a first view to go back to.
     pub moved: bool = false
-    /// The place that is marked, and which one it is.
+    /// The place that is marked, and its name for pointing, or "".
     pub marker: Option<Marker> = .None
-    pub shown: Option<u64> = .None
+    pub shown: str = ""
+    /// The parts, and what is being done with them.
+    pub dock: Dock = Dock {}
     /// What was said, oldest first.
     pub talk: Vec<Said> = []
     /// What is in the field.
@@ -91,9 +101,11 @@ pub enum Msg {
     Pause
     Resume
     Restart
-    /// The pointer took hold of the workbench, and has moved this far since.
-    Grab
-    Turn { dx: f32, dy: f32 }
+    /// Switch the sound off, or on again.
+    Mute
+    /// The pointer took hold of the workbench at `(x, y)` on the stage, and has moved this far since.
+    Grab { x: f32, y: f32 }
+    Turn { x: f32, y: f32, dx: f32, dy: f32 }
     /// A turn all of its own, for the arrow keys.
     Nudge { dx: f32, dy: f32 }
     /// Closer when `by` is above 1, with the pointer at `(x, y)` on the stage.
@@ -102,8 +114,33 @@ pub enum Msg {
     Home
     /// The pointer lets go at `(x, y)` on the stage. It was a click if it hadn't turned the workbench.
     Release { x: f32, y: f32 }
+    /// Something else took the pointer away.
+    LetGo
+    DoubleClick { x: f32, y: f32 }
+    /// The pointer is at `(x, y)` on the stage, with a part in the hand.
+    Hover { x: f32, y: f32 }
+    /// Take a part from the tray, or put it back.
+    Take { kind: circuit.Kind }
+    /// Pull a part out of the tray to `(x, y)`, and let go of it there.
+    Carry { kind: circuit.Kind, x: f32, y: f32 }
+    Put { x: f32, y: f32 }
+    /// Turn the part in the hand around.
+    Flip
+    /// The hand is empty again.
+    PutAway
+    /// Another color or value, for the part in the hand or the one that is marked.
+    Remake { kind: circuit.Kind }
+    /// Take the marked part into the hand, or off the breadboard.
+    PickUp
+    Remove
+    /// Turn the marked knob, or make it brighter at the marked sensor.
+    Set { to: f32 }
+    /// Undo the last change to the parts.
+    Undo
+    /// Show the part that the advice is about.
+    Heed
     /// Go to a place and mark it.
-    Show { place: u64 }
+    Show { place: str }
     /// Go to a step of the walk that shows a beginner around.
     Walk { step: u64 }
     /// Point at nothing any more.
@@ -115,6 +152,18 @@ pub enum Msg {
     /// Stop answering.
     Hush
     Open { tab: Tab }
+    /// Begin a project or go on with it, go back to one's own circuit, or go to the project after this one.
+    OpenProject { index: u64 }
+    CloseProject
+    NextProject
+    /// Take everything off the breadboard again, and begin with the program of the start.
+    StartOver
+    /// Mark where the next part goes, or stop doing that.
+    ShowStep
+    /// Do the step for the person.
+    DoStep
+    /// Ask Claude how to go about what there is to try.
+    Hint
     /// Change the program's text.
     Write { change: Change }
     /// Put what is on the clipboard in it.

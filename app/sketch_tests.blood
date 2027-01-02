@@ -13,7 +13,7 @@ test "a program that uses the whole language gets the answers the Mac's own comp
 
 /// A bench on which `code` runs, at time 0.
 priv fn bench_of(code: str) -> Bench {
-    let b = Bench {}
+    let b = wired_bench()
     b.ui.code = view.Draft.of(code)
     assert app.build(mut b, 0)
     b
@@ -23,11 +23,11 @@ test "the first program switches the light every half second" {
     let b = bench_of(sketch.EXAMPLE)
     assert b.ui.program == "Blink"
     play(mut b, 0, 400)
-    assert b.ui.light == 1.0f32
+    assert b.ui.lamps[0].level == 1.0f32
     play(mut b, 400, 800)
-    assert b.ui.light == 0.0f32
+    assert b.ui.lamps[0].level == 0.0f32
     play(mut b, 800, 1200)
-    assert b.ui.light == 1.0f32 && b.ui.run == .Running { percent: 100 }
+    assert b.ui.lamps[0].level == 1.0f32 && b.ui.run == .Running { percent: 100 }
     assert [(l.at, l.text.clone()) for l in b.ui.lines] == [(0u64, "on"), (5u64, "off"), (10u64, "on")]
 }
 
@@ -38,7 +38,7 @@ test "a dimmed light is as bright as the program says, without a tremble" {
         // The frames don't fit the thousandth of a second that one round of switching takes.
         for i in 0..20u64 {
             advance(mut b, (50u64 + i * 7u64) * MS)
-            assert std.f32.abs(b.ui.light - part) < 0.01f32
+            assert std.f32.abs(b.ui.lamps[0].level - part) < 0.01f32
         }
     }
 }
@@ -47,14 +47,14 @@ test "a dimmed light stays as bright as it was when the program crashes" {
     for (value, part) in [(64u64, 0.25f32), (128u64, 0.5f32), (192u64, 0.75f32)] {
         let b = bench_of("int a[3]; void setup() { pinMode(4, OUTPUT); analogWrite(4, $value); int i = 500000000; a[i] = 1; } void loop() { }")
         play(mut b, 0, 50)
-        assert b.ui.run == .Stopped && std.f32.abs(b.ui.light - part) < 0.01f32
+        assert b.ui.run == .Stopped && std.f32.abs(b.ui.lamps[0].level - part) < 0.01f32
     }
 }
 
 test "a breathing light gets brighter and darker again in small steps" {
     let b = bench_of("void setup() { } void loop() { for (int i = 0; i < 256; i++) { analogWrite(4, i); delay(2); } for (int i = 255; i >= 0; i--) { analogWrite(4, i); delay(2); } }")
     let seen: Vec<f32> = []
-    for i in 0..64u64 { play(mut b, i * 16u64, i * 16u64 + 16u64); seen.push(b.ui.light) }
+    for i in 0..64u64 { play(mut b, i * 16u64, i * 16u64 + 16u64); seen.push(b.ui.lamps[0].level) }
     for i in 1..seen.len() { assert std.f32.abs(seen[i] - seen[i - 1u64]) < 0.06f32 }
     assert seen[2] < 0.15f32 && seen[31] > 0.9f32 && seen[62] < 0.15f32
 }
@@ -65,7 +65,7 @@ test "a frame can end just as a dimmed light switches off" {
     // 50 nanoseconds are one instruction, so in a whole round of switching some of these frames end right there.
     for i in 1..22_000u64 {
         advance(mut b, 16u64 * MS + 50u64 * i)
-        assert std.f32.abs(b.ui.light - 1.0 / 256.0) < 0.001f32
+        assert std.f32.abs(b.ui.lamps[0].level - 1.0 / 256.0) < 0.001f32
     }
 }
 

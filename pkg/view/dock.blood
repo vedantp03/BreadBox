@@ -1,0 +1,289 @@
+/// The dock at the bottom of the stage: a tray with parts, and above it what can be done with the one in the hand or
+/// the one that is marked.
+namespace view
+
+/// What is in the tray.
+pub const TRAY: [circuit.Kind; 7] = [.Light { color: .Red }, .Resistor { ohms: 330 }, .Button, .Knob, .Sensor, .Buzzer, .Wire { color: .Yellow }]
+
+/// A hole that lights up because something is joined to it, where it is on the stage.
+@derive(Copy, Eq)
+pub struct Dot { pub x: f32, pub y: f32, pub r: f32, pub main: bool = false }
+
+/// Where a leg of the next part goes, in a project.
+@derive(Eq)
+pub struct Mark { pub x: f32, pub y: f32, pub r: f32, pub label: str = "" }
+
+/// The part that is marked, and what the dock says about it.
+@derive(Eq)
+pub struct Picked { pub name: str, pub about: str, pub part: circuit.Part }
+
+pub struct Dock {
+    /// Small drawings of what is in the tray, in the same order.
+    pub pictures: Vec<ui.ImageId> = []
+    /// The part in the hand, and whether it was on the breadboard before.
+    pub held: Option<circuit.Kind> = .None
+    pub moving: bool = false
+    /// What to do with it, or why it can't go where the pointer is.
+    pub hint: str = ""
+    pub refused: bool = false
+    pub picked: Option<Picked> = .None
+    pub dots: Vec<Dot> = []
+    /// In a project, the part that comes next and where it goes, if the person wants to see that.
+    pub wanted: Option<circuit.Kind> = .None
+    pub marks: Vec<Mark> = []
+    /// Whether there is a change to undo.
+    pub undo: bool = false
+    pub advice: Option<circuit.Advice> = .None
+}
+
+/// Room that the dock takes at the bottom of the stage, with only the tray in it.
+pub const DOCK_H: f32 = BAR_H + DOCK_GAP + TRAY_H
+
+priv const DOCK_W: f32 = 488.0
+priv const DOCK_GAP: f32 = 10.0
+priv const TRAY_H: f32 = 72.0
+priv const PICTURE: f32 = 44.0
+priv const PANEL_X: f32 = 16.0
+priv const PANEL_TEXT: f32 = DOCK_W - 2.0 * PANEL_X
+/// How far a part is pulled before that is more than a click.
+priv const PULL: f32 = 6.0
+
+priv fn dock_font() -> ui.Font { ui.Font.sized(13.0, ui.FACE_REGULAR) }
+
+/// The holes that belong together, under the bars and the dock.
+priv fn dots(mut v: ui.View<Msg>, all: Vec<Dot>) {
+    v.stack("dots", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for d in all {
+            let r = if d.main { d.r * 1.5 } else { d.r }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(d.x - r, d.y - r, 2.0 * r, 2.0 * r), fill: if d.main { ui.Color.clear() } else { faded(C_POINT, 0.85) }, radius: r, border_w: if d.main { 2.5 } else { 0.0 }, border_color: ink(C_POINT) })
+        }
+    }
+}
+
+/// The places for the next part, with a word beside a leg that has to be the right one.
+priv fn marks(mut v: ui.View<Msg>, all: Vec<Mark>) {
+    let through = v.style(ui.Style { blocks_input: false })
+    let pill = v.style(ui.Style { bg: .Some(ink(C_HERE)), radius: 8.0, blocks_input: false })
+    let text = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(ui.Color.from_rgb(0xFFFFFF, 1.0)) })
+    v.stack("marks", ui.Box { w: .Fill, h: .Fill, style: through }) { mut v =>
+        for m in all {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(m.x - m.r, m.y - m.r, 2.0 * m.r, 2.0 * m.r), fill: faded(C_HERE, 0.3), radius: m.r, border_w: 2.5, border_color: ink(C_HERE) })
+        }
+        for i in 0..all.len() {
+            let m = all[i]
+            if m.label.is_empty() { continue }
+            let w = v.measure_text(m.label, ui.Font.sized(11.0, ui.FACE_SEMIBOLD)).ceil() + 14.0
+            // To the left of the hole, because the other leg is on the right.
+            v.col_ix(i, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.max(m.x - m.r - 6.0 - w, 0.0), top: std.f32.max(m.y - 8.0, 0.0) }, style: through }) { mut v => v.row("pill", ui.Box { w: .Fixed(w), h: .Fixed(16.0), align: .Center, justify: .Center, style: pill }) { mut v => v.text_box("label", m.label, .Hug, .Fixed(14.0), text) } }
+        }
+    }
+}
+
+priv fn dock(mut v: ui.View<Msg>, s: State, size: ui.Size) {
+    let d = s.dock
+    if d.held is .Some(_) {
+        v.key(.Escape, ui.Mods {}, .PutAway)
+        v.key(.Char { ch: 'r' }, ui.Mods {}, .Flip)
+    } else if d.picked is .Some(_) { for key in [ui.KeyIn.Backspace, ui.KeyIn.Delete] { v.key(key, ui.Mods {}, .Remove) } }
+    // Over the program or with words in the question, it is those that a person means.
+    if d.undo && (s.tab is .Learn || s.tab is .Chat && s.question.is_empty()) { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo) }
+    let through = v.style(ui.Style { blocks_input: false })
+    v.col("dock", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), pad: ui.Insets { bottom: BAR_H + DOCK_GAP }, gap: 8.0, align: .Center, justify: .End, style: through }) { mut v =>
+        if d.held is .Some(kind) { held_panel(mut v, d, kind) } else if d.picked is .Some(p) { picked_panel(mut v, p, d.advice) } else if d.advice is .Some(a) { advice_panel(mut v, a) } else if !s.moved && s.marker is .None {
+            let hint = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink(C_FAINT)), text_align: .Some(.Center), blocks_input: false })
+            v.text_box("hint", "Drag to turn, scroll to zoom, click a part to see what it is", .Fixed(DOCK_W), .Fixed(18.0), hint)
+        }
+        tray(mut v, d)
+    }
+}
+
+/// An overlay keeps every press that lands on it from the workbench behind it, and its buttons still get theirs.
+priv fn panel_style(mut v: ui.View<Msg>, edge: ui.Color) -> ui.StyleId { v.style(ui.Style { overlay: true, bg: .Some(ink(C_SIDE)), radius: 12.0, border_w: 1.0, border: .Some(edge), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.35 }) }
+
+// The tray.
+
+priv fn tray(mut v: ui.View<Msg>, d: Dock) {
+    let look = panel_style(mut v, ink(C_LINE))
+    let rule = v.style(ui.Style { bg: .Some(ink(C_LINE)) })
+    v.row("tray", ui.Box { w: .Fixed(DOCK_W), h: .Fixed(TRAY_H), pad: ui.Insets.xy(5.0, 5.0), align: .Center, style: look }) { mut v =>
+        for i in 0..TRAY.len() { tray_part(mut v, d, i) }
+        v.spacer("before", .Fixed(4.0), .Fixed(1.0))
+        v.rect("rule", ui.Box { w: .Fixed(1.0), h: .Fixed(TRAY_H - 30.0), style: rule })
+        v.spacer("after", .Fixed(4.0), .Fixed(1.0))
+        undo_button(mut v, d.undo)
+    }
+}
+
+priv fn tray_name(k: circuit.Kind) -> str {
+    match k {
+        .Light { .. } => "Light"
+        .Resistor { .. } => "Resistor"
+        .Wire { .. } => "Wire"
+        .Sensor => "Sensor"
+        _ => k.name()
+    }
+}
+
+priv fn tray_part(mut v: ui.View<Msg>, d: Dock, i: u64) {
+    let kind = TRAY[i]
+    let here = if d.held is .Some(k) { !d.moving && k.word() == kind.word() } else { false }
+    let wanted = if d.wanted is .Some(k) { d.held is .None && k.word() == kind.word() } else { false }
+    let style = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(if here { ink(C_POINT) } else if wanted { ink(C_GOOD) } else { ui.Color.clear() }), hover_border: .Some(if here { ink(C_POINT) } else if wanted { ink(C_GOOD) } else { ink(C_PRESS) }), focus_for: v.scope_id().index(i) })
+    let text = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(ink(if here { C_POINT } else if wanted { C_GOOD } else { C_MUTED })), text_align: .Some(.Center) })
+    v.col_ix(i, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style }) { mut v =>
+        // For the keyboard and screen readers. What can be dragged gets no clicks from the mouse.
+        v.on_click(.Take { kind })
+        v.on_drag { ev =>
+            if std.f32.hypot(ev.dx, ev.dy) < PULL { return if ev.kind is .End { .Some(Msg.Take { kind }) } else { .None } }
+            match ev.kind {
+                .Move => .Some(Msg.Carry { kind, x: ev.x, y: ev.y })
+                .End => .Some(Msg.Put { x: ev.x, y: ev.y })
+                .Cancel => .Some(Msg.PutAway)
+                .Start => .None
+            }
+        }
+        v.describe(if here { ui.SELECTED } else { 0 }, kind.word())
+        if i < d.pictures.len() { v.image("picture", ui.Size { w: PICTURE, h: PICTURE }, d.pictures[i]) } else { v.spacer("picture", .Fixed(PICTURE), .Fixed(PICTURE)) }
+        v.text_box("name", tray_name(kind), .Fill, .Fixed(14.0), text)
+    }
+}
+
+priv fn undo_button(mut v: ui.View<Msg>, ready: bool) {
+    let look = ui.Style { radius: 8.0, focus_for: v.scope_id().child("undo") }
+    if ready { look.hover_bg = .Some(ink(C_HOVER)); look.pressed_bg = .Some(ink(C_PRESS)) }
+    let style = v.style(look)
+    let text = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(if ready { ink(C_MUTED) } else { faded(C_FAINT, 0.5) }), text_align: .Some(.Center) })
+    v.spacer("gap", .Fixed(4.0), .Fixed(1.0))
+    v.col("undo", ui.Box { w: .Fixed(50.0), h: .Fill, align: .Center, justify: .Center, style }) { mut v =>
+        if ready { v.on_click(.Undo) }
+        v.describe(if ready { 0 } else { ui.DISABLED }, "Undo")
+        v.row("mark", ui.Box { w: .Fixed(PICTURE), h: .Fixed(PICTURE), align: .Center, justify: .Center }) { mut v => symbol(mut v, "arrow.uturn.backward", 15.0, if ready { C_TEXT } else { C_PRESS }) }
+        v.text_box("name", "Undo", .Fill, .Fixed(14.0), text)
+    }
+}
+
+// Above it.
+
+/// A few lines of text, already broken to the width of the panel.
+priv fn panel_text(mut v: ui.View<Msg>, lines: Vec<Row>, rgb: u32) {
+    let text = type_style(mut v, 13.0, ui.FACE_REGULAR, rgb)
+    v.col("text", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        for i in 0..lines.len() { v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(18.0), align: .Center }) { mut v => for r in lines[i].runs { v.text_box("text", r.text, .Fill, .Fixed(17.0), text) } } }
+    }
+}
+
+/// `said` is what a screen reader says when it appears or changes.
+priv fn panel(mut v: ui.View<Msg>, key: str, edge: ui.Color, said: str, body: (mut ui.View<Msg>) -> ()) {
+    let look = panel_style(mut v, edge)
+    v.col(key, ui.Box { w: .Fixed(DOCK_W), h: .Hug, pad: ui.Insets { left: PANEL_X, right: PANEL_X - 6.0, top: 9.0, bottom: 11.0 }, gap: 5.0, style: look }) { mut v =>
+        v.describe(0, said)
+        v.describe_live_polite()
+        body(mut v)
+    }
+}
+
+priv fn held_panel(mut v: ui.View<Msg>, d: Dock, kind: circuit.Kind) {
+    let lines = wrap(mut v, [Piece { text: d.hint.clone() }], dock_font(), PANEL_TEXT)
+    let title = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, C_TEXT)
+    panel(mut v, "held", if d.refused { faded(C_WARN, 0.7) } else { faded(C_POINT, 0.55) }, d.hint) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("name", if d.moving { "Move the ${kind.noun()}" } else if kind is .Resistor { .. } { "Resistor" } else { kind.name() }, .Hug, .Fixed(18.0), title)
+            v.spacer("space", .Fill, .Fixed(1.0))
+            if !d.moving { choices(mut v, kind) }
+            if kind is .Light { .. } | .Resistor { .. } { quiet_button(mut v, "flip", "Turn (R)", .Flip) }
+            quiet_button(mut v, "done", if d.moving { "Cancel" } else { "Done" }, .PutAway)
+        }
+        panel_text(mut v, lines, if d.refused { C_WARN } else { C_MUTED })
+    }
+}
+
+/// The part that is marked. What is the matter with it comes before what it is for.
+priv fn picked_panel(mut v: ui.View<Msg>, p: Picked, advice: Option<circuit.Advice>) {
+    let why: Option<circuit.Advice> = if advice is .Some(a) && a.part == .Some(p.part.id) && !(a.sort is .Unfinished) { .Some(a.clone()) } else { .None }
+    let about = if why is .Some(a) { a.why.clone() } else { p.about.clone() }
+    let lines = wrap(mut v, [Piece { text: about.clone() }], dock_font(), PANEL_TEXT)
+    let title = type_style(mut v, 13.0, ui.FACE_SEMIBOLD, C_TEXT)
+    let kind = p.part.kind
+    panel(mut v, "picked", if why is .Some(_) { faded(C_WARN, 0.55) } else { faded(C_POINT, 0.55) }, "${p.name}. $about") { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(28.0), gap: 4.0, align: .Center }) { mut v =>
+            v.text_box("name", if kind is .Resistor { .. } { "Resistor" } else { p.name }, .Hug, .Fixed(18.0), title)
+            v.spacer("space", .Fill, .Fixed(1.0))
+            if kind is .Knob | .Sensor { slider(mut v, if kind is .Knob { "How far it is turned" } else { "How bright it is" }, p.part.set, kind is .Sensor) } else { choices(mut v, kind) }
+            v.spacer("gap", .Fixed(2.0), .Fixed(1.0))
+            quiet_button(mut v, "move", "Move", .PickUp)
+            quiet_button(mut v, "remove", "Remove", .Remove)
+            close_button(mut v)
+        }
+        panel_text(mut v, lines, if why is .Some(_) { C_WARN } else { C_MUTED })
+    }
+}
+
+/// The colors or values that a part comes in.
+priv fn choices(mut v: ui.View<Msg>, kind: circuit.Kind) {
+    match kind {
+        .Light { color } => for i in 0..circuit.LIGHT_COLORS.len() { swatch(mut v, i, circuit.LIGHT_COLORS[i], circuit.LIGHT_COLORS[i] == color, .Light { color: circuit.LIGHT_COLORS[i] }) }
+        .Wire { color } => for i in 0..circuit.WIRE_COLORS.len() { swatch(mut v, i, circuit.WIRE_COLORS[i], circuit.WIRE_COLORS[i] == color, .Wire { color: circuit.WIRE_COLORS[i] }) }
+        .Resistor { ohms } => {
+            let unit = type_style(mut v, 12.0, ui.FACE_REGULAR, C_FAINT)
+            for i in 0..circuit.RESISTORS.len() { value(mut v, i, circuit.RESISTORS[i], circuit.RESISTORS[i] == ohms) }
+            v.text_box("unit", "ohms", .Hug, .Fixed(16.0), unit)
+        }
+        _ => {}
+    }
+}
+
+priv fn swatch(mut v: ui.View<Msg>, i: u64, color: circuit.Color, here: bool, kind: circuit.Kind) {
+    let style = v.style(ui.Style { radius: 11.0, border_w: 2.0, border: .Some(if here { ink(C_POINT) } else { ui.Color.clear() }), hover_border: .Some(if here { ink(C_POINT) } else { ink(C_FAINT) }), focus_for: v.scope_id().index(i) })
+    let dot = v.style(ui.Style { radius: 7.0, bg: .Some(ink(color.plastic())), border_w: 1.0, border: .Some(faded(C_TEXT, if color is .Black { 0.35 } else { 0.1 })) })
+    v.row_ix(i, ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style }) { mut v =>
+        v.on_click(.Remake { kind })
+        v.describe(if here { ui.SELECTED } else { 0 }, color.name())
+        v.rect("dot", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: dot })
+    }
+}
+
+priv fn value(mut v: ui.View<Msg>, i: u64, ohms: u32, here: bool) {
+    let look = ui.Style { radius: 6.0, focus_for: v.scope_id().index(i) }
+    if here { look.bg = .Some(faded(C_POINT, 0.2)) } else { look.hover_bg = .Some(ink(C_HOVER)); look.pressed_bg = .Some(ink(C_PRESS)) }
+    let style = v.style(look)
+    let text = type_style(mut v, 12.0, ui.FACE_MEDIUM, if here { C_POINT } else { C_FAINT })
+    v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(24.0), pad: ui.Insets.xy(7.0, 0.0), align: .Center, style }) { mut v =>
+        v.on_click(.Remake { kind: .Resistor { ohms } })
+        v.describe(if here { ui.SELECTED } else { 0 }, "${circuit.grouped(ohms)} ohms")
+        v.text_box("value", circuit.grouped(ohms), .Hug, .Fixed(16.0), text)
+    }
+}
+
+priv const SLIDER_W: f32 = 124.0
+priv const GRIP: f32 = 16.0
+
+/// How far a slider's grip can be from the left, for a pointer at `x` on it.
+priv fn slid(x: f32, w: f32) -> f32 { std.f32.min(std.f32.max((x - GRIP / 2.0) / std.f32.max(w - GRIP, 1.0), 0.0), 1.0) }
+
+priv fn slider(mut v: ui.View<Msg>, label: str, at: f32, sun: bool) {
+    if sun { v.row("dark", ui.Box { w: .Fixed(16.0), h: .Fixed(24.0), align: .Center }) { mut v => symbol(mut v, "moon.fill", 10.0, C_FAINT) } }
+    let style = v.style(ui.Style { focus_for: v.scope_id().child("slider") })
+    v.stack("slider", ui.Box { w: .Fixed(SLIDER_W), h: .Fixed(24.0), style }) { mut v =>
+        let way = (SLIDER_W - GRIP) * at
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(GRIP / 2.0, 10.0, SLIDER_W - GRIP, 4.0), fill: ink(C_PRESS), radius: 2.0 })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(GRIP / 2.0, 10.0, way, 4.0), fill: ink(C_POINT), radius: 2.0 })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(way, 12.0 - GRIP / 2.0, GRIP, GRIP), fill: ink(C_TEXT), radius: GRIP / 2.0 })
+        v.describe(0, label)
+        v.describe_range(at * 100.0, 0.0, 100.0, true, true)
+        v.on_drag { ev => if ev.kind is .Cancel { .None } else { .Some(Msg.Set { to: slid(ev.x - ev.rect.x, ev.rect.w) }) } }
+    }
+    if sun { v.row("bright", ui.Box { w: .Fixed(18.0), h: .Fixed(24.0), align: .Center }) { mut v => symbol(mut v, "sun.max.fill", 11.0, C_FAINT) } }
+}
+
+priv fn advice_panel(mut v: ui.View<Msg>, a: circuit.Advice) {
+    let calm = a.sort is .Unfinished
+    let room = PANEL_TEXT - 26.0 - (if a.part is .Some(_) { 78.0 } else { 0.0 })
+    let lines = wrap(mut v, [Piece { text: a.why.clone() }], dock_font(), room)
+    panel(mut v, "advice", if calm { ink(C_LINE) } else { faded(C_WARN, 0.55) }, a.why) { mut v =>
+        v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.row("mark", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v => symbol(mut v, if calm { "lightbulb" } else { "exclamationmark.triangle.fill" }, 12.0, if calm { C_FAINT } else { C_WARN }) }
+            panel_text(mut v, lines, if calm { C_MUTED } else { C_TEXT })
+            if a.part is .Some(_) { link_button(mut v, "heed", "Show me", true, .Heed) }
+        }
+    }
+}

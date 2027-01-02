@@ -1,0 +1,52 @@
+/// What the buzzers sound like: the voltage across them, as sound that the Mac can play, and which note that is.
+namespace app
+
+pub const SAMPLES_PER_SECOND: u64 = 48_000
+priv const TICKS_PER_SAMPLE: u64 = c3.TICKS_PER_SECOND / SAMPLES_PER_SECOND
+/// Slower than this, in times per second, it is a row of clicks and no note.
+priv const LOWEST_NOTE: u64 = 20
+/// Sound that nobody takes isn't kept for longer than a quarter of a second.
+priv const MOST_SAMPLES: u64 = SAMPLES_PER_SECOND / 4
+
+struct Ear {
+    /// The average voltage in each 48,000th of a second, oldest first. Whoever plays it takes it away.
+    samples: Vec<f32> = []
+    priv sum: f32 = 0.0
+    priv filled: u64 = 0
+    /// How long it has been listening, when the voltage last went up, and how long before that it had.
+    priv now: u64 = 0
+    priv high: bool = false
+    priv risen: u64 = 0
+    priv period: u64 = 0
+}
+
+/// Listens to `volts` for `ticks`.
+fn Ear.hear(mut e: Ear, volts: f32, ticks: u64) {
+    let high = std.f32.abs(volts) > 1.0
+    if high && !e.high { e.period = e.now - e.risen; e.risen = e.now }
+    e.high = high
+    e.now += ticks
+    let left = ticks
+    while left > 0u64 {
+        let part = std.num.min(left, TICKS_PER_SAMPLE - e.filled)
+        e.sum += volts * part.to_f64().to_f32()
+        e.filled += part
+        left -= part
+        if e.filled == TICKS_PER_SAMPLE {
+            e.samples.push(e.sum / TICKS_PER_SAMPLE.to_f64().to_f32())
+            e.sum = 0.0
+            e.filled = 0
+        }
+    }
+    if e.samples.len() > MOST_SAMPLES { e.samples.drop_front(e.samples.len() - MOST_SAMPLES) }
+}
+
+/// Hands over what was heard since the last time.
+fn Ear.take(mut e: Ear) -> Vec<f32> { std.mem.replace(mut e.samples, []) }
+
+/// How many times each second the voltage goes up and down at the moment, or 0 if it is quiet.
+fn Ear.tone(e: Ear) -> u32 {
+    let longest = c3.TICKS_PER_SECOND / LOWEST_NOTE
+    if e.period == 0u64 || e.period > longest || e.now - e.risen > std.num.min(2u64 * e.period + TICKS_PER_SAMPLE, longest) { return 0 }
+    ((c3.TICKS_PER_SECOND + e.period / 2u64) / e.period).to_u32()
+}
