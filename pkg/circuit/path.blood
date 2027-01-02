@@ -31,12 +31,6 @@ fn Layout.map(l: Layout) -> Map {
 /// The same without the ways through some of the parts.
 fn Map.without(m: Map, parts: Vec<u64>) -> Map { Map { reached: m.reached.clone(), steps: [s for s in m.steps if !parts.contains(s.part)], pins: m.pins.clone() } }
 
-/// The same without the ways past some pins. Where a pin is only there to look, the parts beside it are there for the pin.
-fn Map.around(m: Map, pins: u32) -> Map {
-    let looks = [r.pins.any({ n => pins & bit(n) != 0u32 }) for r in m.reached]
-    Map { reached: m.reached.clone(), steps: [s for s in m.steps if !looks[s.from] && !looks[s.to]], pins: m.pins.clone() }
-}
-
 fn Map.strips_of(m: Map, wanted: Pin -> bool) -> Vec<u64> { [strip for (pin, strip) in m.pins if wanted(pin)] }
 
 /// The strips of those pins that a program can switch and that are in `pins`.
@@ -62,6 +56,38 @@ fn Map.way_between(m: Map, from: Vec<u64>, to: Vec<u64>, except: u64) -> Option<
         for s in m.steps { if s.from == at && s.part != except && !seen[s.to] { seen[s.to] = true; came[s.to] = .Some(s); queue.push(s.to) } }
     }
     .None
+}
+
+/// Whether current that comes out of a part at a strip can go on to one of these. It can't if 3.3 or 5 volts are there.
+fn Map.leads_to(m: Map, strip: u64, to: Vec<u64>, except: u64) -> bool { !m.reached[strip].volts3 && !m.reached[strip].volts5 && m.way_between([strip], to, except) is .Some(_) }
+
+/// Whether current can get to a light or a buzzer from 3.3 or 5 volts or a pin in `outs`, and whether it can go on from
+/// there to ground or a pin in `backs`.
+fn Map.ends_of(m: Map, p: Part, outs: u32, backs: u32) -> (bool, bool) {
+    let (from, to) = (m.strips_of({ q => q is .Volts3 | .Volts5 }), m.strips_of({ q => q is .Ground }))
+    for s in m.switched(outs) { from.push(s) }
+    for s in m.switched(backs) { to.push(s) }
+    let (ins, ends): (Vec<Hole>, Vec<Hole>) = if p.kind.is_light() { ([p.from], [p.to]) } else { (p.legs(), p.legs()) }
+    (ins.any({ h => !m.reached[h.strip()].ground && m.way_between(from, [h.strip()], p.id) is .Some(_) }), ends.any({ h => m.leads_to(h.strip(), to, p.id) }))
+}
+
+/// The pins that see the voltage at one side of a part: those it is joined to, or else those behind resistors and buttons.
+fn Layout.pins_at(l: Layout, m: Map, side: u64, except: u64) -> Vec<u64> {
+    let (nets, all): (Vec<u64>, Vec<u64>) = ([m.reached[side].net], [])
+    let next: u64 = 0
+    while next < nets.len() {
+        let here = m.reached[nets[next]]
+        next += 1u64
+        for n in here.pins { all.push(n) }
+        if !here.pins.is_empty() || here.ground || here.volts3 || here.volts5 { continue }
+        for q in l.parts {
+            if !(q.kind is .Resistor { .. } | .Button) || q.id == except { continue }
+            let legs = q.legs()
+            let ends: Vec<u64> = [m.reached[legs[0].strip()].net, m.reached[legs[1].strip()].net]
+            if ends.contains(here.net) { for net in ends { if !nets.contains(net) { nets.push(net) } } }
+        }
+    }
+    all
 }
 
 /// A round trip of the current: where it leaves the board, the parts it goes through, and where it comes back.

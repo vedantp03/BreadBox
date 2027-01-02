@@ -103,6 +103,10 @@ pub fn grouped(n: u32) -> str { if n < 1_000u32 { "$n" } else { "${n / 1_000u32}
 
 pub fn Kind.is_wire(k: Kind) -> bool { k is .Wire { .. } }
 pub fn Kind.is_light(k: Kind) -> bool { k is .Light { .. } }
+/// Whether current has to go through it for it to do anything.
+pub fn Kind.is_load(k: Kind) -> bool { k is .Light { .. } | .Buzzer }
+/// Whether a hand can change it.
+pub fn Kind.is_moved(k: Kind) -> bool { k is .Button | .Knob | .Sensor }
 
 /// Whether its two ends can be put in holes of their own, because its legs bend.
 pub fn Kind.is_loose(k: Kind) -> bool { k is .Wire { .. } | .Resistor { .. } }

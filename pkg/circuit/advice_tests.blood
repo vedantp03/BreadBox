@@ -9,6 +9,11 @@ priv const BUTTON: str = "button e20 f22\nwire yellow pin5 a20\nwire black gnd a
 priv const KNOB: str = "knob c20 c24\nwire black gnd a20\nwire yellow pin3 a22\nwire red 3v3 a24\n"
 priv const SENSOR: str = "sensor e20 e21\nresistor 10000 c21 c26\nwire red 3v3 a20\nwire yellow pin3 a21\nwire black gnd a26\n"
 
+priv fn io_at(h: Hole) -> Option<u64> {
+    for (pin, front, i) in board_pins() { if pin_hole(front, i) == h { if pin is .Io { number } { return .Some(number) } } }
+    .None
+}
+
 test "nothing is said about circuits that work" {
     assert told(BLINK, DRIVES_4) == "" && told("", Watch {}) == ""
     assert told(BUTTON, Watch { settled: true, read: 32 }) == ""
@@ -178,6 +183,31 @@ test "a light and a button on a line without ground say so" {
     assert told(text, only).contains("no way from the red light back to ground")
     let between = "light red e26 e27\nresistor 330 c21 c26\nwire red pin4 a21\nwire blue pin7 a27"
     assert told(between, only).contains("no way from the red light back to ground") && told(between, Watch { settled: true, driven: 144 }) == ""
+}
+
+test "a light says which pin should switch it, and which way around it goes" {
+    // The program only reads the pin.
+    assert told(BLINK, Watch { settled: true, read: 16 }) == "The red light is connected to pin 4, but the program hasn't made that pin an output yet. Write pinMode(4, OUTPUT) in setup."
+    // From 3.3 volts through the resistor and then into the shorter leg.
+    assert told("light green e27 e26\nresistor 330 b21 b26\nwire red 3v3 a21\nwire blue pin5 a27", Watch { settled: true, driven: 32 }).contains("The green light is in backwards")
+    // Two lights one after the other need 2 x 1.75 volts, which 3.3 volts can't give. 5 volts can.
+    let two = "light red e20 e21\nlight red e25 e26\nwire white a21 a25\nresistor 330 c26 c30\nwire red 5v a20\nwire black gnd a30"
+    assert told(two, Watch { settled: true }) == "" && told(two.replace("5v", "3v3"), Watch { settled: true }).contains("Too little gets through the red light")
+}
+
+test "a button that is measured needs something that holds its pin" {
+    let text = "button e20 f22\nwire yellow pin3 a20\nwire black gnd a22\n"
+    let measures = Watch { settled: true, measured: 8, loose: 8 }
+    // analogRead lets go of the pin, so INPUT_PULLUP wouldn't help.
+    assert told(text, measures).contains("Put a resistor of 10,000 ohms from pin 3 to 3V3.")
+    assert told(text.replace("black gnd", "red 3v3"), measures).contains("Put a resistor of 10,000 ohms from pin 3 to GND.")
+    assert told("${text}resistor 10000 b20 b25\nwire red 3v3 a25", Watch { settled: true, measured: 8 }) == ""
+}
+
+test "a button that switches a light and has lost its other side isn't led into a short circuit" {
+    // The light has a way of its own, so only the button is left without one.
+    let text = "button e20 f22\nwire yellow pin4 a20\nresistor 330 b20 b25\nlight red e25 e26\nwire black gnd a26\nwire white a22 a29"
+    assert told(text, DRIVES_4) == "The button is on pin 4, but the program uses that pin as an output. Connect that side to another pin instead."
 }
 
 test "a light sensor between two pins is the same either way round" {
