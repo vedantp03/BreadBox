@@ -304,7 +304,7 @@ fn Hands.flip(mut h: Hands, l: circuit.Layout, s: Stage) -> bool {
     true
 }
 
-/// Keeps the layout as it is, to come back to.
+/// Keeps the layout to come back to, with no button held down.
 fn Hands.remember(mut h: Hands, l: circuit.Layout) {
     let then = l.clone()
     // Nobody holds a button down any more by the time that it comes back.
