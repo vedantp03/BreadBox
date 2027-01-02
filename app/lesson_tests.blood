@@ -164,6 +164,99 @@ test "with a large resistor too, a light that doesn't follow the knob doesn't co
     }
 }
 
+/// Plugs in exactly these parts, in place of what was there.
+priv fn Table.wires(mut t: Table, text: str) needs { std.sys.Fs } {
+    let wrong = ""
+    t.w.b.layout = circuit.read_layout(text) catch { circuit.Misread { line, why } => { wrong = "line $line: $why"; circuit.Layout {} } }
+    assert wrong == ""
+    t.w.changed()
+    t.w.catch_up()
+}
+
+test "what an unfinished circuit does by itself doesn't count as the program's work" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // The light is on without any program, and then it is wired as the steps say.
+        let t = table("")
+        defer t.talk.close()
+        t.does(.OpenProject { index: 0 })
+        let blink = learn.projects()[0].model.clone()
+        t.wires(blink.replace("yellow pin4", "red 3v3"))
+        t.goes_on(500)
+        assert t.w.b.ui.lamps[0].level > 0.05
+        t.wires(blink)
+        t.goes_on(500)
+        assert t.lesson().done == [true, true, true, true, false, false, false] && t.lesson().step == 4u64
+        // A button that switches the light itself, with nothing for the program to do.
+        t.does(.OpenProject { index: 1 })
+        t.wires("light red e26 e27\nresistor 330 c21 c26\nbutton e22 f24\nwire red 3v3 j24\nwire yellow a22 a21\nwire black gnd a27\n")
+        t.plays_with("button")
+        t.wires(learn.projects()[1].model)
+        t.goes_on(500)
+        assert t.lesson().code && t.lesson().end is .None && t.w.lesson.done.is_empty()
+        for i in 0..t.lesson().done.len() { assert t.lesson().done[i] == !learn.projects()[1].steps[i].is_code() }
+    }
+}
+
+test "what there is to try doesn't count under an unfinished circuit either" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("")
+        defer t.talk.close()
+        t.tries(0, [], last_code(0))
+        assert t.lesson().end is .Some(_)
+        // It blinks fast for two seconds and then stays on, while the light's way back is a pin instead of ground.
+        let blink = learn.projects()[0].model.clone()
+        t.wires(blink.replace("black gnd", "black pin5"))
+        t.w.b.ui.code.put("void setup() {\n  pinMode(4, OUTPUT); pinMode(5, OUTPUT);\n  for (int i = 0; i < 10; i++) { digitalWrite(4, HIGH); delay(100); digitalWrite(4, LOW); delay(100); }\n  digitalWrite(4, HIGH);\n}\nvoid loop() { delay(10); }")
+        t.does(.Run)
+        t.goes_on(2_500)
+        t.wires(blink)
+        t.goes_on(1_000)
+        let .Some(end) = t.lesson().end else { assert false; return }
+        assert !end.more_done && t.w.lesson.done == ["blink"]
+    }
+}
+
+test "the program can be there before the circuit is" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for i in 0..learn.projects().len() {
+            let t = table("")
+            defer t.talk.close()
+            let p = learn.projects()[i].clone()
+            t.does(.OpenProject { index: i })
+            t.w.b.ui.code.put(last_code(i))
+            t.does(.Run)
+            for s in p.steps {
+                if s.is_code() { continue }
+                t.goes_on(200)
+                assert !t.lesson().code
+                t.does(.DoStep)
+            }
+            t.plays_with(p.id)
+            assert t.lesson().end is .Some(_) && t.w.lesson.done == [p.id.clone()]
+        }
+    }
+}
+
+test "a step that was done is still done when a wire was out for a moment" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = table("")
+        defer t.talk.close()
+        let p = learn.projects()[0].clone()
+        t.tries(0, [], p.steps[5].code)
+        let before = t.lesson().done.clone()
+        assert before == [true, true, true, true, true, true, false]
+        t.wires(p.model.replace("wire yellow pin4 a21\n", ""))
+        t.goes_on(200)
+        assert t.lesson().done == [true, true, false, true, false, false, false]
+        // Another program in the meantime doesn't matter.
+        t.w.b.ui.code.put(p.start())
+        t.does(.Run)
+        t.wires(p.model)
+        t.goes_on(200)
+        assert t.lesson().done == before
+    }
+}
+
 test "a person's own circuit and program wait until the project is put away" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.test.TempDir.new()?

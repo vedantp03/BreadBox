@@ -10,6 +10,8 @@ pub struct Progress {
     pub so_far: u64 = 0
     /// The first step that isn't done, or how many there are once all of them are.
     pub at: u64
+    /// Whether all the wiring is done.
+    pub wired: bool
 }
 
 priv fn Project.needs(p: Project) -> Vec<Need> {
@@ -24,20 +26,19 @@ pub fn Project.progress(p: Project, l: circuit.Layout, seen: Seen, so_far: u64 =
     let found = met(l, p.pieces, all, all)
     let done: Vec<bool> = []
     let next: u64 = 0
-    let wired = true
+    let wired = !found.contains(false)
     // A later step in the program can't be done without the ones before it, even if those don't show any more.
     let code_done = so_far
-    for i in 0..p.steps.len() { if p.steps[i].goal is .Some(g) { if seen.did(g) { code_done = std.num.max(code_done, i + 1u64) } } }
+    for i in 0..p.steps.len() { if p.steps[i].goal is .Some(g) { if wired && seen.did(g) { code_done = std.num.max(code_done, i + 1u64) } } }
     for i in 0..p.steps.len() {
         let s = p.steps[i]
         if s.is_code() { done.push(wired && i < code_done); continue }
         let ok = true
         for _n in s.needs { ok = ok && found[next]; next += 1u64 }
-        wired = wired && ok
         done.push(ok)
     }
     let at = for i in 0..done.len() { if !done[i] { break i } } else { done.len() }
-    Progress { at, so_far: code_done, done }
+    Progress { at, so_far: code_done, done, wired }
 }
 
 /// What the step says, with where the next wire leads to.

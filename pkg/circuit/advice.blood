@@ -182,9 +182,30 @@ priv fn Layout.about_sensor(l: Layout, p: Part, joined: Vec<u64>, reached: Vec<R
         let pins = reached[one].pins
         if cannot_measure(p, pins, "The light sensor") is .Some(a) { return .Some(a) }
         let goal = if reached[other].volts3 { "GND" } else { "3V3" }
-        let against = for q in l.parts { if q.kind is .Resistor { .. } && (joined[q.from.strip()] == one || joined[q.to.strip()] == one) { break true } } else { false }
-        if !against { return part_advice(p, "The light sensor needs a partner to share the voltage with. Put a resistor of 10,000 ohms from pin ${pins[0]} to $goal.", .Unfinished) }
-        return not_measured(p, pins, w)
+        let wrong: Option<Advice> = .None
+        for q in l.parts {
+            if !(q.kind is .Resistor { .. }) { continue }
+            for (near, far) in [(q.from, q.to), (q.to, q.from)] {
+                if joined[near.strip()] != one || joined[far.strip()] == one { continue }
+                let there = place_of(reached[far.strip()])
+                if there == goal || there == "" && l.leads_on(reached, far, goal, q.id) { return not_measured(p, pins, w) }
+                wrong = part_advice(q, if there == "" { "Connect the other end of the resistor at pin ${pins[0]} to $goal, so that it shares the voltage with the light sensor." } else { "The other end of the resistor at pin ${pins[0]} leads to $there, but it has to lead to $goal. Only then does it share the voltage with the light sensor." }, .Unfinished)
+            }
+        }
+        if wrong is .Some(a) { return .Some(a) }
+        return part_advice(p, "The light sensor needs a partner to share the voltage with. Put a resistor of 10,000 ohms from pin ${pins[0]} to $goal.", .Unfinished)
     }
-    .None
+    if l.loop_of(p, reached, ALL_PINS) is .Some(way) { for id in way.parts { if l.find(id) is .Some(i) && l.parts[i].kind is .Light { .. } | .Buzzer { return .None } } }
+    let pins = if reached[a].pins.is_empty() { reached[b].pins.clone() } else { reached[a].pins.clone() }
+    if cannot_measure(p, pins, "The light sensor") is .Some(a) { return .Some(a) }
+    if l.loop_of(p, reached, 0) is .Some(_) { return not_measured(p, pins, w) }
+    part_advice(p, "One leg of the light sensor is on pin ${pins[0]}. The other one has to go to 3V3 or GND.", .Unfinished)
+}
+
+/// What a strip leads to along wires, as it is called on the board, or "" if that is nothing.
+priv fn place_of(r: Reached) -> str { if r.ground { "GND" } else if r.volts3 { "3V3" } else if r.volts5 { "5V" } else if r.pins.is_empty() { "" } else { "pin ${r.pins[0]}" } }
+
+/// Whether there is a way through other parts between a hole and ground or 3.3 volts, leaving out `except`.
+priv fn Layout.leads_on(l: Layout, reached: Vec<Reached>, h: Hole, goal: str, except: u64) -> bool {
+    if goal == "GND" { l.way_between(reached, [h.strip()], strips_of { q => q is .Ground }, except) is .Some(_) } else { l.way_between(reached, strips_of { q => q is .Volts3 }, [h.strip()], except) is .Some(_) }
 }

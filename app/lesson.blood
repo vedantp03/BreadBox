@@ -13,6 +13,8 @@ struct Lesson {
     /// Whether the place for the next part is marked.
     showing: bool = false
     priv so_far: u64 = 0
+    /// Whether all the wiring was done when it was looked at last.
+    priv wired: bool = false
     priv own: Option<Desk> = .None
     /// The step that is next, and the part that it needs, for the project and the layout that were looked at last.
     at: u64 = 0
@@ -81,11 +83,12 @@ fn Workshop.follow_lesson(mut w: Workshop) needs { std.sys.Fs } {
     w.b.ui.learn.open = .None
     let .Some(i) = w.lesson.open else { return }
     let p = w.lesson.all[i].clone()
+    if !w.lesson.wired { w.b.seen.forget() }
     let now = p.progress(w.b.layout, w.b.seen, w.lesson.so_far)
     w.lesson.so_far = now.so_far
+    w.lesson.wired = now.wired
     // What was finished once stays finished while its circuit is there, whatever the program does now.
-    let wired = now.at >= p.steps.len() || p.steps[now.at].is_code()
-    let finished = now.at == p.steps.len() || wired && w.lesson.is_done(p.id)
+    let finished = now.at == p.steps.len() || now.wired && w.lesson.is_done(p.id)
     if now.at == p.steps.len() { w.tick(p.id) }
     if finished && w.b.seen.did(p.more.goal) { w.tick("${p.id}+") }
     let shown = view.Lesson { name: p.name.clone(), done: now.done.clone(), step: now.at }
@@ -107,7 +110,7 @@ fn Workshop.follow_lesson(mut w: Workshop) needs { std.sys.Fs } {
     w.lesson.at = now.at
     w.b.ui.learn.open = .Some(shown)
     // The steps say what is still missing. Only what is wrong is worth saying beside them.
-    if w.b.ui.dock.advice is .Some(a) { if a.sort is .Unfinished || a.sort is .Program && !wired { w.b.ui.dock.advice = .None } }
+    if w.b.ui.dock.advice is .Some(a) { if a.sort is .Unfinished || a.sort is .Program && !now.wired { w.b.ui.dock.advice = .None } }
 }
 
 /// Marks the holes where the next part could go, and that part in the tray.

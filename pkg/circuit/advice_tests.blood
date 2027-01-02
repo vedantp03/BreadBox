@@ -64,6 +64,46 @@ test "a knob and a sensor say what is wrong with them" {
     ] { assert told(text, w).contains(words) }
 }
 
+test "a sensor says which of its connections is missing, whichever way round it is" {
+    let measures = Watch { settled: true, driven: 16, measured: 8 }
+    let partner = "sensor e20 e21\nresistor 10000 c21 c26\n"
+    for (text, words) in [
+        // The resistor's other end leads nowhere, or along a wire to nowhere.
+        ("${partner}wire red 3v3 a20\nwire yellow pin3 a21", "other end of the resistor at pin 3 to GND")
+        ("${partner}wire red 3v3 a20\nwire yellow pin3 a21\nwire black a26 a29", "other end of the resistor at pin 3 to GND")
+        ("${partner}wire black gnd a20\nwire yellow pin3 a21", "other end of the resistor at pin 3 to 3V3")
+        // It leads to the wrong place.
+        ("${partner}wire red 3v3 a20\nwire yellow pin3 a21\nwire red 3v3 a26", "leads to 3V3, but it has to lead to GND")
+        ("${partner}wire black gnd a20\nwire yellow pin3 a21\nwire black gnd a26", "leads to GND, but it has to lead to 3V3")
+        ("${partner}wire red 3v3 a20\nwire yellow pin3 a21\nwire blue pin1 a26", "leads to pin 1, but it has to lead to GND")
+        // No pin.
+        ("${partner}wire red 3v3 a20\nwire black gnd a26", "isn't connected to a pin yet")
+        ("${partner}wire black gnd a20\nwire red 3v3 a26", "isn't connected to a pin yet")
+        // A pin, but 3.3 volts are missing where a resistor or a wire is there instead.
+        ("sensor e20 e21\nresistor 10000 c20 c25\nwire yellow pin3 a21\nwire black gnd a25", "has to go to 3V3 or GND")
+        ("${partner}wire red a20 a29\nwire yellow pin3 a21\nwire black gnd a26", "has to go to 3V3 or GND")
+    ] {
+        assert told(text, measures).contains(words)
+        assert told(text.replace("sensor e20 e21", "sensor e21 e20"), measures).contains(words)
+    }
+}
+
+test "a sensor that works in another way is left alone" {
+    let measures = Watch { settled: true, driven: 16, measured: 8 }
+    for text in [
+        SENSOR
+        // Two resistors one after the other, between the pin and ground.
+        "sensor e20 e21\nresistor 10000 c21 c26\nresistor 10000 d26 g26\nwire red 3v3 a20\nwire yellow pin3 a21\nwire black gnd j26"
+        "sensor e20 e21\nresistor 10000 c21 c26\nresistor 10000 d26 g26\nwire black gnd a20\nwire yellow pin3 a21\nwire red 3v3 j26"
+        // A resistor on the way to the sensor as well.
+        "sensor e20 e21\nwire red b20 b29\nresistor 330 d29 g29\nresistor 10000 c21 c26\nwire red 3v3 j29\nwire yellow pin3 a21\nwire black gnd a26"
+        // It only holds back a light's current, with a pin or without one.
+        "sensor e20 e21\nwire white b21 b25\nlight red e25 e26\nwire red 3v3 a20\nwire black gnd a26"
+        "sensor e20 e21\nwire white b21 b25\nlight red e25 e26\nwire yellow pin4 a20\nwire black gnd a26"
+        "sensor e20 e21\nwire white b21 b25\nbuzzer e25 e28\nwire yellow pin4 a20\nwire black gnd a28"
+    ] { assert told(text, measures) == "" && told(text.replace("sensor e20 e21", "sensor e21 e20"), measures) == "" }
+}
+
 test "what could hurt a real board comes first" {
     let l = built("$BLINK\nwire red 3v3 gnd")
     let c = Circuit.of(l)
