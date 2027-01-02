@@ -1,4 +1,4 @@
-/// Draws solid shapes: a camera, a sun, one lamp, and soft shadows. No I/O and no graphics card.
+/// Draws solid shapes: a camera, a sun, lamps, and soft shadows. No I/O and no graphics card.
 Package { name: "solid", caps: []
     test_caps: [.Scheduler]
 }

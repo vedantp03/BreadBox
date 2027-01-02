@@ -47,7 +47,7 @@ If you would rather not trust a download, [build it yourself](#build-it-yourself
 - **Look around.**
   Press "Show me around", or click any part to read what it is.
   Drag or use the arrow keys to turn the board, and scroll to zoom.
-  A double click or "Reset view" goes back to the first view.
+  A double click beside the parts or "Reset view" goes back to the first view.
 - **Say what it should do.**
   Type "Add a button that turns the light on", and Claude plugs in the button, writes the program, and the board runs it.
   If there is a mistake in it, Claude gets to put it right.
